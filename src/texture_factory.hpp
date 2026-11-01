@@ -42,20 +42,19 @@ namespace vkl
     public:
         class Key { Key() = default; friend class TextureFactory; };
 
-        GpuTexture(Key, ref_ptr<GpuImage> image, vk::ImageView view,
-                   vk::Extent2D extent, vk::Format format) noexcept;
+        GpuTexture(Key, ref_ptr<GpuImage> image, vk::ImageView view) noexcept;
         ~GpuTexture();
 
         [[nodiscard]] auto image() const noexcept -> vk::Image { return image_->image(); }
         [[nodiscard]] auto view() const noexcept -> vk::ImageView { return view_; }
-        [[nodiscard]] auto extent() const noexcept -> vk::Extent2D { return extent_; }
-        [[nodiscard]] auto format() const noexcept -> vk::Format { return format_; }
+        [[nodiscard]] auto extent() const noexcept -> vk::Extent2D { return image_->state().extent(); }
+        [[nodiscard]] auto format() const noexcept -> vk::Format { return image_->state().format(); }
+        /** Tracked state: blit_fit and use() derive barriers from it. Rests in ShaderRead. */
+        [[nodiscard]] auto state() noexcept -> ImageState& { return image_->state(); }
 
     private:
         ref_ptr<GpuImage>   image_;   // released after the destructor body: the view is retired first
         vk::ImageView       view_;    // owned: retired in the destructor, not destroyed directly
-        vk::Extent2D        extent_;
-        vk::Format          format_;
     };
 
     class TextureFactory
@@ -73,7 +72,7 @@ namespace vkl
     private:
         TextureFactory(ref_ptr<Allocator> alloc, ref_ptr<CommandPool> pool) noexcept;
 
-        [[nodiscard]] auto upload(const GpuBuffer& staging, const GpuImage& image, vk::Extent2D extent) -> bool;
+        [[nodiscard]] auto upload(const GpuBuffer& staging, GpuImage& image) -> bool;
 
         ref_ptr<Allocator>   alloc_;
         ref_ptr<CommandPool> pool_;

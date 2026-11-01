@@ -126,7 +126,7 @@ namespace
 
         const auto      pool  = must(vkl::CommandPool::create(ctx, vke::PoolUsage::PerFrame), "frame pool");
         auto            ring  = must(vkl::FrameRing::create(pool, frames_in_flight), "frame ring");
-        const vk::Queue queue = pool->queue();
+        const vk::Queue queue = ring.queue();
 
         // ── ImGui ──
         IMGUI_CHECKVERSION();
@@ -160,8 +160,7 @@ namespace
         // before ImGui_ImplVulkan_Shutdown
         {
             vkl::TestScreen screen{ ctx, vkl::global::alloc,
-                                    must(vkl::TextureFactory::create(vkl::global::alloc), "texture factory"),
-                                    frames_in_flight };
+                                    must(vkl::TextureFactory::create(vkl::global::alloc), "texture factory") };
 
             bool running{ true };
             bool resize{ false };
@@ -189,17 +188,14 @@ namespace
                     if (resize) continue;   // still invalid (e.g. 0x0), try next iteration
                 }
 
-                must(ring.wait(), "wait frame");
-                screen.collect();   // a frame just finished: release what it was still reading
-
-                auto index = swap->acquire(ring.image_ready());
-                if (!index)
+                // wait -> acquire -> begin, in the only order the type allows
+                auto next = vkl::Frame::begin(ring, *swap);
+                if (!next)
                 {
-                    resize = true;
+                    resize = true;   // out of date: recreate, then try again
                     continue;
                 }
-
-                const vk::CommandBuffer cmd = must(ring.begin(), "begin frame");
+                vkl::Frame& f = *next;
 
                 if (max_frames) screen.autopilot(frame);   // unattended run: scripted clicks
 
@@ -209,32 +205,36 @@ namespace
                 screen.ui(*swap);
                 ImGui::Render();
 
-                // Background (clear or blit_fit), then ImGui on top of it
-                const vk::AttachmentLoadOp load = screen.record(cmd, swap->image(*index), swap->extent());
+                // Background (clear or blit_fit), then ImGui on top of it.
+                // use() derives the barrier from whatever happened before:
+                // Acquired -> ColorTarget, or BlitDst -> ColorTarget
+                const vk::AttachmentLoadOp load = screen.record(f);
+                f.target().use(f.cmd(), vke::Use::ColorTarget);
 
                 const auto color = vk::RenderingAttachmentInfo{}
-                                       .setImageView(swap->view(*index))
+                                       .setImageView(f.view())
                                        .setImageLayout(Layout::eColor)
                                        .setLoadOp(load)
                                        .setStoreOp(vk::AttachmentStoreOp::eStore)
                                        .setClearValue(vk::ClearColorValue{ 0.07F, 0.07F, 0.07F, 1.0F });
-                cmd.beginRendering(vk::RenderingInfo{}
-                                       .setRenderArea({ { 0, 0 }, swap->extent() })
-                                       .setLayerCount(1)
-                                       .setColorAttachments(color));
-                ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkl::c(cmd));
-                cmd.endRendering();
+                f.cmd().beginRendering(vk::RenderingInfo{}
+                                           .setRenderArea({ { 0, 0 }, f.extent() })
+                                           .setLayerCount(1)
+                                           .setColorAttachments(color));
+                ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkl::c(f.cmd()));
+                f.cmd().endRendering();
 
-                vkl::transition(cmd, swap->image(*index), vkl::swap_to_present);
-
-                must(ring.submit(swap->present_semaphore(*index)), "submit");
-                if (swap->present(queue, *index) != vke::SwapStatus::Ok) resize = true;
+                // Barrier to Present + submit + present; the frame is used up
+                if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;
                 ++frame;
             }
 
-            // ── shutdown: GPU idle first, then the bench frees its ImGui sets ──
+            // ── shutdown, in order ──
+            // 1. idle GPU + run deferred actions: they call ImGui_ImplVulkan_RemoveTexture,
+            //    so they must run while the ImGui backend still exists
+            ctx->deletion().flush_all();
             if (ctx->device().waitIdle() != vk::Result::eSuccess) std::println(stderr, "waitIdle failed");
-        }
+        }   // 2. the bench frees the sets still on screen
 
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplSDL3_Shutdown();

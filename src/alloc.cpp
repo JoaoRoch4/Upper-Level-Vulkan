@@ -78,9 +78,9 @@ namespace vkl
 
     // ───────────── GpuImage ─────────────
 
-    GpuImage::GpuImage(Key, ref_ptr<Allocator> owner, vk::Image image, VmaAllocation allocation) noexcept
+    GpuImage::GpuImage(Key, ref_ptr<Allocator> owner, ImageState state, VmaAllocation allocation) noexcept
         : owner_{ std::move(owner) }
-        , image_{ image }
+        , state_{ state }
         , allocation_{ allocation }
     {
     }
@@ -88,7 +88,7 @@ namespace vkl
     /** Same as GpuBuffer: the deletion queue decides when it is safe to free. */
     GpuImage::~GpuImage()
     {
-        owner_->context()->deletion().retire(RetiredImage{ owner_->handle(), image_, allocation_ });
+        owner_->context()->deletion().retire(RetiredImage{ owner_->handle(), state_.image(), allocation_ });
     }
 
     // ───────────── Allocator ─────────────
@@ -197,6 +197,8 @@ namespace vkl
         }
         debug::name(ctx_->device(), vk::Image{ raw }, "{}", desc.name);
         name_allocation(allocator_, allocation, desc.name);
-        return make_ref<GpuImage>(GpuImage::Key{}, get_strong(), vk::Image{ raw }, allocation);
+        // A new image starts Undefined: its first use() discards nothing that matters
+        const ImageState state{ vk::Image{ raw }, desc.extent, desc.format, vke::Use::Undefined };
+        return make_ref<GpuImage>(GpuImage::Key{}, get_strong(), state, allocation);
     }
 }

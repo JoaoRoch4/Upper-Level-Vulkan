@@ -15,12 +15,9 @@ namespace
 
 namespace vkl
 {
-    GpuTexture::GpuTexture(Key, ref_ptr<GpuImage> image, vk::ImageView view,
-                           vk::Extent2D extent, vk::Format format) noexcept
+    GpuTexture::GpuTexture(Key, ref_ptr<GpuImage> image, vk::ImageView view) noexcept
         : image_{ std::move(image) }
         , view_{ view }
-        , extent_{ extent }
-        , format_{ format }
     {
     }
 
@@ -106,7 +103,7 @@ namespace vkl
         });
         if (!image) return std::unexpected{ vke::TextureError::AllocFailed };
 
-        if (!upload(**staging, **image, extent)) return std::unexpected{ vke::TextureError::UploadFailed };
+        if (!upload(**staging, **image)) return std::unexpected{ vke::TextureError::UploadFailed };
 
         const auto view_info = vk::ImageViewCreateInfo{}
                                    .setImage((*image)->image())
@@ -118,24 +115,30 @@ namespace vkl
         debug::name(alloc_->context()->device(), *view, "{} view", label);
 
         // release(): the texture takes over the view; its destructor retires it
-        return make_ref<GpuTexture>(GpuTexture::Key{}, std::move(*image), view.release(), extent, format);
+        return make_ref<GpuTexture>(GpuTexture::Key{}, std::move(*image), view.release());
     }   // staging released here: the fence wait guarantees the GPU is done with it
 
-    /** The whole upload is just "what to record"; the pool handles submit and wait. */
-    auto TextureFactory::upload(const GpuBuffer& staging, const GpuImage& image, vk::Extent2D extent) -> bool
+    /**
+     * The whole upload is just "what to record"; the pool handles submit and wait.
+     * The image's state derives both barriers: Undefined -> CopyDst -> ShaderRead,
+     * where every texture rests between frames.
+     */
+    auto TextureFactory::upload(const GpuBuffer& staging, GpuImage& image) -> bool
     {
+        ImageState& state = image.state();
         return pool_->submit_now([&](vk::CommandBuffer cmd) {
-            transition(cmd, image.image(), to_transfer_dst);
+            state.use(cmd, vke::Use::CopyDst);
 
+            const vk::Extent2D        size = state.extent();
             const vk::BufferImageCopy region{
                 0, 0, 0,       // buffer offset, row length, height: 0 = tightly packed
                 color_layer,   // mip 0, layer 0, 1 layer
                 { 0, 0, 0 },
-                { extent.width, extent.height, 1 },
+                { size.width, size.height, 1 },
             };
-            cmd.copyBufferToImage(staging.buffer(), image.image(), Layout::eCopyDst, region);
+            cmd.copyBufferToImage(staging.buffer(), state.image(), Layout::eCopyDst, region);
 
-            transition(cmd, image.image(), to_shader_read);
+            state.use(cmd, vke::Use::ShaderRead);
         }).has_value();
     }
 }

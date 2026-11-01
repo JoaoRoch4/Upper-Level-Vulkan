@@ -1,4 +1,5 @@
 #pragma once
+#include "frame.hpp"
 #include "gpu_global.hpp"
 #include "swapchain.hpp"
 #include "texture_factory.hpp"
@@ -26,17 +27,15 @@ namespace vkl
     class TestScreen
     {
     public:
-        TestScreen(ref_ptr<GpuContext> ctx, ref_ptr<Allocator> alloc, TextureFactory textures,
-                   std::uint32_t frames_in_flight);
+        TestScreen(ref_ptr<GpuContext> ctx, ref_ptr<Allocator> alloc, TextureFactory textures);
         ~TestScreen();
 
         TestScreen(const TestScreen&) = delete;
         auto operator=(const TestScreen&) -> TestScreen& = delete;
 
-        void collect();
         void autopilot(std::uint64_t frame);
         void ui(const Swapchain& swap);
-        [[nodiscard]] auto record(vk::CommandBuffer cmd, vk::Image target, vk::Extent2D size) -> vk::AttachmentLoadOp;
+        [[nodiscard]] auto record(Frame& frame) -> vk::AttachmentLoadOp;
         [[nodiscard]] auto take_mode_change() noexcept -> std::optional<vke::PresentMode>;
 
     private:
@@ -46,14 +45,6 @@ namespace vkl
             std::string         label;
             ref_ptr<GpuTexture> texture;
             VkDescriptorSet     set;
-        };
-
-        /** Released texture whose descriptor set may still be read by a frame in flight. */
-        struct Dying
-        {
-            ref_ptr<GpuTexture> texture;
-            VkDescriptorSet     set;
-            std::uint32_t       frames_left;
         };
 
         void add(std::string label, ref_ptr<GpuTexture> texture);
@@ -71,11 +62,9 @@ namespace vkl
         ref_ptr<GpuContext>             ctx_;
         ref_ptr<Allocator>              alloc_;
         TextureFactory                  textures_;
-        std::uint32_t                   frames_in_flight_;
         std::string                     device_name_;
         std::uint32_t                   heap_count_;
         std::vector<Shown>              shown_;
-        std::vector<Dying>              dying_;
         std::vector<ref_ptr<GpuBuffer>> stress_;
         std::optional<vke::PresentMode> mode_change_;
         std::optional<std::size_t>      selected_;        // texture used as blit background

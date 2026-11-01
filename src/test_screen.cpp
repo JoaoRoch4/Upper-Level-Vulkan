@@ -83,16 +83,13 @@ namespace vkl
      * Grabs what the panels only read once (device name, heap count).
      * Starts with no textures: the buttons (or the autopilot) add them.
      */
-    TestScreen::TestScreen(ref_ptr<GpuContext> ctx, ref_ptr<Allocator> alloc, TextureFactory textures,
-                           std::uint32_t frames_in_flight)
+    TestScreen::TestScreen(ref_ptr<GpuContext> ctx, ref_ptr<Allocator> alloc, TextureFactory textures)
         : ctx_{ std::move(ctx) }
         , alloc_{ std::move(alloc) }
         , textures_{ std::move(textures) }
-        , frames_in_flight_{ frames_in_flight }
         , device_name_{ ctx_->gpu().getProperties().deviceName.data() }
         , heap_count_{ ctx_->gpu().getMemoryProperties().memoryHeapCount }
         , shown_{}
-        , dying_{}
         , stress_{}
         , mode_change_{}
         , selected_{}
@@ -102,25 +99,13 @@ namespace vkl
     {
     }
 
-    /** Caller made the device idle: every ImGui descriptor set can go right away. */
+    /**
+     * Caller made the device idle and flushed the deletion queue (released
+     * textures' actions have run): only the listed sets remain.
+     */
     TestScreen::~TestScreen()
     {
         for (const Shown& s : shown_) ImGui_ImplVulkan_RemoveTexture(s.set);
-        for (const Dying& d : dying_) ImGui_ImplVulkan_RemoveTexture(d.set);
-    }
-
-    /**
-     * Call right after FrameRing::wait(). Each call is one more completed frame,
-     * so after frames_in_flight + 1 calls no frame can still read the set.
-     * Dropping the texture then hands it to the deletion queue as usual.
-     */
-    void TestScreen::collect()
-    {
-        std::erase_if(dying_, [](Dying& d) {
-            if (--d.frames_left > 0U) return false;
-            ImGui_ImplVulkan_RemoveTexture(d.set);
-            return true;   // erasing drops the last ref_ptr<GpuTexture>
-        });
     }
 
     /**
@@ -166,23 +151,22 @@ namespace vkl
      * Records what goes before the ImGui pass and says how that pass must
      * treat the image: eLoad keeps the blitted background, eClear wipes it.
      */
-    auto TestScreen::record(vk::CommandBuffer cmd, vk::Image target, vk::Extent2D size) -> vk::AttachmentLoadOp
+    auto TestScreen::record(Frame& frame) -> vk::AttachmentLoadOp
     {
         if (break_layout_ && !shown_.empty())
         {
-            // Deliberate: claims eCopyDst, but the texture is in eShaderRead
-            transition(cmd, shown_.front().texture->image(), to_shader_read);
+            // Deliberate, and only possible through the raw, untracked call:
+            // claims eCopyDst, but the texture is in eShaderRead
+            const auto lie = barrier(vke::Use::CopyDst, vke::Use::ShaderRead);
+            transition(frame.cmd(), shown_.front().texture->image(), *lie);
             break_layout_ = false;
         }
 
         if (background_ == vke::Background::Blit && selected_ && *selected_ < shown_.size())
         {
-            const GpuTexture& tex = *shown_.at(*selected_).texture;
-            blit_fit(cmd, tex.image(), tex.extent(), target, size, blit_to_color);
+            blit_fit(frame.cmd(), shown_.at(*selected_).texture->state(), frame.target());
             return vk::AttachmentLoadOp::eLoad;
         }
-
-        transition(cmd, target, swap_to_color);
         return vk::AttachmentLoadOp::eClear;
     }
 
@@ -203,13 +187,18 @@ namespace vkl
 
     /**
      * Removes from the list now, frees later: this frame's draw data may
-     * already reference the descriptor set, and earlier frames may be in flight.
+     * already reference the descriptor set. defer() runs the action once
+     * the frame being recorded has finished on the GPU; the lambda owns the
+     * texture, so the image lives exactly that long, then retires as usual.
      */
     void TestScreen::release(std::size_t index)
     {
         if (index >= shown_.size()) return;
         Shown& s = shown_.at(index);
-        dying_.push_back(Dying{ std::move(s.texture), s.set, frames_in_flight_ + 1U });
+        ctx_->deletion().defer([set = s.set, texture = std::move(s.texture)]() mutable {
+            ImGui_ImplVulkan_RemoveTexture(set);
+            texture = nullptr;   // last reference: retire() runs here, outside the queue's lock
+        });
         shown_.erase(shown_.begin() + static_cast<std::ptrdiff_t>(index));   // iterator offset, not pointer math
 
         if (selected_ == index) selected_.reset();
@@ -312,8 +301,7 @@ namespace vkl
         if (to_release) release(*to_release);
 
         ImGui::Separator();
-        text("waiting for frames: {} ImGui set(s)", dying_.size());
-        text("deletion queue: {} GPU object(s)", ctx_->deletion().pending());
+        text("deletion queue: {} pending (objects + deferred actions)", ctx_->deletion().pending());
     }
 
     void TestScreen::ui_memory()

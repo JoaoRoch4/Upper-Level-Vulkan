@@ -119,7 +119,7 @@ namespace vkl
 
     // ───────────── FrameRing ─────────────
 
-    FrameRing::FrameRing(ref_ptr<CommandPool> pool, std::vector<Frame> frames) noexcept
+    FrameRing::FrameRing(ref_ptr<CommandPool> pool, std::vector<FrameSlot> frames) noexcept
         : pool_{ std::move(pool) }
         , frames_{ std::move(frames) }
         , index_{ 0 }
@@ -138,7 +138,7 @@ namespace vkl
         auto cmds = pool->allocate(frames_in_flight);
         if (!cmds) return std::unexpected{ cmds.error() };
 
-        std::vector<Frame> frames;
+        std::vector<FrameSlot> frames;
         frames.reserve(frames_in_flight);
         for (std::uint32_t i = 0; auto& cmd : *cmds)
         {
@@ -153,7 +153,7 @@ namespace vkl
             debug::name(device, *fence, "frame {} done", i);
             debug::name(device, *cmd, "frame {} cmd", i);
 
-            frames.push_back(Frame{ std::move(semaphore), std::move(fence), std::move(cmd), std::nullopt });
+            frames.push_back(FrameSlot{ std::move(semaphore), std::move(fence), std::move(cmd), std::nullopt });
             ++i;
         }
         pool->context()->deletion().attach_ring();   // from now on, objects wait for their frame before dying
@@ -174,7 +174,7 @@ namespace vkl
      */
     auto FrameRing::wait() -> std::expected<void, vk::Result>
     {
-        Frame& f = frames_.at(index_);
+        FrameSlot& f = frames_.at(index_);
         if (const vk::Result r = pool_->device().waitForFences(*f.done, vk::True, no_timeout); failed(r))
             return std::unexpected{ r };
 
@@ -195,7 +195,7 @@ namespace vkl
      */
     auto FrameRing::begin() -> std::expected<vk::CommandBuffer, vk::Result>
     {
-        Frame& f = frames_.at(index_);
+        FrameSlot& f = frames_.at(index_);
         if (const vk::Result r = pool_->device().resetFences(*f.done); failed(r)) return std::unexpected{ r };
         if (const vk::Result r = f.cmd->reset(); failed(r)) return std::unexpected{ r };
         if (const vk::Result r = f.cmd->begin(one_time); failed(r))
@@ -209,7 +209,7 @@ namespace vkl
      */
     auto FrameRing::submit(vk::Semaphore present_signal) -> std::expected<void, vk::Result>
     {
-        const Frame& f = frames_.at(index_);
+        const FrameSlot& f = frames_.at(index_);
         // Writes to the swapchain image may start only after acquire handed it over
         using Info = vk::SemaphoreSubmitInfo;
         const std::array waits{ Info{ *f.image_ready, 0, Stage::eColorOut } };
@@ -230,7 +230,7 @@ namespace vkl
     auto FrameRing::submit_impl(std::span<const vk::SemaphoreSubmitInfo> waits,
                                 std::span<const vk::SemaphoreSubmitInfo> signals) -> std::expected<void, vk::Result>
     {
-        Frame& f = frames_.at(index_);
+        FrameSlot& f = frames_.at(index_);
         if (const vk::Result r = f.cmd->end(); failed(r)) return std::unexpected{ r };
 
         const vk::CommandBufferSubmitInfo cmd_info{ *f.cmd };

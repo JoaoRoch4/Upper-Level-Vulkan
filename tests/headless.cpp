@@ -46,16 +46,6 @@ namespace
     constexpr auto checker = make_checker();
     static_assert(checker[3] == 255 && checker[0] == 40, "first texel: opaque dark square");
 
-    // Back from ShaderReadOnly to TransferDst, used to set up the hazard test
-    constexpr vkl::Transition back_to_transfer_dst{
-        .from       = Layout::eShaderRead,
-        .to         = Layout::eCopyDst,
-        .src_stage  = Stage::eFrag,
-        .src_access = Access::eSampled,
-        .dst_stage  = Stage::eCopy,
-        .dst_access = Access::eCopyWrite,
-    };
-
     class Checker
     {
     public:
@@ -97,6 +87,7 @@ namespace
             check.expect(png.has_value() && (*png)->extent().width == 256U, "decode test.png with stb and upload");
 
             check.expect(errors() == 0, "clean upload path: zero validation errors");
+            check.expect((*tex)->state().current() == vke::Use::ShaderRead, "uploaded texture rests in ShaderRead");
 
             // blit_fit: 256x256 PNG into a 160x90 target = pillarbox, 90x90 at x=35
             constexpr vk::Extent2D target_size{ 160, 90 };
@@ -112,19 +103,17 @@ namespace
             check.expect(png.has_value() && target.has_value() && blit_pool.has_value(), "blit target + pool");
             if (!png || !target || !blit_pool) return;
 
-            // Not a swapchain image: finish in eShaderRead instead of ePresent
-            constexpr vkl::Transition target_to_read{
-                .from       = Layout::eCopyDst,
-                .to         = Layout::eShaderRead,
-                .src_stage  = Stage::eBlit,
-                .src_access = Access::eCopyWrite,
-                .dst_stage  = Stage::eFrag,
-                .dst_access = Access::eSampled,
-            };
+            // Barriers come from the image states; the target then goes to ShaderRead
+            // through the same table (no hand-written Transition anywhere)
+            bool read_again_recorded = true;
             const bool blitted = (*blit_pool)->submit_now([&](vk::CommandBuffer cmd) {
-                vkl::blit_fit(cmd, (*png)->image(), (*png)->extent(), (*target)->image(), target_size, target_to_read);
+                vkl::blit_fit(cmd, (*png)->state(), (*target)->state());
+                (*target)->state().use(cmd, vke::Use::ShaderRead);
+                read_again_recorded = (*png)->state().use(cmd, vke::Use::ShaderRead);   // already there
             }).has_value();
             check.expect(blitted && errors() == 0, "blit_fit: clear + scaled blit, zero sync errors");
+            check.expect((*png)->state().current() == vke::Use::ShaderRead, "blit_fit gives the source back as found");
+            check.expect(!read_again_recorded, "read after read: use() records no barrier");
 
             auto pool    = vkl::CommandPool::create(vkl::global::gpu, vke::PoolUsage::OneShot);
             auto staging = vkl::global::alloc->create_buffer({
@@ -139,14 +128,15 @@ namespace
             // ── mistake 1: claim the image is in TransferDst when it is really ShaderReadOnly ──
             const std::uint32_t before_layout = errors();
             static_cast<void>((*pool)->submit_now([&](vk::CommandBuffer cmd) {
-                vkl::transition(cmd, (*tex)->image(), vkl::to_shader_read);   // old layout is a lie
+                // Raw, untracked call: the only way left to write a wrong old layout
+                vkl::transition(cmd, (*tex)->image(), *vkl::barrier(vke::Use::CopyDst, vke::Use::ShaderRead));
             }));
             check.expect(errors() > before_layout, "wrong old layout is reported");
 
             // ── mistake 2: two copies into the same texels with no barrier between them ──
             const std::uint32_t before_hazard = errors();
             static_cast<void>((*pool)->submit_now([&](vk::CommandBuffer cmd) {
-                vkl::transition(cmd, (*tex)->image(), back_to_transfer_dst);
+                (*tex)->state().use(cmd, vke::Use::CopyDst);   // correct barrier first
                 const vk::BufferImageCopy region{ 0, 0, 0, vkl::color_layer, { 0, 0, 0 }, { side, side, 1 } };
                 const vk::Buffer src = (*staging)->buffer();
                 const vk::Image  dst = (*tex)->image();
@@ -203,6 +193,31 @@ namespace
                 ++frames_needed;
             }
             check.expect(deletion.pending() == 0, std::format("freed after {} more frame(s)", frames_needed));
+
+            // defer(): an action that drops the last reference to a GPU object.
+            // It must run after its frame, and outside the queue's lock: the
+            // dropped buffer calls retire() on the same queue (a deadlock otherwise)
+            auto kept = vkl::global::alloc->create_buffer({
+                .size   = 256,
+                .usage  = BufferUsage::eTransferDst,
+                .memory = vke::Memory::Upload,
+                .name   = "kept by action",
+            });
+            bool ran = false;
+            check.expect(kept.has_value() && frame([&](vk::CommandBuffer cmd) {
+                             cmd.fillBuffer((*kept)->buffer(), 0, vk::WholeSize, 0U);
+                             deletion.defer([&ran, buffer = std::move(*kept)]() mutable {
+                                 ran    = true;
+                                 buffer = nullptr;   // retire() from inside an action
+                             });
+                         }),
+                         "frame with a deferred action");
+            check.expect(!ran, "deferred action waits for its frame");
+            for (int i = 0; i < 4 && deletion.pending() > 0; ++i)
+            {
+                if (!frame([](vk::CommandBuffer) {})) break;
+            }
+            check.expect(ran && deletion.pending() == 0, "action ran, and its buffer was retired without deadlock");
             check.expect(errors() == before_ring, "deferred destruction: zero validation errors");
         }   // ring destroyed: detaches and flushes
 

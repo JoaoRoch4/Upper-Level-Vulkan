@@ -65,7 +65,8 @@ target_link_libraries(imgui PUBLIC volk SDL3::SDL3-static)
 
 # ── vkl: the engine layer, shared by the app and the headless test ──
 add_library(vkl STATIC
-    src/loader.cpp src/debug.cpp src/deletion_queue.cpp src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp
+    src/loader.cpp src/debug.cpp src/deletion_queue.cpp src/image_state.cpp src/blit.cpp src/frame.cpp
+    src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp
     src/command_pool.cpp src/texture_factory.cpp src/swapchain.cpp)
 target_include_directories(vkl PUBLIC src)
 target_compile_definitions(vkl PUBLIC

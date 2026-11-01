@@ -1,5 +1,6 @@
 #pragma once
 #include "gpu_factory.hpp"
+#include "image_state.hpp"
 #include "ref_ptr.hpp"
 #include "vk_types.hpp"
 #include <expected>
@@ -34,15 +35,16 @@ namespace vkl
     public:
         class Key { Key() = default; friend class Allocator; };
 
-        GpuImage(Key, ref_ptr<Allocator> owner, vk::Image image, VmaAllocation allocation) noexcept;
+        GpuImage(Key, ref_ptr<Allocator> owner, ImageState state, VmaAllocation allocation) noexcept;
         ~GpuImage();
 
-        [[nodiscard]] auto image() const noexcept -> vk::Image { return image_; }
+        [[nodiscard]] auto image() const noexcept -> vk::Image { return state_.image(); }
+        [[nodiscard]] auto state() noexcept -> ImageState& { return state_; }
         [[nodiscard]] auto owner() const noexcept -> const ref_ptr<Allocator>& { return owner_; }
 
     private:
         ref_ptr<Allocator> owner_;
-        vk::Image          image_;
+        ImageState         state_;   // handle + size + format + current use
         VmaAllocation      allocation_;
     };
 

@@ -3,8 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <variant>
+#include <vector>
 #include <vk_mem_alloc.h>
 
 namespace vkl
@@ -43,6 +45,9 @@ namespace vkl
     class DeletionQueue
     {
     public:
+        /** Deferred work for objects the queue doesn't know (e.g. an ImGui descriptor set). */
+        using Action = std::move_only_function<void()>;
+
         explicit DeletionQueue(vk::Device device) noexcept;
         ~DeletionQueue();
 
@@ -50,6 +55,7 @@ namespace vkl
         auto operator=(const DeletionQueue&) -> DeletionQueue& = delete;
 
         void retire(Retired object) noexcept;
+        void defer(Action action);
 
         void attach_ring() noexcept;
         void detach_ring() noexcept;
@@ -67,12 +73,20 @@ namespace vkl
             Retired       object;
         };
 
+        struct Pending
+        {
+            std::uint64_t frame;
+            Action        action;
+        };
+
         void destroy(const Retired& object) const noexcept;
-        void destroy_all_locked() noexcept;
+        [[nodiscard]] auto take_all_locked() noexcept -> std::vector<Action>;
+        static void run(std::vector<Action>& ready);
 
         vk::Device         device_;
         mutable std::mutex mutex_;       // destructors may run on any thread
-        std::deque<Entry>  entries_;     // tags only grow, so the front is always the oldest
+        std::deque<Entry>   entries_;     // tags only grow, so the front is always the oldest
+        std::deque<Pending> actions_;     // same frame tags, run outside the lock
         std::uint64_t      recording_;   // number of the frame currently being recorded
         std::uint64_t      completed_;   // every frame below this number has finished on the GPU
         bool               deferred_;    // true while a FrameRing exists

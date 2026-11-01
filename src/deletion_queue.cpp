@@ -23,6 +23,7 @@ namespace vkl
         : device_{ device }
         , mutex_{}
         , entries_{}
+        , actions_{}
         , recording_{ 0 }
         , completed_{ 0 }
         , deferred_{ false }
@@ -47,6 +48,25 @@ namespace vkl
         entries_.push_back(Entry{ recording_, object });
     }
 
+    /**
+     * Same timing as retire(), for work the queue can't name: freeing an
+     * ImGui descriptor set, dropping the last reference to a texture...
+     * Runs outside the lock, because an action that drops a GPU object
+     * calls retire() and would deadlock on this same mutex.
+     */
+    void DeletionQueue::defer(Action action)
+    {
+        {
+            const std::scoped_lock lock{ mutex_ };
+            if (deferred_)
+            {
+                actions_.push_back(Pending{ recording_, std::move(action) });
+                return;
+            }
+        }
+        action();   // no frames in flight: now is safe, and the lock is already released
+    }
+
     /** A FrameRing now exists: from here on, GPU work may still be running when objects die. */
     void DeletionQueue::attach_ring() noexcept
     {
@@ -55,12 +75,16 @@ namespace vkl
         deferred_ = true;
     }
 
-    /** The ring is gone: empty the queue and go back to immediate destruction, atomically. */
+    /** The ring is gone: empty the queue and go back to immediate destruction. */
     void DeletionQueue::detach_ring() noexcept
     {
-        const std::scoped_lock lock{ mutex_ };
-        destroy_all_locked();
-        deferred_ = false;
+        std::vector<Action> ready;
+        {
+            const std::scoped_lock lock{ mutex_ };
+            ready     = take_all_locked();
+            deferred_ = false;   // before the actions run: what they release is destroyed at once
+        }
+        run(ready);
     }
 
     /**
@@ -76,38 +100,73 @@ namespace vkl
     /**
      * The fence of 'frame' signaled. A queue executes in submission order,
      * so every earlier frame is done too: free everything tagged below.
+     * Objects are destroyed under the lock; actions are moved out and run after it.
      */
     void DeletionQueue::frame_completed(std::uint64_t frame) noexcept
     {
-        const std::scoped_lock lock{ mutex_ };
-        completed_ = std::max(completed_, frame + 1U);
-        while (!entries_.empty() && entries_.front().frame < completed_)
+        std::vector<Action> ready;
         {
-            destroy(entries_.front().object);
-            entries_.pop_front();
+            const std::scoped_lock lock{ mutex_ };
+            completed_ = std::max(completed_, frame + 1U);
+            while (!entries_.empty() && entries_.front().frame < completed_)
+            {
+                destroy(entries_.front().object);
+                entries_.pop_front();
+            }
+            while (!actions_.empty() && actions_.front().frame < completed_)
+            {
+                ready.push_back(std::move(actions_.front().action));
+                actions_.pop_front();
+            }
         }
+        run(ready);
     }
 
+    /**
+     * Waits for the GPU and frees everything now. Call it before shutting down
+     * a library that queued actions (e.g. before ImGui_ImplVulkan_Shutdown).
+     */
     void DeletionQueue::flush_all() noexcept
     {
-        const std::scoped_lock lock{ mutex_ };
-        destroy_all_locked();
+        std::vector<Action> ready;
+        {
+            const std::scoped_lock lock{ mutex_ };
+            ready = take_all_locked();
+        }
+        run(ready);
     }
 
     auto DeletionQueue::pending() const noexcept -> std::size_t
     {
         const std::scoped_lock lock{ mutex_ };
-        return entries_.size();
+        return entries_.size() + actions_.size();
     }
 
-    /** Waits for the GPU only when there is something to free. Caller holds the lock. */
-    void DeletionQueue::destroy_all_locked() noexcept
+    /**
+     * Waits for the GPU only when there is something to free, destroys every
+     * object and hands back every action. Caller holds the lock.
+     */
+    auto DeletionQueue::take_all_locked() noexcept -> std::vector<Action>
     {
-        if (entries_.empty()) return;
+        std::vector<Action> ready;
+        if (entries_.empty() && actions_.empty()) return ready;
+
         if (device_.waitIdle() != vk::Result::eSuccess) APP_LOG("[deletion] waitIdle failed, destroying anyway");
         for (const Entry& entry : entries_) destroy(entry.object);
-        APP_LOG("[deletion] flushed {} object(s)", entries_.size());
+        APP_LOG("[deletion] flushed {} object(s), {} action(s)", entries_.size(), actions_.size());
         entries_.clear();
+
+        ready.reserve(actions_.size());
+        for (Pending& p : actions_) ready.push_back(std::move(p.action));
+        actions_.clear();
+        return ready;
+    }
+
+    /** Runs the actions, then drops them: captured references die here too, unlocked. */
+    void DeletionQueue::run(std::vector<Action>& ready)
+    {
+        for (Action& action : ready) action();
+        ready.clear();
     }
 
     /**

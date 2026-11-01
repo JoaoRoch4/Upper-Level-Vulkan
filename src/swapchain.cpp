@@ -113,7 +113,7 @@ namespace vkl
         , format_{ vk::Format::eUndefined }
         , present_mode_{ Mode::eFifo }
         , extent_{}
-        , images_{}
+        , states_{}
         , views_{}
         , present_ready_{}
     {
@@ -204,12 +204,14 @@ namespace vkl
 
         auto [img_result, images] = device.getSwapchainImagesKHR(*swapchain_);
         if (failed(img_result)) return std::unexpected{ img_result };
-        images_ = std::move(images);
-
-        views_.reserve(images_.size());
-        present_ready_.reserve(images_.size());
-        for (std::uint32_t i = 0; const vk::Image image : images_)
+        states_.clear();
+        states_.reserve(images.size());
+        views_.reserve(images.size());
+        present_ready_.reserve(images.size());
+        for (std::uint32_t i = 0; const vk::Image image : images)
         {
+            states_.emplace_back(image, extent, format.format, vke::Use::Undefined);
+
             const auto view_info = vk::ImageViewCreateInfo{}
                                        .setImage(image)
                                        .setViewType(vk::ImageViewType::e2D)
@@ -233,7 +235,7 @@ namespace vkl
         format_       = format.format;
         present_mode_ = mode;
         extent_       = extent;
-        APP_LOG("[swap] {}x{}, {} images, {}, {}", extent.width, extent.height, images_.size(),
+        APP_LOG("[swap] {}x{}, {} images, {}, {}", extent.width, extent.height, states_.size(),
                 vk::to_string(format.format), vk::to_string(mode));
         return {};
     }
@@ -247,7 +249,10 @@ namespace vkl
         switch (result)
         {
             case vk::Result::eSuccess:
-            case vk::Result::eSuboptimalKHR:     return index;
+            case vk::Result::eSuboptimalKHR:
+                // The present engine hands the image back: whatever it held is gone
+                states_.at(index).reset(vke::Use::Acquired);
+                return index;
             case vk::Result::eErrorOutOfDateKHR: return std::unexpected{ vke::SwapStatus::OutOfDate };
             default:                             return std::unexpected{ vke::SwapStatus::Lost };
         }

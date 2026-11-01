@@ -67,7 +67,7 @@ namespace vkl
         vk::UniqueFence         immediate_done_;
     };
 
-    struct Frame
+    struct FrameSlot
     {
         vk::UniqueSemaphore          image_ready;   ///< Signaled by acquire, waited by submit
         vk::UniqueFence              done;          ///< Signaled when the GPU finishes this slot
@@ -92,16 +92,17 @@ namespace vkl
         [[nodiscard]] auto begin() -> std::expected<vk::CommandBuffer, vk::Result>;
         [[nodiscard]] auto submit(vk::Semaphore present_signal) -> std::expected<void, vk::Result>;   ///< Window frame
         [[nodiscard]] auto submit() -> std::expected<void, vk::Result>;                              ///< Offscreen frame
+        [[nodiscard]] auto queue() const noexcept -> vk::Queue { return pool_->queue(); }
 
     private:
-        FrameRing(ref_ptr<CommandPool> pool, std::vector<Frame> frames) noexcept;
+        FrameRing(ref_ptr<CommandPool> pool, std::vector<FrameSlot> frames) noexcept;
 
         [[nodiscard]] auto submit_impl(std::span<const vk::SemaphoreSubmitInfo> waits,
                                        std::span<const vk::SemaphoreSubmitInfo> signals)
             -> std::expected<void, vk::Result>;
 
         ref_ptr<CommandPool> pool_;     // first: frames are destroyed before the pool
-        std::vector<Frame>   frames_;
+        std::vector<FrameSlot>   frames_;
         std::uint32_t        index_;
     };
 }
