@@ -10,6 +10,13 @@ target_link_libraries(vkl_headless PRIVATE vkl::vkl)
 add_test(NAME headless COMMAND vkl_headless WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
 set_tests_properties(headless PROPERTIES TIMEOUT 60)   # a deadlock shows up as a timeout
 
+# ── examples: small programs that show one feature each; also run as tests ──
+add_executable(vkl_example_gpu_thread examples/gpu_thread.cpp)
+target_compile_options(vkl_example_gpu_thread PRIVATE ${VKL_WARNINGS})
+target_link_libraries(vkl_example_gpu_thread PRIVATE vkl::vkl)
+add_test(NAME example_gpu_thread COMMAND vkl_example_gpu_thread)
+set_tests_properties(example_gpu_thread PROPERTIES TIMEOUT 30)
+
 if(NOT VKL_BUILD_BENCH)
     return()   # everything below needs SDL3 + ImGui
 endif()

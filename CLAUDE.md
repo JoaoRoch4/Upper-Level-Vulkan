@@ -27,6 +27,7 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - `include/vkl/`: API pública. `vk_config.hpp` sempre primeiro (volk + Vulkan-Hpp sem exceções, dispatcher dinâmico).
 - `src/`: implementação; `pch.hpp`; `vma_impl.cpp` e `stb_impl.cpp` têm as metades de implementação (fora do unity e do PCH).
 - `tests/headless/`: 39 verificações sem janela (ctest `headless`).
+- `tests/examples/`: um programa por recurso (`vkl_example_gpu_thread`), também roda no ctest.
 - `tests/bench/`: SDL3 + ImGui em Wayland; `vkl_bench --frames N` sai sozinho, código 2 se a validação reclamou.
 - A biblioteca nunca vê SDL nem ImGui.
 
