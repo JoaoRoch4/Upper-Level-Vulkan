@@ -1,14 +1,14 @@
 // Headless smoke test: no window, no SDL.
 // Creates the GPU context, uploads a texture, then makes two deliberate mistakes
 // and checks that the validation messenger catches each one by name.
-#include "barrier.hpp"
-#include "blit.hpp"
-#include "build.hpp"
-#include "command_pool.hpp"
-#include "debug.hpp"
-#include "gpu_global.hpp"
-#include "texture_factory.hpp"
-#include "vk_names.hpp"
+#include <vkl/barrier.hpp>
+#include <vkl/blit.hpp>
+#include <vkl/build.hpp>
+#include <vkl/command_pool.hpp>
+#include <vkl/debug.hpp>
+#include <vkl/gpu_global.hpp>
+#include <vkl/texture_factory.hpp>
+#include <vkl/vk_names.hpp>
 #include <array>
 #include <cstdint>
 #include <format>

@@ -1,6 +1,6 @@
-#include "blit.hpp"
-#include "build.hpp"
-#include "log.hpp"
+#include <vkl/blit.hpp>
+#include <vkl/build.hpp>
+#include <vkl/log.hpp>
 #include <mutex>
 
 namespace

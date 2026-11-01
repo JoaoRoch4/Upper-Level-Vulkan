@@ -1,5 +1,5 @@
-#include "frame.hpp"
-#include "log.hpp"
+#include <vkl/frame.hpp>
+#include <vkl/log.hpp>
 #include <utility>
 
 namespace vkl

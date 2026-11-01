@@ -1,4 +1,4 @@
-#include "gpu_global.hpp"
+#include <vkl/gpu_global.hpp>
 
 namespace vkl::global
 {

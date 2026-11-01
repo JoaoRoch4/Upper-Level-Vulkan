@@ -1,9 +1,9 @@
-#include "gpu_factory.hpp"
-#include "build.hpp"
-#include "debug.hpp"
-#include "loader.hpp"
-#include "log.hpp"
-#include "vk_names.hpp"
+#include <vkl/gpu_factory.hpp>
+#include <vkl/build.hpp>
+#include <vkl/debug.hpp>
+#include <vkl/loader.hpp>
+#include <vkl/log.hpp>
+#include <vkl/vk_names.hpp>
 #include <algorithm>
 #include <array>
 #include <optional>

@@ -69,6 +69,13 @@ namespace vkl
         return static_cast<C>(e);
     }
 
+    /**
+     * One shared spelling of "this call failed". It used to be a private helper
+     * in two .cpp files: identical, but a redefinition once a unity build puts
+     * both files in one translation unit.
+     */
+    [[nodiscard]] constexpr auto failed(vk::Result r) noexcept -> bool { return r != vk::Result::eSuccess; }
+
     /** C result (from VMA, ImGui...) -> typed vk::Result, so it compares with vk::Result::eSuccess. */
     [[nodiscard]] constexpr auto result(VkResult r) noexcept -> vk::Result
     {

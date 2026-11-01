@@ -1,7 +1,7 @@
-#include "command_pool.hpp"
-#include "debug.hpp"
-#include "log.hpp"
-#include "vk_names.hpp"
+#include <vkl/command_pool.hpp>
+#include <vkl/debug.hpp>
+#include <vkl/log.hpp>
+#include <vkl/vk_names.hpp>
 #include <array>
 #include <limits>
 
@@ -12,7 +12,6 @@ namespace
     using vkl::Stage;
     using PoolFlags = vk::CommandPoolCreateFlags;
 
-    constexpr auto failed(vk::Result r) noexcept -> bool { return r != vk::Result::eSuccess; }
     constexpr auto no_timeout = std::numeric_limits<std::uint64_t>::max();
 
     // Every command buffer here is recorded, submitted once, then reset

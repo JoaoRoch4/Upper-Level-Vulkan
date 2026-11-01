@@ -1,9 +1,9 @@
 #include "test_screen.hpp"
-#include "blit.hpp"
-#include "build.hpp"
-#include "debug.hpp"
-#include "log.hpp"
-#include "vk_names.hpp"
+#include <vkl/blit.hpp>
+#include <vkl/build.hpp>
+#include <vkl/debug.hpp>
+#include <vkl/log.hpp>
+#include <vkl/vk_names.hpp>
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 #include <algorithm>

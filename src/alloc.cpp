@@ -1,8 +1,7 @@
-#define VMA_IMPLEMENTATION      // compiles VMA's code into exactly this one .cpp
-#include "alloc.hpp"
-#include "debug.hpp"
-#include "log.hpp"
-#include "vk_names.hpp"
+#include <vkl/alloc.hpp>
+#include <vkl/debug.hpp>
+#include <vkl/log.hpp>
+#include <vkl/vk_names.hpp>
 #include <string>
 #include <utility>
 

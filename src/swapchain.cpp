@@ -1,7 +1,7 @@
-#include "swapchain.hpp"
-#include "debug.hpp"
-#include "log.hpp"
-#include "vk_names.hpp"
+#include <vkl/swapchain.hpp>
+#include <vkl/debug.hpp>
+#include <vkl/log.hpp>
+#include <vkl/vk_names.hpp>
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -14,8 +14,6 @@ namespace
     using Mode = vk::PresentModeKHR;
 
     constexpr auto max_u32 = std::numeric_limits<std::uint32_t>::max();
-
-    constexpr auto failed(vk::Result r) noexcept -> bool { return r != vk::Result::eSuccess; }
 
     constexpr auto to_vk(vke::PresentMode m) noexcept -> Mode
     {

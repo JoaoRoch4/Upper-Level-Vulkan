@@ -1,6 +1,6 @@
-#include "loader.hpp"
-#include "log.hpp"
-#include "vk_meta.hpp"
+#include <vkl/loader.hpp>
+#include <vkl/log.hpp>
+#include <vkl/vk_meta.hpp>
 #include <mutex>
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE   // defines the global vk:: dispatcher; exactly one .cpp

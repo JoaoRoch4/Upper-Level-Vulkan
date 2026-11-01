@@ -1,8 +1,8 @@
 #pragma once
-#include "frame.hpp"
-#include "gpu_global.hpp"
-#include "swapchain.hpp"
-#include "texture_factory.hpp"
+#include <vkl/frame.hpp>
+#include <vkl/gpu_global.hpp>
+#include <vkl/swapchain.hpp>
+#include <vkl/texture_factory.hpp>
 #include <cstdint>
 #include <optional>
 #include <string>

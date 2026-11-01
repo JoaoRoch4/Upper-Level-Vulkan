@@ -1,5 +1,5 @@
-#include "debug.hpp"
-#include "log.hpp"
+#include <vkl/debug.hpp>
+#include <vkl/log.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>

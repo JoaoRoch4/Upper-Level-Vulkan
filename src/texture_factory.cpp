@@ -1,9 +1,9 @@
-#include "texture_factory.hpp"
-#include "barrier.hpp"
-#include "build.hpp"
-#include "debug.hpp"
-#include "log.hpp"
-#include "vk_names.hpp"
+#include <vkl/texture_factory.hpp>
+#include <vkl/barrier.hpp>
+#include <vkl/build.hpp>
+#include <vkl/debug.hpp>
+#include <vkl/log.hpp>
+#include <vkl/vk_names.hpp>
 #include <cstring>
 #include <stb_image.h>   // declarations only; the implementation lives in stb_impl.cpp
 

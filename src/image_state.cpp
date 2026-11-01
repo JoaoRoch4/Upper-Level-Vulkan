@@ -1,4 +1,4 @@
-#include "image_state.hpp"
+#include <vkl/image_state.hpp>
 
 namespace vkl
 {

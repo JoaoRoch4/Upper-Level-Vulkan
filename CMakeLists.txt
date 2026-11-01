@@ -1,9 +1,19 @@
 cmake_minimum_required(VERSION 3.25)
-project(vkl_test LANGUAGES C CXX)
+project(vkl LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Tests are on when vkl is the top project, off when someone adds it as a subdirectory
+option(VKL_BUILD_TESTS "Build the headless test and the SDL3 + ImGui bench" ${PROJECT_IS_TOP_LEVEL})
+option(VKL_PCH "Precompiled header for libvkl" ON)
+option(VKL_UNITY "Unity build for libvkl (fewer, bigger translation units)" ON)
+set(VKL_UNITY_BATCH auto CACHE STRING "API sources per unity file: auto (one file per core), 0 (all in one) or N")
+
+# Everything built lands in two folders: build/lib (libvkl.a) and build/bin (tests)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 # ── dependencies pinned to the exact commits that were compiled and tested ──
 # Override any of them with a local checkout: -DFETCHCONTENT_SOURCE_DIR_<NAME>=/path
@@ -20,72 +30,88 @@ function(vkl_fetch name repo commit)
         ${extra})
 endfunction()
 
-vkl_fetch(vulkan_headers KhronosGroup/Vulkan-Headers                     9fbc2a782ee3f8a4db64e7d991e23da75e893f44 none)
-vkl_fetch(vma            GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator   0f1a757da579831283413295cc7f3b47eb521c77 none)
-vkl_fetch(volk           zeux/volk                                        aa76c86ae99aa76f7411c981dc885f68a08513b5 none)
-vkl_fetch(imgui          ocornut/imgui                                    391f714c3736206b896b63d6d5dfbc6a5e7ed4aa none)
-vkl_fetch(stb            nothings/stb                                     003501f6d7a8668ce8b6d875e34dd97ad0d5d5b5 none)
-vkl_fetch(sdl3           libsdl-org/SDL                                   bd9f6ca9ff0e9509f49980fc1b70837f54b6f244)
+# What the library needs. SDL3 and ImGui are test-only: see tests/CMakeLists.txt
+vkl_fetch(vulkan_headers KhronosGroup/Vulkan-Headers                   9fbc2a782ee3f8a4db64e7d991e23da75e893f44 none)
+vkl_fetch(vma            GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator 0f1a757da579831283413295cc7f3b47eb521c77 none)
+vkl_fetch(volk           zeux/volk                                      aa76c86ae99aa76f7411c981dc885f68a08513b5 none)
+vkl_fetch(stb            nothings/stb                                   003501f6d7a8668ce8b6d875e34dd97ad0d5d5b5 none)
+FetchContent_MakeAvailable(vulkan_headers vma volk stb)
 
-# SDL3: static, Wayland only (KDE Plasma), no tests/examples
-set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-set(SDL_STATIC ON CACHE BOOL "" FORCE)
-set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(SDL_X11 OFF CACHE BOOL "" FORCE)
-set(SDL_WAYLAND ON CACHE BOOL "" FORCE)
-
-FetchContent_MakeAvailable(vulkan_headers vma volk imgui stb sdl3)
-
-# ── header-only deps (SYSTEM: their warnings don't count against our flags) ──
-add_library(vk_headers INTERFACE)
-target_include_directories(vk_headers SYSTEM INTERFACE
-    ${vulkan_headers_SOURCE_DIR}/include
-    ${vma_SOURCE_DIR}/include
-    ${stb_SOURCE_DIR})
-
-# ── volk: replaces linking libvulkan ──
-add_library(volk STATIC ${volk_SOURCE_DIR}/volk.c)
-target_include_directories(volk SYSTEM PUBLIC ${volk_SOURCE_DIR})
-target_link_libraries(volk PUBLIC vk_headers ${CMAKE_DL_LIBS})
-
-# ── stb implementation, isolated from our strict warnings ──
-add_library(stb_impl STATIC src/stb_impl.cpp)
-target_link_libraries(stb_impl PRIVATE vk_headers)
-
-# ── ImGui + SDL3/Vulkan backends using volk ──
-add_library(imgui STATIC
-    ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
-    ${imgui_SOURCE_DIR}/imgui_widgets.cpp ${imgui_SOURCE_DIR}/imgui_demo.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
-target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK)
-target_link_libraries(imgui PUBLIC volk SDL3::SDL3-static)
-
-# ── vkl: the engine layer, shared by the app and the headless test ──
-add_library(vkl STATIC
-    src/loader.cpp src/debug.cpp src/deletion_queue.cpp src/image_state.cpp src/blit.cpp src/frame.cpp
-    src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp
-    src/command_pool.cpp src/texture_factory.cpp src/swapchain.cpp)
-target_include_directories(vkl PUBLIC src)
-target_compile_definitions(vkl PUBLIC
-    $<$<CONFIG:Debug,RelWithDebInfo>:APP_LOGGING>
-    VMA_STATIC_VULKAN_FUNCTIONS=0
-    VMA_DYNAMIC_VULKAN_FUNCTIONS=0)
+# Strict warnings for our C++ only (the genex keeps C++-only flags away from volk.c)
 set(VKL_WARNINGS
-    -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow
-    -Wno-missing-field-initializers)   # designated initializers zero the omitted fields on purpose
+    $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow
+                              -Wno-missing-field-initializers>)   # designated initializers zero the rest on purpose
+
+# ── libvkl.a: the API, plus the third-party code it needs, in one archive ──
+set(VKL_API_SOURCES
+    src/loader.cpp src/debug.cpp src/deletion_queue.cpp src/image_state.cpp src/blit.cpp src/frame.cpp
+    src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp src/command_pool.cpp src/texture_factory.cpp
+    src/swapchain.cpp)
+
+# Third-party implementations compiled into the same .a, so a consumer links one file:
+# - volk.c: the Vulkan loader (no libvulkan link; it's dlopen'ed at runtime)
+# - vma_impl.cpp / stb_impl.cpp: header libraries' implementation halves
+set(VKL_THIRD_PARTY_SOURCES ${volk_SOURCE_DIR}/volk.c src/vma_impl.cpp src/stb_impl.cpp)
+
+add_library(vkl STATIC ${VKL_API_SOURCES} ${VKL_THIRD_PARTY_SOURCES})
+add_library(vkl::vkl ALIAS vkl)
+
+target_include_directories(vkl PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                                      $<INSTALL_INTERFACE:include>)
+# SYSTEM: warnings inside third-party headers don't count against our flags
+target_include_directories(vkl SYSTEM PUBLIC
+    $<BUILD_INTERFACE:${vulkan_headers_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${vma_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${volk_SOURCE_DIR}>)
+target_include_directories(vkl SYSTEM PRIVATE ${stb_SOURCE_DIR})   # stb never shows in a public header
+
+# Debug and RelWithDebInfo get logs, names and validation; the genex is evaluated per consumer config
+target_compile_definitions(vkl PUBLIC $<$<CONFIG:Debug,RelWithDebInfo>:APP_LOGGING>)
 target_compile_options(vkl PRIVATE ${VKL_WARNINGS})
-target_link_libraries(vkl PUBLIC volk vk_headers PRIVATE stb_impl)
+target_link_libraries(vkl PUBLIC ${CMAKE_DL_LIBS})   # -ldl: volk dlopens libvulkan.so.1
 
-# ── apps ──
-add_executable(vkl_test src/main.cpp src/test_screen.cpp)
-target_compile_options(vkl_test PRIVATE ${VKL_WARNINGS})
-target_link_libraries(vkl_test PRIVATE vkl imgui SDL3::SDL3-static)
-configure_file(test.png ${CMAKE_BINARY_DIR}/test.png COPYONLY)   # vkl_test loads it from the working dir
+# Third-party sources: no warnings (not our code), no PCH (its includes would change
+# their configuration), no unity (VMA_IMPLEMENTATION must not leak into other files)
+set_source_files_properties(${VKL_THIRD_PARTY_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "-w"
+    SKIP_PRECOMPILE_HEADERS ON
+    SKIP_UNITY_BUILD_INCLUSION ON)
 
-# No window, no SDL: exercises the engine layer and the validation messenger (runs in CI or over SSH)
-add_executable(vkl_headless tests/headless.cpp)
-target_compile_options(vkl_headless PRIVATE ${VKL_WARNINGS})
-target_link_libraries(vkl_headless PRIVATE vkl)
+if(VKL_PCH)
+    # C++ only: volk.c is C and must not receive a C++ precompiled header
+    target_precompile_headers(vkl PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.hpp>")
+endif()
+
+if(VKL_UNITY)
+    # auto: split the API sources so every core gets one unity file.
+    # Measured on 2 cores (Debug, 12 API sources), clean / one file touched:
+    #   no PCH, no unity 83 s / 11 s | PCH only 41 s / 3 s | unity only 16 s / 16 s
+    #   PCH + unity in one file 32 s / 7 s | PCH + unity, batches of 6 31 s / 5 s
+    set(batch ${VKL_UNITY_BATCH})
+    if(batch STREQUAL "auto")
+        cmake_host_system_information(RESULT cores QUERY NUMBER_OF_LOGICAL_CORES)
+        list(LENGTH VKL_API_SOURCES api_count)
+        math(EXPR batch "(${api_count} + ${cores} - 1) / ${cores}")   # ceil(sources / cores)
+        if(batch LESS 2)
+            set(batch 2)   # one source per "unity" file would be a plain build with extra steps
+        endif()
+    endif()
+    message(STATUS "vkl: unity build, ${batch} API sources per file")
+    set_target_properties(vkl PROPERTIES
+        UNITY_BUILD ON
+        UNITY_BUILD_BATCH_SIZE ${batch})
+endif()
+
+# ── install: lib/libvkl.a + every header a consumer's #include reaches ──
+include(GNUInstallDirs)
+install(TARGETS vkl ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY include/vkl DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY ${vulkan_headers_SOURCE_DIR}/include/vulkan ${vulkan_headers_SOURCE_DIR}/include/vk_video
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES ${volk_SOURCE_DIR}/volk.h ${vma_SOURCE_DIR}/include/vk_mem_alloc.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+if(VKL_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
