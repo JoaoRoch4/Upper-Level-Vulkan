@@ -45,8 +45,18 @@ namespace vkl
     class DeletionQueue
     {
     public:
-        /** Deferred work for objects the queue doesn't know (e.g. an ImGui descriptor set). */
+        /**
+         * Deferred work for objects the queue doesn't know (e.g. an ImGui descriptor set).
+         * libc++ (Termux, macOS) has no std::move_only_function yet: the standard
+         * feature-test macro picks std::function there, which only needs the
+         * captures to be copyable (ref_ptr is). A preprocessor check is the only
+         * option here: an alias to a name that doesn't exist can't be compiled at all.
+         */
+#if defined(__cpp_lib_move_only_function)
         using Action = std::move_only_function<void()>;
+#else
+        using Action = std::function<void()>;
+#endif
 
         explicit DeletionQueue(vk::Device device) noexcept;
         ~DeletionQueue();
