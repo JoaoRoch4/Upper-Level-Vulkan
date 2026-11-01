@@ -69,6 +69,10 @@ namespace vkl
     using Alpha       = vk::CompositeAlphaFlagBitsKHR;
     using DeviceType  = vk::PhysicalDeviceType;
 
+    // Every command buffer in vkl is recorded, submitted once, then reset.
+    // Shared here: a copy per .cpp collides in the unity build.
+    inline constexpr vk::CommandBufferBeginInfo one_time{ CmdUsage::eOneTimeSubmit };
+
     // Whole color image, mip 0, layer 0: the only subresource this engine uses so far
     inline constexpr vk::ImageSubresourceRange  color_range{ Aspect::eColor, 0, 1, 0, 1 };
     inline constexpr vk::ImageSubresourceLayers color_layer{ Aspect::eColor, 0, 0, 1 };

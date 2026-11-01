@@ -120,7 +120,7 @@ namespace vkl
     /** The GPU may still be presenting; handles are destroyed only after it goes idle. */
     Swapchain::~Swapchain()
     {
-        if (failed(ctx_->device().waitIdle())) APP_LOG("[swap] waitIdle failed during destruction");
+        if (failed(ctx_->wait_idle())) APP_LOG("[swap] waitIdle failed during destruction");
     }
 
     /** Checks the queue can present to this surface, then builds the first swapchain. */
@@ -139,7 +139,7 @@ namespace vkl
     /** Simple and safe: nothing in flight may still use the old images or semaphores. */
     auto Swapchain::recreate(vk::Extent2D extent) -> std::expected<void, vk::Result>
     {
-        if (const vk::Result r = ctx_->device().waitIdle(); failed(r)) return std::unexpected{ r };
+        if (const vk::Result r = ctx_->wait_idle(); failed(r)) return std::unexpected{ r };
         return build(extent);
     }
 
@@ -257,13 +257,13 @@ namespace vkl
     }
 
     /** Waits on this image's semaphore (signaled by your render submit) and hands it to the compositor. */
-    auto Swapchain::present(vk::Queue queue, std::uint32_t index) -> vke::SwapStatus
+    auto Swapchain::present(GpuQueue& queue, std::uint32_t index) -> vke::SwapStatus
     {
         const vk::Semaphore    wait = *present_ready_.at(index);
         const vk::SwapchainKHR sc   = *swapchain_;
         const auto info = vk::PresentInfoKHR{}.setWaitSemaphores(wait).setSwapchains(sc).setImageIndices(index);
 
-        switch (queue.presentKHR(info))
+        switch (queue.present(info))
         {
             case vk::Result::eSuccess:           return vke::SwapStatus::Ok;
             case vk::Result::eSuboptimalKHR:     return vke::SwapStatus::Suboptimal;

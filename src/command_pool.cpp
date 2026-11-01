@@ -14,8 +14,7 @@ namespace
 
     constexpr auto no_timeout = std::numeric_limits<std::uint64_t>::max();
 
-    // Every command buffer here is recorded, submitted once, then reset
-    constexpr vk::CommandBufferBeginInfo one_time{ CmdUsage::eOneTimeSubmit };
+    using vkl::one_time;
 
     /**
      * Transient hints short lifetimes;
@@ -42,10 +41,9 @@ namespace vkl
 {
     // ───────────── CommandPool ─────────────
 
-    CommandPool::CommandPool(Key, ref_ptr<GpuContext> ctx, vk::Queue queue, vk::UniqueCommandPool pool,
+    CommandPool::CommandPool(Key, ref_ptr<GpuContext> ctx, vk::UniqueCommandPool pool,
                              vk::UniqueCommandBuffer immediate, vk::UniqueFence immediate_done) noexcept
         : ctx_{ std::move(ctx) }
-        , queue_{ queue }
         , pool_{ std::move(pool) }
         , immediate_{ std::move(immediate) }
         , immediate_done_{ std::move(immediate_done) }
@@ -71,14 +69,11 @@ namespace vkl
         auto [fence_result, fence] = device.createFenceUnique({});
         if (failed(fence_result)) return std::unexpected{ fence_result };
 
-        const vk::Queue queue = device.getQueue(family, 0);
         debug::name(device, *pool, "{} pool", vke::to_string(usage));
         debug::name(device, *cmds.front(), "{} immediate cmd", vke::to_string(usage));
         debug::name(device, *fence, "{} immediate fence", vke::to_string(usage));
-        debug::name(device, queue, "graphics queue (family {})", family);
 
-        return make_ref<CommandPool>(Key{}, std::move(ctx), queue,
-                                     std::move(pool), std::move(cmds.front()), std::move(fence));
+        return make_ref<CommandPool>(Key{}, std::move(ctx), std::move(pool), std::move(cmds.front()), std::move(fence));
     }
 
     auto CommandPool::allocate(std::uint32_t count) -> std::expected<std::vector<vk::UniqueCommandBuffer>, vk::Result>
@@ -106,7 +101,7 @@ namespace vkl
         if (const vk::Result r = immediate_->end(); failed(r)) return std::unexpected{ r };
 
         const vk::CommandBufferSubmitInfo cmd_info{ *immediate_ };
-        if (const vk::Result r = queue_.submit2(vk::SubmitInfo2{}.setCommandBufferInfos(cmd_info), *immediate_done_);
+        if (const vk::Result r = ctx_->queue().submit(vk::SubmitInfo2{}.setCommandBufferInfos(cmd_info), *immediate_done_);
             failed(r))
             return std::unexpected{ r };
 
@@ -163,7 +158,7 @@ namespace vkl
     FrameRing::~FrameRing()
     {
         if (!pool_) return;   // moved-from: owns nothing
-        if (failed(pool_->device().waitIdle())) APP_LOG("[frames] waitIdle failed during destruction");
+        if (failed(pool_->context()->wait_idle())) APP_LOG("[frames] waitIdle failed during destruction");
         pool_->context()->deletion().detach_ring();   // nothing in flight anymore: flush, back to immediate mode
     }
 
@@ -233,11 +228,11 @@ namespace vkl
         if (const vk::Result r = f.cmd->end(); failed(r)) return std::unexpected{ r };
 
         const vk::CommandBufferSubmitInfo cmd_info{ *f.cmd };
-        const vk::Result r = pool_->queue().submit2(vk::SubmitInfo2{}
-                                                        .setWaitSemaphoreInfos(waits)
-                                                        .setCommandBufferInfos(cmd_info)
-                                                        .setSignalSemaphoreInfos(signals),
-                                                    *f.done);
+        const vk::Result r = pool_->queue().submit(vk::SubmitInfo2{}
+                                                       .setWaitSemaphoreInfos(waits)
+                                                       .setCommandBufferInfos(cmd_info)
+                                                       .setSignalSemaphoreInfos(signals),
+                                                   *f.done);
 
         // Always advance the clock, so frame numbers stay unique even after a failed submit
         const std::uint64_t frame = pool_->context()->deletion().close_frame();

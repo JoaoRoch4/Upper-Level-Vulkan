@@ -33,7 +33,7 @@ namespace vkl
     public:
         class Key { Key() = default; friend class CommandPool; };
 
-        CommandPool(Key, ref_ptr<GpuContext> ctx, vk::Queue queue, vk::UniqueCommandPool pool,
+        CommandPool(Key, ref_ptr<GpuContext> ctx, vk::UniqueCommandPool pool,
                     vk::UniqueCommandBuffer immediate, vk::UniqueFence immediate_done) noexcept;
 
         [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx, vke::PoolUsage usage)
@@ -52,7 +52,7 @@ namespace vkl
             return finish_immediate();
         }
 
-        [[nodiscard]] auto queue() const noexcept -> vk::Queue { return queue_; }
+        [[nodiscard]] auto queue() const noexcept -> GpuQueue& { return ctx_->queue(); }
         [[nodiscard]] auto device() const noexcept -> vk::Device { return ctx_->device(); }
         [[nodiscard]] auto context() const noexcept -> const ref_ptr<GpuContext>& { return ctx_; }
 
@@ -61,7 +61,6 @@ namespace vkl
         [[nodiscard]] auto finish_immediate() -> std::expected<void, vk::Result>;
 
         ref_ptr<GpuContext>     ctx_;              // first: device outlives every handle below
-        vk::Queue               queue_;
         vk::UniqueCommandPool   pool_;
         vk::UniqueCommandBuffer immediate_;        // after pool_: freed into it before the pool dies
         vk::UniqueFence         immediate_done_;
@@ -92,7 +91,7 @@ namespace vkl
         [[nodiscard]] auto begin() -> std::expected<vk::CommandBuffer, vk::Result>;
         [[nodiscard]] auto submit(vk::Semaphore present_signal) -> std::expected<void, vk::Result>;   ///< Window frame
         [[nodiscard]] auto submit() -> std::expected<void, vk::Result>;                              ///< Offscreen frame
-        [[nodiscard]] auto queue() const noexcept -> vk::Queue { return pool_->queue(); }
+        [[nodiscard]] auto queue() const noexcept -> GpuQueue& { return pool_->queue(); }
 
     private:
         FrameRing(ref_ptr<CommandPool> pool, std::vector<FrameSlot> frames) noexcept;

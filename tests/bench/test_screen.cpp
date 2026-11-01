@@ -96,6 +96,9 @@ namespace vkl
         , gradient_side_{ 512 }
         , background_{ vke::Background::Clear }
         , break_layout_{ false }
+        , worker_buffer_{}
+        , jobs_per_frame_{ 4 }
+        , worker_{}
     {
     }
 
@@ -129,6 +132,8 @@ namespace vkl
             case 18: mode_change_ = vke::PresentMode::Fifo; break;
             case 20: selected_ = 0; break;                                     // the gradient, now first
             case 24: background_ = vke::Background::Clear; break;
+            case 8:  start_worker(); break;                                    // GPU jobs from another thread
+            case 28: worker_ = nullptr; break;                                 // stop with jobs still queued
             case 30: background_ = vke::Background::Blit; break;               // back on: final state shows it
             default: break;
         }
@@ -144,7 +149,9 @@ namespace vkl
         ui_textures();
         ui_memory();
         ui_validation();
+        ui_threads();
         ImGui::End();
+        feed_worker();
     }
 
     /**
@@ -231,6 +238,40 @@ namespace vkl
                 .name   = "stress",
             });
             if (buffer) stress_.push_back(std::move(*buffer));
+        }
+    }
+
+    /** 16 MiB of device memory, filled again and again from the worker thread. */
+    void TestScreen::start_worker()
+    {
+        auto buffer = alloc_->create_buffer({
+            .size   = 16ULL << 20U,
+            .usage  = BufferUsage::eTransferDst,
+            .memory = vke::Memory::GpuOnly,
+            .name   = "worker target",
+        });
+        auto worker = GpuThread::create(ctx_, { .name = "bench-gpu", .in_flight = 2 });
+        if (!buffer || !worker) return;
+        worker_buffer_ = std::move(*buffer);
+        worker_        = std::move(*worker);
+    }
+
+    /**
+     * Ownership pattern for a GPU job: the record lambda takes the raw handle
+     * (it runs once, before the GPU even starts), and the done lambda holds the
+     * ref_ptr, so the buffer lives until the GPU has finished with it.
+     */
+    void TestScreen::feed_worker()
+    {
+        if (!worker_) return;
+        const vk::Buffer target = worker_buffer_->buffer();
+        for (int i = 0; i < jobs_per_frame_; ++i)
+        {
+            static_cast<void>(worker_->submit(
+                [target, i](vk::CommandBuffer cmd) {
+                    cmd.fillBuffer(target, 0, vk::WholeSize, static_cast<std::uint32_t>(i));
+                },
+                [keep = worker_buffer_](std::expected<void, vke::JobError>) {}));   // keep alive until done
         }
     }
 
@@ -327,6 +368,31 @@ namespace vkl
         if (ImGui::Button("Release them")) stress_.clear();   // each buffer -> deletion queue
         ImGui::SameLine();
         text("{} live", stress_.size());
+    }
+
+    void TestScreen::ui_threads()
+    {
+        if (!ImGui::CollapsingHeader("GPU threads", ImGuiTreeNodeFlags_DefaultOpen)) return;
+
+        if (!worker_)
+        {
+            if (ImGui::Button("Start worker")) start_worker();
+        }
+        else if (ImGui::Button("Stop worker"))
+        {
+            worker_ = nullptr;   // queued jobs get JobError::Stopped; their buffers are released
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(120.0F);
+        ImGui::SliderInt("jobs / frame", &jobs_per_frame_, 0, 64);
+
+        for (const GpuThreadInfo& t : gpu_threads())
+        {
+            text("{} (tid {}): {}", t.name, t.tid, vke::to_string(t.state));
+            text("  {} done | {} failed | {} queued | {} on GPU | {} hangs", t.completed, t.failed, t.queued,
+                 t.in_flight, t.hangs);
+            text("  GPU time: last {} us | max {} us", t.last_gpu.count(), t.max_gpu.count());
+        }
     }
 
     void TestScreen::ui_validation()

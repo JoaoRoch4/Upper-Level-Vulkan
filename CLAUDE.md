@@ -35,6 +35,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - `GpuContext` (gpu_factory): instância, device, debug messenger, `DeletionQueue`.
 - `Allocator`/`GpuBuffer`/`GpuImage` (VMA), `GpuTexture` (PNG por stb), `Swapchain`, `FrameRing`/`Frame` (`Frame::begin` → `present() &&`).
 - Barreiras: `vke::Use` + `barrier(from, to)` constexpr; `ImageState::use(cmd, next)` rastreia o layout.
+- `GpuQueue` (`ctx->queue()`): toda submissão/present/waitIdle passa pelo mutex dele; código de terceiros que usa o handle cru (ImGui) segura `queue().lock()`.
+- `GpuThread`: worker com pool próprio, `submit(record, done) -> Ticket` (valor de timeline), jobs em ordem e cada um vê as escritas do anterior; `done` roda quando a GPU terminou (solte recursos ali). GPU travada é reportada (`Hung`), nunca reiniciada; device lost falha tudo. `gpu_threads()` para o painel.
 - `blit_fit` (letterbox inteiro), `DeletionQueue::retire/defer` por fence de quadro.
 - Nomes curtos em `vk_names.hpp` (`Stage::eFrag`, `Layout::eShaderRead`...), metaprogramação em `vk_meta.hpp` (`c()`, `result()`, `failed()`, `vke::Ext`).
 
@@ -50,6 +52,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - `vk::DeviceQueueCreateInfo{ {}, family, 1, &priority }`: sem o `1`, o float cai em `queueCount`.
 - Swapchain sRGB: linearizar a paleta do ImGui, senão as cores saem lavadas.
 - Present: o estágio de destino da barreira é coberto pelo semáforo (tabela usa `eAll`), senão `SYNC-HAZARD-PRESENT-AFTER-WRITE`.
+- Duas threads no `vkQueueSubmit2` sem lock: `UNASSIGNED-Threading-MultipleThreads-Write` (provado tirando o lock do `GpuQueue`).
+- Jobs seguidos na mesma fila não têm dependência de memória: o `GpuThread` espera o ticket anterior com `eAll` (sem isso, `SYNC-HAZARD-WRITE-AFTER-WRITE`).
 - Unity build: nada de função livre com o mesmo nome em dois `.cpp` (`failed()` foi para `vk_meta.hpp`).
 - Destruição: `deletion().flush_all()` antes do `ImGui_ImplVulkan_Shutdown`; `Allocator` faz `flush_all` antes de `vmaDestroyAllocator`.
 

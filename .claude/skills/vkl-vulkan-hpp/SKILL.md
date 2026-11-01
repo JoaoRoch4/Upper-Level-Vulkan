@@ -110,6 +110,20 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 - Padrão para soltar algo que a tela ainda pode estar usando: `defer([set, texture = std::move(t)]() mutable { RemoveTexture(set); texture = nullptr; })`.
 - `Allocator::~Allocator` chama `flush_all()` antes de `vmaDestroyAllocator`. Antes de desligar uma biblioteca cujas funções estão em ações pendentes (ex: `ImGui_ImplVulkan_Shutdown`), chame `ctx->deletion().flush_all()`.
 
+## Threads e fila
+
+- **`GpuQueue`** (`ctx->queue()`): `submit`, `present`, `wait_idle` com mutex. `ctx->wait_idle()` também pega o lock (`vkDeviceWaitIdle` exige todas as filas sincronizadas). Nenhum `.cpp` chama `vk::Queue::submit2` direto. Código de terceiros com o handle cru (`ImGui_ImplVulkan_RenderDrawData` faz upload com `vkQueueSubmit`): `const auto lock = ctx->queue().lock();` em volta.
+- **`GpuThread`** = `ManagedThread` do projeto, mas para a GPU: um `jthread` com `CommandPool` próprio (pool é de uma thread só, então não precisa de lock), N command buffers em voo e um timeline semaphore.
+  - `submit(record, done) -> Ticket`: o ticket é o valor da timeline, dado sob o mesmo lock da fila de jobs (valores de signal sempre crescentes, exigência do spec).
+  - Cada submit espera o ticket anterior com `Stage::eAll`: jobs em ordem e com dependência de memória, como instruções de uma thread.
+  - Job que falha (record lança, submit falha) ainda sinaliza o ticket com um submit vazio: quem espera acorda e os próximos seguem em ordem.
+  - Recurso usado por um job: o lambda de record pega o handle cru, o `done` segura o `ref_ptr` (vive até a GPU terminar).
+  - O loop acorda pelo menos a cada `gpu_timeout / 2` (contrato do watchdog); `heartbeat` no Desc liga um watchdog de fora sem a vkl depender dele.
+  - GPU lenta vira `Hung` e conta em `hangs`, mas **não reinicia**: o trabalho está na fila do hardware, e hang de verdade vira `DEVICE_LOST` do device inteiro, que falha todos os jobs.
+  - `gpu_threads()` devolve o snapshot de todas as vivas (painel do bench).
+- `condition_variable_any::wait_for(lock, stop_token, ...)`: o `request_stop()` do `jthread` acorda a espera sozinho.
+- Contador lido por outra thread é `std::atomic`; estado só do worker (slots, `lost_`) nunca é lido de fora.
+
 ## Cor
 
 - Swapchain sRGB (`B8G8R8A8Srgb`). O ImGui escreve cores pensando em UNORM: com swapchain sRGB, decodifique a paleta uma vez (`linearize(ImGui::GetStyle())` quando `is_srgb(swap->format())`), senão tudo sai lavado.
@@ -153,7 +167,10 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 - Canto inicial de uma região de blit tem `z = 0`; o final, `z = 1`.
 - `std::from_chars` pede ponteiros: `std::to_address(view.end())`, não `data() + size()`.
 - ImGui 1.93: `IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE` e `ImGui_ImplVulkan_AddTexture(view, layout)` sem sampler.
-- `queue.submit2` não é thread-safe: fila compartilhada entre threads precisa de mutex; um CommandPool por thread.
+- `queue.submit2` não é thread-safe: tirar o lock do `GpuQueue` dá `UNASSIGNED-Threading-MultipleThreads-Write` no headless.
+- Dois submits seguidos na mesma fila começam em ordem, mas sem dependência de memória: dois jobs escrevendo o mesmo buffer dão `SYNC-HAZARD-WRITE-AFTER-WRITE`.
+- Constante `constexpr` com o mesmo nome em dois `.cpp` (`one_time`) colide no unity build: vai para `vk_names.hpp`.
+- Timeline semaphore precisa de `Vulkan12Features::timelineSemaphore` ligado no device.
 - No shell de teste: `pkill -f padrão` casa com a própria linha de comando e mata o shell; use `pkill -x nome`.
 
 ## Estilo (além do cpp-style do João)

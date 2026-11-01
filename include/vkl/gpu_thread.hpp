@@ -1,0 +1,238 @@
+#pragma once
+#include "function.hpp"
+#include "gpu_factory.hpp"
+#include "ref_ptr.hpp"
+#include <atomic>
+#include <chrono>
+#include <compare>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <expected>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace vke
+{
+    /** What a GpuThread is doing; read by the stats panel. */
+    enum class GpuThreadState : std::uint8_t
+    {
+        Starting,
+        Idle,         ///< Nothing queued, nothing on the GPU
+        Busy,         ///< Recording or waiting for the GPU
+        Hung,         ///< A submission has been on the GPU longer than gpu_timeout
+        Stopped,
+        DeviceLost,   ///< Unrecoverable: every job fails from here on
+    };
+
+    enum class JobError : std::uint8_t
+    {
+        Stopped,      ///< Queued when the thread stopped; never recorded
+        Record,       ///< The record function threw
+        Submit,       ///< vkQueueSubmit2 failed
+        DeviceLost,
+        Timeout,      ///< wait() gave up before the GPU got there
+    };
+
+    constexpr auto to_string(GpuThreadState s) noexcept -> std::string_view
+    {
+        switch (s)
+        {
+            case GpuThreadState::Starting:   return "starting";
+            case GpuThreadState::Idle:       return "idle";
+            case GpuThreadState::Busy:       return "busy";
+            case GpuThreadState::Hung:       return "hung";
+            case GpuThreadState::Stopped:    return "stopped";
+            case GpuThreadState::DeviceLost: return "device lost";
+        }
+        std::unreachable();
+    }
+
+    constexpr auto to_string(JobError e) noexcept -> std::string_view
+    {
+        switch (e)
+        {
+            case JobError::Stopped:    return "thread stopped before the job ran";
+            case JobError::Record:     return "record function threw";
+            case JobError::Submit:     return "queue submit failed";
+            case JobError::DeviceLost: return "device lost";
+            case JobError::Timeout:    return "timed out waiting for the GPU";
+        }
+        std::unreachable();
+    }
+}
+
+namespace vkl
+{
+    /**
+     * A job's place on the thread's timeline semaphore.
+     * The GPU signals this value when the job's commands finish, so any
+     * thread can wait for it, and another submission can wait for it on
+     * the GPU (timeline() + value, no CPU round trip).
+     */
+    struct Ticket
+    {
+        std::uint64_t value;
+        auto operator<=>(const Ticket&) const = default;
+    };
+
+    struct GpuThreadDesc
+    {
+        std::string_view name = "vkl-gpu";            ///< OS thread name; Linux keeps 15 chars
+        std::uint32_t    in_flight = 2;               ///< Jobs on the GPU while the next one is recorded
+        std::chrono::milliseconds gpu_timeout{ 2000 };   ///< Longer on the GPU than this = reported as hung
+        /**
+         * Called on every pass of the loop (at least every gpu_timeout / 2).
+         * Hook for an outside watchdog (e.g. ThreadOverwatch::heartbeat):
+         * vkl doesn't depend on one.
+         */
+        unique_function<void()> heartbeat{};
+    };
+
+    /** Value copy of a thread's counters, safe to read from any thread. */
+    struct GpuThreadInfo
+    {
+        std::string          name;
+        int                  tid;
+        vke::GpuThreadState  state;
+        std::uint64_t        submitted;     ///< Jobs handed to the GPU
+        std::uint64_t        completed;     ///< Jobs the GPU finished (done callback ran)
+        std::uint64_t        failed;        ///< Jobs whose done callback got an error
+        std::uint64_t        hangs;         ///< Submissions that crossed gpu_timeout
+        std::size_t          queued;        ///< Waiting for a free command buffer
+        std::uint32_t        in_flight;     ///< On the GPU right now
+        std::chrono::microseconds last_gpu; ///< Submit -> seen complete, last job
+        std::chrono::microseconds max_gpu;
+    };
+
+    /**
+     * A worker thread that owns its own command pool and records + submits
+     * GPU jobs in order.
+     *
+     * Why a thread owns the pool: a VkCommandPool (and every buffer from it)
+     * must be used by one thread at a time. One pool per thread needs no lock;
+     * only the queue is shared, through GpuQueue.
+     *
+     * Jobs run in order and each one sees the previous one's writes (the
+ * submit waits on the previous ticket), as statements of a CPU thread would.
+ *
+ * Each submit() gets a Ticket (a timeline value) right away. The worker
+     * records the job into a free command buffer, submits it signaling that
+     * value, and calls the job's done callback once the GPU has reached it.
+     * Resources the job used can be released in that callback: the GPU is
+     * finished with them.
+     *
+     * Unlike a CPU worker, a hung GPU can't be fixed by restarting the thread:
+     * the queue holds the work, and a real hang ends in VK_ERROR_DEVICE_LOST
+     * for the whole device. So a slow submission is reported (state Hung, hangs
+     * counter) and a lost device fails every pending job; the thread never respawns.
+     */
+    class GpuThread
+    {
+    public:
+        using Record = unique_function<void(vk::CommandBuffer)>;
+        using Done   = unique_function<void(std::expected<void, vke::JobError>)>;
+
+        class Key { Key() = default; friend class GpuThread; };
+
+        GpuThread(Key, ref_ptr<GpuContext> ctx, GpuThreadDesc desc, vk::UniqueCommandPool pool,
+                  std::vector<vk::UniqueCommandBuffer> cmds, vk::UniqueSemaphore timeline);
+        ~GpuThread();
+
+        GpuThread(const GpuThread&) = delete;               // the worker holds 'this'
+        auto operator=(const GpuThread&) -> GpuThread& = delete;
+
+        [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
+            -> std::expected<std::unique_ptr<GpuThread>, vk::Result>;
+
+        /** Queues a job; thread-safe. The buffer is already begun: record commands only. */
+        [[nodiscard]] auto submit(Record record, Done done = {}) -> std::expected<Ticket, vke::JobError>;
+
+        /** Blocks the caller until the GPU has finished 'ticket' (any thread). */
+        [[nodiscard]] auto wait(Ticket ticket, std::chrono::nanoseconds timeout) const
+            -> std::expected<void, vke::JobError>;
+
+        [[nodiscard]] auto finished(Ticket ticket) const -> bool;
+        [[nodiscard]] auto timeline() const noexcept -> vk::Semaphore { return timeline_.get(); }
+        [[nodiscard]] auto info() const -> GpuThreadInfo;
+
+    private:
+        struct Job
+        {
+            Ticket ticket;
+            Record record;
+            Done   done;
+        };
+
+        struct InFlight
+        {
+            Ticket                                ticket;
+            Done                                  done;
+            std::chrono::steady_clock::time_point since;
+            bool                                  reported;   // hang already counted for this one
+        };
+
+        struct Slot
+        {
+            vk::UniqueCommandBuffer cmd;
+            std::optional<InFlight> job;   // empty = free
+        };
+
+        void run(const std::stop_token& stop);
+        [[nodiscard]] auto next_job(const std::stop_token& stop) -> std::optional<Job>;
+        void execute(Job job);
+        [[nodiscard]] auto record(vk::CommandBuffer cmd, Record& body) -> bool;
+        [[nodiscard]] auto in_order(Ticket ticket) -> vk::SubmitInfo2;
+        [[nodiscard]] auto signal_only(Ticket ticket) -> vk::Result;
+        void collect();
+        void check_hang();
+        void drain();
+        void lose_device();
+        void finish(Done& done, std::expected<void, vke::JobError> result);
+        void update_state();
+
+        // Declaration order is destruction order reversed: the thread is joined
+        // in ~GpuThread before any of these die.
+        ref_ptr<GpuContext>       ctx_;        // first: the device outlives every handle below
+        std::string               name_;
+        std::chrono::milliseconds timeout_;
+        unique_function<void()>   heartbeat_;
+        vk::UniqueCommandPool     pool_;
+        std::vector<Slot>         slots_;      // after pool_: buffers are freed into it first; worker-only
+        vk::UniqueSemaphore       timeline_;
+        vk::SemaphoreSubmitInfo   wait_info_;     // worker-only scratch for in_order()
+        vk::SemaphoreSubmitInfo   signal_info_;
+
+        mutable std::mutex          mutex_;    // guards queue_, next_, accepting_
+        std::condition_variable_any wake_;     // _any: its wait takes the stop_token
+        std::deque<Job>             queue_;
+        std::uint64_t               next_;     // last ticket handed out
+        bool                        accepting_;
+
+        std::atomic<vke::GpuThreadState> state_;
+        std::atomic<int>                 tid_;
+        std::atomic<std::uint64_t>       submitted_;
+        std::atomic<std::uint64_t>       completed_;
+        std::atomic<std::uint64_t>       failed_;
+        std::atomic<std::uint64_t>       hangs_;
+        std::atomic<std::uint32_t>       in_flight_;   // mirror of the busy slots, for info()
+        std::atomic<std::int64_t>        last_gpu_us_;
+        std::atomic<std::int64_t>        max_gpu_us_;
+        bool                             lost_;   // worker-only
+
+        std::jthread thread_;   // last: starts once everything above exists
+    };
+
+    /**
+     * Every live GpuThread, for a debug panel. Threads register on creation and
+     * leave in their destructor, so the list is never stale. All GpuThreads must
+     * be destroyed before main returns (they hold the GpuContext anyway).
+     */
+    [[nodiscard]] auto gpu_threads() -> std::vector<GpuThreadInfo>;
+}

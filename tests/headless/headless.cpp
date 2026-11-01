@@ -7,9 +7,17 @@
 #include <vkl/command_pool.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
+#include <vkl/gpu_thread.hpp>
 #include <vkl/texture_factory.hpp>
 #include <vkl/vk_names.hpp>
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <stdexcept>
+#include <thread>
+#include <vector>
 #include <cstdint>
 #include <format>
 #include <print>
@@ -64,6 +72,105 @@ namespace
     };
 
     auto errors() -> std::uint32_t { return vkl::debug::stats().errors; }
+
+    /**
+     * GpuThread: 4 producer threads queue 32 jobs while the main thread
+     * submits on the same queue through submit_now. Any missing lock shows up
+     * as a threading error from the validation layer; any lost ticket hangs
+     * the wait (ctest's timeout catches it).
+     */
+    auto run_gpu_thread(Checker& check) -> void
+    {
+        using namespace std::chrono_literals;
+        const std::uint32_t before = errors();
+        constexpr std::uint32_t jobs      = 32;
+        constexpr std::uint32_t producers = 4;
+
+        auto worker = vkl::GpuThread::create(vkl::global::gpu, { .name = "test-gpu-worker-1", .in_flight = 2 });
+        auto out    = vkl::global::alloc->create_buffer({
+            .size   = jobs * sizeof(std::uint32_t),
+            .usage  = BufferUsage::eTransferDst,
+            .memory = vke::Memory::Readback,
+            .name   = "gpu thread output",
+        });
+        auto pool = vkl::CommandPool::create(vkl::global::gpu, vke::PoolUsage::OneShot);
+        check.expect(worker.has_value() && out.has_value() && pool.has_value(), "gpu thread + readback buffer");
+        if (!worker || !out || !pool) return;
+        vkl::GpuThread& gpu = **worker;
+
+        const auto names = vkl::gpu_threads();
+        check.expect(names.size() == 1 && names.front().name == "test-gpu-worker", "registry lists it, name cut to 15");
+
+        // Job i writes the value i+1 into word i, then makes the write visible to the host
+        const vk::Buffer dst = (*out)->buffer();
+        const auto fill = [dst](std::uint32_t i) {
+            return [dst, i](vk::CommandBuffer cmd) {
+                cmd.fillBuffer(dst, vk::DeviceSize{ i } * 4U, 4U, i + 1U);
+                const vk::MemoryBarrier2 to_host{ Stage::type::eAllTransfer, Access::eCopyWrite,
+                                                  Stage::type::eHost, Access::type::eHostRead };
+                cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(to_host));
+            };
+        };
+
+        std::atomic<std::uint32_t> done_ok{ 0 };
+        std::vector<vkl::Ticket>   tickets(jobs);
+        {
+            std::vector<std::jthread> threads;
+            for (std::uint32_t p = 0; p < producers; ++p)
+            {
+                threads.emplace_back([&, p] {
+                    for (std::uint32_t i = p; i < jobs; i += producers)
+                    {
+                        auto t = gpu.submit(fill(i), [&done_ok](std::expected<void, vke::JobError> r) {
+                            if (r) done_ok.fetch_add(1);
+                        });
+                        if (t) tickets[i] = *t;
+                    }
+                });
+            }
+            // Meanwhile, the main thread uses the same queue from another pool
+            for (int k = 0; k < 8; ++k) static_cast<void>((*pool)->submit_now([](vk::CommandBuffer) {}));
+        }   // producers joined
+
+        const vkl::Ticket last = *std::ranges::max_element(tickets);
+        check.expect(last.value == jobs, "tickets are 1..32, none lost");
+        check.expect(gpu.wait(last, 5s).has_value(), "wait(last ticket) returns");
+
+        // The done callback of the last job may still be running on the worker: give it a moment
+        for (int i = 0; i < 100 && done_ok.load() < jobs; ++i) std::this_thread::sleep_for(1ms);
+        check.expect(done_ok.load() == jobs, "every done callback ran with success");
+
+        std::array<std::uint32_t, jobs> words{};
+        std::memcpy(words.data(), (*out)->mapped().data(), sizeof(words));
+        bool all = true;
+        for (std::uint32_t i = 0; i < jobs; ++i) all = all && words[i] == i + 1U;
+        check.expect(all, "the GPU wrote what every job recorded");
+
+        // A record function that throws: the job fails, the ticket still completes
+        std::expected<void, vke::JobError> bad_result{};
+        auto bad = gpu.submit([](vk::CommandBuffer) { throw std::runtime_error{ "boom" }; },
+                              [&bad_result](std::expected<void, vke::JobError> r) { bad_result = r; });
+        auto after = gpu.submit(fill(0));
+        check.expect(bad && after && gpu.wait(*after, 5s).has_value(), "a throwing job doesn't stall later tickets");
+        check.expect(gpu.finished(*bad), "the failed job's ticket was signaled anyway");
+        for (int i = 0; i < 100 && bad_result.has_value(); ++i) std::this_thread::sleep_for(1ms);
+        check.expect(!bad_result && bad_result.error() == vke::JobError::Record, "done got JobError::Record");
+
+        // The last done callback runs on the worker's next pass: let it get there
+        for (int i = 0; i < 100 && vkl::gpu_threads().front().completed < jobs + 1U; ++i) std::this_thread::sleep_for(1ms);
+        const auto info = vkl::gpu_threads().front();
+        check.expect(info.completed == jobs + 1U && info.failed == 1U, std::format(
+            "stats: {} completed, {} failed, max {} us on the GPU", info.completed, info.failed, info.max_gpu.count()));
+
+        // Destroy with jobs still queued: each gets a callback, none is forgotten
+        std::atomic<std::uint32_t> answered{ 0 };
+        for (std::uint32_t i = 0; i < 64; ++i)
+            static_cast<void>(gpu.submit(fill(i % jobs), [&answered](auto) { answered.fetch_add(1); }));
+        *worker = nullptr;
+        check.expect(answered.load() == 64U, "destroyed with 64 queued: 64 callbacks (done or Stopped)");
+        check.expect(vkl::gpu_threads().empty(), "registry empty after destruction");
+        check.expect(errors() == before, "gpu thread: zero validation errors (threading + sync)");
+    }
 
     auto run(Checker& check) -> void
     {
@@ -222,6 +329,8 @@ namespace
         }   // ring destroyed: detaches and flushes
 
         check.expect(deletion.pending() == 0, "ring destroyed: queue empty, back to immediate mode");
+
+        run_gpu_thread(check);
 
         // Last references go: the device is destroyed now, with the messenger still alive.
         // Anything that leaked would be reported by vkDestroyDevice as a validation error.

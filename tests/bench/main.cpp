@@ -126,7 +126,7 @@ namespace
 
         const auto      pool  = must(vkl::CommandPool::create(ctx, vke::PoolUsage::PerFrame), "frame pool");
         auto            ring  = must(vkl::FrameRing::create(pool, frames_in_flight), "frame ring");
-        const vk::Queue queue = ring.queue();
+        const vk::Queue queue = ring.queue().handle();   // raw handle for ImGui: lock around its submits
 
         // ── ImGui ──
         IMGUI_CHECKVERSION();
@@ -221,7 +221,12 @@ namespace
                                            .setRenderArea({ { 0, 0 }, f.extent() })
                                            .setLayerCount(1)
                                            .setColorAttachments(color));
-                ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkl::c(f.cmd()));
+                {
+                    // The backend may upload textures here with its own vkQueueSubmit on
+                    // the raw queue: the worker thread submits too, so take the queue lock
+                    const auto lock = ctx->queue().lock();
+                    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkl::c(f.cmd()));
+                }
                 f.cmd().endRendering();
 
                 // Barrier to Present + submit + present; the frame is used up
@@ -233,7 +238,7 @@ namespace
             // 1. idle GPU + run deferred actions: they call ImGui_ImplVulkan_RemoveTexture,
             //    so they must run while the ImGui backend still exists
             ctx->deletion().flush_all();
-            if (ctx->device().waitIdle() != vk::Result::eSuccess) std::println(stderr, "waitIdle failed");
+            if (ctx->wait_idle() != vk::Result::eSuccess) std::println(stderr, "waitIdle failed");
         }   // 2. the bench frees the sets still on screen
 
         ImGui_ImplVulkan_Shutdown();

@@ -45,7 +45,7 @@ namespace vkl
         [[nodiscard]] auto recreate(vk::Extent2D extent) -> std::expected<void, vk::Result>;
         [[nodiscard]] auto recreate(vk::Extent2D extent, vke::PresentMode mode) -> std::expected<void, vk::Result>;
         [[nodiscard]] auto acquire(vk::Semaphore image_ready) -> std::expected<std::uint32_t, vke::SwapStatus>;
-        [[nodiscard]] auto present(vk::Queue queue, std::uint32_t index) -> vke::SwapStatus;
+        [[nodiscard]] auto present(GpuQueue& queue, std::uint32_t index) -> vke::SwapStatus;
 
         [[nodiscard]] auto format() const noexcept -> vk::Format { return format_; }
         [[nodiscard]] auto requested_mode() const noexcept -> vke::PresentMode { return mode_; }

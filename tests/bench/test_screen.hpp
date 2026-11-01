@@ -1,9 +1,11 @@
 #pragma once
 #include <vkl/frame.hpp>
 #include <vkl/gpu_global.hpp>
+#include <vkl/gpu_thread.hpp>
 #include <vkl/swapchain.hpp>
 #include <vkl/texture_factory.hpp>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -52,12 +54,15 @@ namespace vkl
         void load_png();
         void add_gradient();
         void stress_allocate();
+        void start_worker();
+        void feed_worker();
 
         void ui_gpu() const;
         void ui_frame(const Swapchain& swap);
         void ui_textures();
         void ui_memory();
         void ui_validation();
+        void ui_threads();
 
         ref_ptr<GpuContext>             ctx_;
         ref_ptr<Allocator>              alloc_;
@@ -71,5 +76,8 @@ namespace vkl
         int                             gradient_side_;   // int: ImGui sliders work on int
         vke::Background                 background_;
         bool                            break_layout_;    // one-shot deliberate validation error
+        ref_ptr<GpuBuffer>              worker_buffer_;   // what the worker's jobs fill
+        int                             jobs_per_frame_;  // int: ImGui sliders work on int
+        std::unique_ptr<GpuThread>      worker_;          // last: stopped first, while the rest still exists
     };
 }

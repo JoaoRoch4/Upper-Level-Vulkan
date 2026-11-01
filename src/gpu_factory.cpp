@@ -136,10 +136,17 @@ namespace vkl
         , gpu_{ gpu }
         , device_{ std::move(device) }
         , deletion_{ device_.get() }
+        , queue_{ device_->getQueue(queue_family, 0), queue_family }
         , api_{ api }
         , vendor_{ vendor }
         , queue_family_{ queue_family }
     {
+    }
+
+    auto GpuContext::wait_idle() -> vk::Result
+    {
+        const auto lock = queue_.lock();   // nobody may submit while the device drains
+        return device_->waitIdle();
     }
 
     /** Defaults: Vulkan 1.3, validation + sync validation in debug builds, no window output. */
@@ -261,12 +268,19 @@ namespace vkl
         const float priority = 1.0F;
         const vk::DeviceQueueCreateInfo queue_info{ {}, best->queue, 1, &priority };
 
+        // Timeline semaphores (core 1.2, always supported there): GpuThread tickets are timeline values
+        vk::PhysicalDeviceVulkan12Features features12{};
+        features12.timelineSemaphore = vk::True;
+
         vk::PhysicalDeviceVulkan13Features features13{};
+        features13.pNext            = &features12;
         features13.dynamicRendering = vk::True;   // render without VkRenderPass objects
         features13.synchronization2 = vk::True;   // saner barrier API
 
         vk::DeviceCreateInfo device_info{ {}, queue_info };
-        if (best->api >= vke::Api::v1_3) device_info.setPNext(&features13);   // only chain what the GPU knows
+        // Only chain what the GPU knows; 1.2 is the floor (to_api rejects older)
+        if (best->api >= vke::Api::v1_3) device_info.setPNext(&features13);
+        else device_info.setPNext(&features12);
         if (present_) device_info.setPEnabledExtensionNames(ext_names<Ext::Swapchain>);
 
         auto [dev_result, device] = best->gpu.createDeviceUnique(device_info);
@@ -278,6 +292,7 @@ namespace vkl
         loader::load_device(*device);
 
         const auto props = best->gpu.getProperties();
+        debug::name(*device, device->getQueue(best->queue, 0), "queue (family {})", best->queue);
         debug::name(*device, *device, "device: {}", std::string_view{ props.deviceName.data() });
         APP_LOG("[gpu] {} | Vulkan {} | queue {}", std::string_view{ props.deviceName.data() },
                 version(best->api), best->queue);

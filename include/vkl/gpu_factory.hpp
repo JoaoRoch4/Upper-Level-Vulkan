@@ -1,5 +1,6 @@
 #pragma once
 #include "deletion_queue.hpp"
+#include "gpu_queue.hpp"
 #include "ref_ptr.hpp"
 #include "vk_types.hpp"
 #include <expected>
@@ -64,6 +65,10 @@ namespace vkl
         [[nodiscard]] auto vendor() const noexcept -> vke::Vendor { return vendor_; }
         [[nodiscard]] auto queue_family() const noexcept -> std::uint32_t { return queue_family_; }
         [[nodiscard]] auto deletion() noexcept -> DeletionQueue& { return deletion_; }
+        [[nodiscard]] auto queue() noexcept -> GpuQueue& { return queue_; }
+
+        /** vkDeviceWaitIdle also needs every queue externally synchronized: takes the queue lock. */
+        [[nodiscard]] auto wait_idle() -> vk::Result;
 
     private:
         vk::UniqueInstance               instance_;    // declared first so it is destroyed last
@@ -71,6 +76,7 @@ namespace vkl
         vk::PhysicalDevice               gpu_;
         vk::UniqueDevice                 device_;
         DeletionQueue                    deletion_;    // after device_: flushed and destroyed before the device
+        GpuQueue                         queue_;       // after device_: the handle comes from it
         vke::Api           api_;
         vke::Vendor        vendor_;
         std::uint32_t      queue_family_;
