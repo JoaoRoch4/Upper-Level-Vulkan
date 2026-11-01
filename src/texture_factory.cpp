@@ -100,7 +100,8 @@ namespace vkl
         auto image = alloc_->create_image({
             .extent = extent,
             .format = format,
-            .usage  = ImageUsage::eTransferDst | ImageUsage::eSampled,
+            // copied into, sampled, and usable as a blit source (blit_fit)
+            .usage  = ImageUsage::eTransferDst | ImageUsage::eTransferSrc | ImageUsage::eSampled,
             .name   = label,
         });
         if (!image) return std::unexpected{ vke::TextureError::AllocFailed };

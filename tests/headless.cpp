@@ -2,6 +2,7 @@
 // Creates the GPU context, uploads a texture, then makes two deliberate mistakes
 // and checks that the validation messenger catches each one by name.
 #include "barrier.hpp"
+#include "blit.hpp"
 #include "build.hpp"
 #include "command_pool.hpp"
 #include "debug.hpp"
@@ -18,6 +19,7 @@ namespace
     using vkl::Access;
     using vkl::BufferUsage;
     using vkl::Layout;
+    using vkl::ImageUsage;
     using vkl::Stage;
 
     constexpr std::uint32_t side = 64;
@@ -95,6 +97,34 @@ namespace
             check.expect(png.has_value() && (*png)->extent().width == 256U, "decode test.png with stb and upload");
 
             check.expect(errors() == 0, "clean upload path: zero validation errors");
+
+            // blit_fit: 256x256 PNG into a 160x90 target = pillarbox, 90x90 at x=35
+            constexpr vk::Extent2D target_size{ 160, 90 };
+            static_assert(vkl::fit({ 256, 256 }, target_size) == vkl::Rect{ 35, 0, 90, 90 });
+
+            auto target = vkl::global::alloc->create_image({
+                .extent = target_size,
+                .format = vk::Format::eR8G8B8A8Unorm,
+                .usage  = ImageUsage::eTransferDst | ImageUsage::eSampled,
+                .name   = "blit target",
+            });
+            auto blit_pool = vkl::CommandPool::create(vkl::global::gpu, vke::PoolUsage::OneShot);
+            check.expect(png.has_value() && target.has_value() && blit_pool.has_value(), "blit target + pool");
+            if (!png || !target || !blit_pool) return;
+
+            // Not a swapchain image: finish in eShaderRead instead of ePresent
+            constexpr vkl::Transition target_to_read{
+                .from       = Layout::eCopyDst,
+                .to         = Layout::eShaderRead,
+                .src_stage  = Stage::eBlit,
+                .src_access = Access::eCopyWrite,
+                .dst_stage  = Stage::eFrag,
+                .dst_access = Access::eSampled,
+            };
+            const bool blitted = (*blit_pool)->submit_now([&](vk::CommandBuffer cmd) {
+                vkl::blit_fit(cmd, (*png)->image(), (*png)->extent(), (*target)->image(), target_size, target_to_read);
+            }).has_value();
+            check.expect(blitted && errors() == 0, "blit_fit: clear + scaled blit, zero sync errors");
 
             auto pool    = vkl::CommandPool::create(vkl::global::gpu, vke::PoolUsage::OneShot);
             auto staging = vkl::global::alloc->create_buffer({

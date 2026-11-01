@@ -21,6 +21,8 @@ namespace vkl
         using type = vk::PipelineStageFlagBits2;
         static constexpr type eNone     = type::eNone;
         static constexpr type eCopy     = type::eCopy;
+        static constexpr type eBlit     = type::eBlit;
+        static constexpr type eClear    = type::eClear;
         static constexpr type eVertex   = type::eVertexShader;
         static constexpr type eFrag     = type::eFragmentShader;
         static constexpr type eCompute  = type::eComputeShader;
