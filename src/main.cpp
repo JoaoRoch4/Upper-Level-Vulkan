@@ -191,7 +191,7 @@ namespace
 
             const auto color = vk::RenderingAttachmentInfo{}
                                    .setImageView(swap->view(*index))
-                                   .setImageLayout(Layout::eColorAttachmentOptimal)
+                                   .setImageLayout(Layout::eColor)
                                    .setLoadOp(vk::AttachmentLoadOp::eClear)
                                    .setStoreOp(vk::AttachmentStoreOp::eStore)
                                    .setClearValue(vk::ClearColorValue{ 0.10F, 0.10F, 0.12F, 1.0F });

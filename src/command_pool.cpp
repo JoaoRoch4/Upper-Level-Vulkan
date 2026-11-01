@@ -212,8 +212,8 @@ namespace vkl
         const Frame& f = frames_.at(index_);
         // Writes to the swapchain image may start only after acquire handed it over
         using Info = vk::SemaphoreSubmitInfo;
-        const std::array waits{ Info{ *f.image_ready, 0, Stage::eColorAttachmentOutput } };
-        const std::array signals{ Info{ present_signal, 0, Stage::eAllCommands } };
+        const std::array waits{ Info{ *f.image_ready, 0, Stage::eColorOut } };
+        const std::array signals{ Info{ present_signal, 0, Stage::eAll } };
         return submit_impl(waits, signals);
     }
 

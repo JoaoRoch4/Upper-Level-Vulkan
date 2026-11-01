@@ -46,12 +46,12 @@ namespace
 
     // Back from ShaderReadOnly to TransferDst, used to set up the hazard test
     constexpr vkl::Transition back_to_transfer_dst{
-        .from       = Layout::eShaderReadOnlyOptimal,
-        .to         = Layout::eTransferDstOptimal,
-        .src_stage  = Stage::eFragmentShader,
-        .src_access = Access::eShaderSampledRead,
+        .from       = Layout::eShaderRead,
+        .to         = Layout::eCopyDst,
+        .src_stage  = Stage::eFrag,
+        .src_access = Access::eSampled,
         .dst_stage  = Stage::eCopy,
-        .dst_access = Access::eTransferWrite,
+        .dst_access = Access::eCopyWrite,
     };
 
     class Checker
@@ -120,8 +120,8 @@ namespace
                 const vk::BufferImageCopy region{ 0, 0, 0, vkl::color_layer, { 0, 0, 0 }, { side, side, 1 } };
                 const vk::Buffer src = (*staging)->buffer();
                 const vk::Image  dst = (*tex)->image();
-                cmd.copyBufferToImage(src, dst, Layout::eTransferDstOptimal, region);
-                cmd.copyBufferToImage(src, dst, Layout::eTransferDstOptimal, region);   // write-after-write
+                cmd.copyBufferToImage(src, dst, Layout::eCopyDst, region);
+                cmd.copyBufferToImage(src, dst, Layout::eCopyDst, region);   // write-after-write
             }));
             check.expect(errors() > before_hazard, "write-after-write hazard is reported (sync validation)");
         }   // texture, staging, pools and factory release their references here

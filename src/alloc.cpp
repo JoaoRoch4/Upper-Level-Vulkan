@@ -184,7 +184,7 @@ namespace vkl
                                     .setSamples(vk::SampleCountFlagBits::e1)
                                     .setTiling(vk::ImageTiling::eOptimal)        // GPU swizzled layout, fast to sample
                                     .setUsage(desc.usage)
-                                    .setInitialLayout(Layout::eUndefined);
+                                    .setInitialLayout(Layout::eUndef);
 
         const VmaAllocationCreateInfo alloc_info{ .usage = VMA_MEMORY_USAGE_AUTO };
 

@@ -132,7 +132,7 @@ namespace vkl
                 { 0, 0, 0 },
                 { extent.width, extent.height, 1 },
             };
-            cmd.copyBufferToImage(staging.buffer(), image.image(), Layout::eTransferDstOptimal, region);
+            cmd.copyBufferToImage(staging.buffer(), image.image(), Layout::eCopyDst, region);
 
             transition(cmd, image.image(), to_shader_read);
         }).has_value();
