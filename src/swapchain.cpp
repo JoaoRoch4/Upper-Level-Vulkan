@@ -111,6 +111,7 @@ namespace vkl
         , mode_{ desc.mode }
         , swapchain_{}
         , format_{ vk::Format::eUndefined }
+        , present_mode_{ Mode::eFifo }
         , extent_{}
         , images_{}
         , views_{}
@@ -142,6 +143,13 @@ namespace vkl
     {
         if (const vk::Result r = ctx_->device().waitIdle(); failed(r)) return std::unexpected{ r };
         return build(extent);
+    }
+
+    /** Same as recreate(extent), switching the present mode first (VSync on/off at runtime). */
+    auto Swapchain::recreate(vk::Extent2D extent, vke::PresentMode mode) -> std::expected<void, vk::Result>
+    {
+        mode_ = mode;
+        return recreate(extent);
     }
 
     /**
@@ -222,8 +230,9 @@ namespace vkl
             ++i;
         }
 
-        format_ = format.format;
-        extent_ = extent;
+        format_       = format.format;
+        present_mode_ = mode;
+        extent_       = extent;
         APP_LOG("[swap] {}x{}, {} images, {}, {}", extent.width, extent.height, images_.size(),
                 vk::to_string(format.format), vk::to_string(mode));
         return {};

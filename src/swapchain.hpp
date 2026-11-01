@@ -42,10 +42,14 @@ namespace vkl
             -> std::expected<ref_ptr<Swapchain>, vk::Result>;
 
         [[nodiscard]] auto recreate(vk::Extent2D extent) -> std::expected<void, vk::Result>;
+        [[nodiscard]] auto recreate(vk::Extent2D extent, vke::PresentMode mode) -> std::expected<void, vk::Result>;
         [[nodiscard]] auto acquire(vk::Semaphore image_ready) -> std::expected<std::uint32_t, vke::SwapStatus>;
         [[nodiscard]] auto present(vk::Queue queue, std::uint32_t index) -> vke::SwapStatus;
 
         [[nodiscard]] auto format() const noexcept -> vk::Format { return format_; }
+        [[nodiscard]] auto requested_mode() const noexcept -> vke::PresentMode { return mode_; }
+        /** What the driver actually runs: FIFO when the requested mode isn't supported. */
+        [[nodiscard]] auto present_mode() const noexcept -> vk::PresentModeKHR { return present_mode_; }
         [[nodiscard]] auto extent() const noexcept -> vk::Extent2D { return extent_; }
         [[nodiscard]] auto image_count() const noexcept -> std::uint32_t { return static_cast<std::uint32_t>(images_.size()); }
         [[nodiscard]] auto image(std::uint32_t i) const -> vk::Image { return images_.at(i); }
@@ -60,6 +64,7 @@ namespace vkl
         vke::PresentMode                 mode_;
         vk::UniqueSwapchainKHR           swapchain_;
         vk::Format                       format_;
+        vk::PresentModeKHR               present_mode_;
         vk::Extent2D                     extent_;
         std::vector<vk::Image>           images_;          ///< Owned by the swapchain itself, never destroyed by us
         std::vector<vk::UniqueImageView> views_;           ///< Declared after swapchain_: destroyed before it

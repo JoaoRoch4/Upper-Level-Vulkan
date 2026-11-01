@@ -4,6 +4,7 @@
 #include "gpu_global.hpp"
 #include "loader.hpp"
 #include "swapchain.hpp"
+#include "test_screen.hpp"
 #include "texture_factory.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -11,6 +12,12 @@
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_vulkan.h>
 #include <bit>
+#include <charconv>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -48,6 +55,28 @@ namespace
         if constexpr (!std::is_void_v<T>) return std::move(*e);   // discarded branch when T is void
     }
 
+    /** One sRGB-encoded channel to linear (IEC 61966-2-1). */
+    auto srgb_to_linear(float v) -> float
+    {
+        return v <= 0.04045F ? v / 12.92F : std::pow((v + 0.055F) / 1.055F, 2.4F);
+    }
+
+    /**
+     * ImGui's palette is sRGB-encoded, written for UNORM targets. On an sRGB
+     * swapchain the GPU encodes again and every color looks washed out.
+     * Decoding the style once makes the second encode land on the intended color.
+     * Alpha is coverage, not color: it stays as is.
+     */
+    void linearize(ImGuiStyle& style)
+    {
+        for (ImVec4& color : style.Colors)   // ImGui's own fixed array; range-for, no indexing
+        {
+            color.x = srgb_to_linear(color.x);
+            color.y = srgb_to_linear(color.y);
+            color.z = srgb_to_linear(color.z);
+        }
+    }
+
     /** Physical pixels: already includes the HiDPI scale. */
     auto pixel_extent(SDL_Window* window) -> vk::Extent2D
     {
@@ -57,7 +86,7 @@ namespace
         return { static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h) };
     }
 
-    auto run() -> int
+    auto run(std::optional<std::uint64_t> max_frames) -> int
     {
         const SdlWindow window{ SDL_CreateWindow("vkl test", 1280, 720,
                                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY) };
@@ -99,15 +128,6 @@ namespace
         auto            ring  = must(vkl::FrameRing::create(pool, frames_in_flight), "frame ring");
         const vk::Queue queue = pool->queue();
 
-        // ── texture under test ──
-        auto textures = must(vkl::TextureFactory::create(vkl::global::alloc), "texture factory");
-        auto logo     = textures.load("test.png");
-        if (!logo)
-        {
-            std::println(stderr, "fatal: {}", vke::to_string(logo.error()));
-            return 1;
-        }
-
         // ── ImGui ──
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
@@ -122,7 +142,8 @@ namespace
         info.Device              = vkl::c(ctx->device());
         info.QueueFamily         = ctx->queue_family();
         info.Queue               = vkl::c(queue);
-        info.DescriptorPoolSize  = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE + 16U;   // backend owns the pool; +16 for our textures
+        // The backend owns the pool; +64 sets for the bench's textures
+        info.DescriptorPoolSize  = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE + 64U;
         info.MinImageCount       = 2;
         info.ImageCount          = swap->image_count();
         info.UseDynamicRendering = true;
@@ -131,101 +152,135 @@ namespace
         const auto rendering = vk::PipelineRenderingCreateInfo{}.setColorAttachmentFormats(color_format);
         info.PipelineInfoMain.PipelineRenderingCreateInfo = vkl::c(rendering);
         ImGui_ImplVulkan_Init(&info);
+        if (vkl::is_srgb(swap->format())) linearize(ImGui::GetStyle());
 
-        // ImGui 1.93: the backend owns the sampler, so only view + layout are passed
-        const VkDescriptorSet logo_set = ImGui_ImplVulkan_AddTexture(vkl::c((*logo)->view()),
-                                                                     vkl::c<VkImageLayout>(Layout::eShaderRead));
-        const auto logo_id = std::bit_cast<ImTextureID>(logo_set);   // ImTextureID is 64-bit, same size as the handle
+        std::uint64_t frame{ 0 };   // outside the scope: reported after shutdown
 
-        // ── loop ──
-        bool running{ true };
-        bool resize{ false };
-
-        while (running)
+        // Inner scope: the bench owns ImGui descriptor sets, so it must die
+        // before ImGui_ImplVulkan_Shutdown
         {
-            for (SDL_Event e; SDL_PollEvent(&e);)
+            vkl::TestScreen screen{ ctx, vkl::global::alloc,
+                                    must(vkl::TextureFactory::create(vkl::global::alloc), "texture factory"),
+                                    frames_in_flight };
+
+            bool running{ true };
+            bool resize{ false };
+
+            while (running && (!max_frames || frame < *max_frames))
             {
-                ImGui_ImplSDL3_ProcessEvent(&e);
-                if (e.type == SDL_EVENT_QUIT) running = false;
-                if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) resize = true;
+                for (SDL_Event e; SDL_PollEvent(&e);)
+                {
+                    ImGui_ImplSDL3_ProcessEvent(&e);
+                    if (e.type == SDL_EVENT_QUIT) running = false;
+                    if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) resize = true;
+                }
+                if ((SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) != 0U)
+                {
+                    SDL_Delay(16);
+                    continue;
+                }
+                if (const auto mode = screen.take_mode_change())   // radio button: VSync on/off
+                {
+                    resize = !swap->recreate(pixel_extent(window.get()), *mode).has_value();
+                }
+                if (resize)
+                {
+                    resize = !swap->recreate(pixel_extent(window.get())).has_value();
+                    if (resize) continue;   // still invalid (e.g. 0x0), try next iteration
+                }
+
+                must(ring.wait(), "wait frame");
+                screen.collect();   // a frame just finished: release what it was still reading
+
+                auto index = swap->acquire(ring.image_ready());
+                if (!index)
+                {
+                    resize = true;
+                    continue;
+                }
+
+                const vk::CommandBuffer cmd = must(ring.begin(), "begin frame");
+
+                if (max_frames) screen.autopilot(frame);   // unattended run: scripted clicks
+
+                ImGui_ImplVulkan_NewFrame();
+                ImGui_ImplSDL3_NewFrame();
+                ImGui::NewFrame();
+                screen.ui(*swap);
+                ImGui::Render();
+
+                // Background (clear or blit_fit), then ImGui on top of it
+                const vk::AttachmentLoadOp load = screen.record(cmd, swap->image(*index), swap->extent());
+
+                const auto color = vk::RenderingAttachmentInfo{}
+                                       .setImageView(swap->view(*index))
+                                       .setImageLayout(Layout::eColor)
+                                       .setLoadOp(load)
+                                       .setStoreOp(vk::AttachmentStoreOp::eStore)
+                                       .setClearValue(vk::ClearColorValue{ 0.07F, 0.07F, 0.07F, 1.0F });
+                cmd.beginRendering(vk::RenderingInfo{}
+                                       .setRenderArea({ { 0, 0 }, swap->extent() })
+                                       .setLayerCount(1)
+                                       .setColorAttachments(color));
+                ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkl::c(cmd));
+                cmd.endRendering();
+
+                vkl::transition(cmd, swap->image(*index), vkl::swap_to_present);
+
+                must(ring.submit(swap->present_semaphore(*index)), "submit");
+                if (swap->present(queue, *index) != vke::SwapStatus::Ok) resize = true;
+                ++frame;
             }
-            if ((SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) != 0U)
-            {
-                SDL_Delay(16);
-                continue;
-            }
-            if (resize)
-            {
-                resize = !swap->recreate(pixel_extent(window.get())).has_value();
-                if (resize) continue;   // still invalid (e.g. 0x0), try next iteration
-            }
 
-            must(ring.wait(), "wait frame");
-
-            auto index = swap->acquire(ring.image_ready());
-            if (!index)
-            {
-                resize = true;
-                continue;
-            }
-
-            const vk::CommandBuffer cmd = must(ring.begin(), "begin frame");
-
-            ImGui_ImplVulkan_NewFrame();
-            ImGui_ImplSDL3_NewFrame();
-            ImGui::NewFrame();
-            ImGui::Begin("Texture");
-            const vk::Extent2D size = (*logo)->extent();
-            ImGui::Text("%u x %u", size.width, size.height);
-            if constexpr (vkl::build::debug)
-            {
-                const auto vk_stats = vkl::debug::stats();
-                ImGui::Text("validation: %u errors, %u warnings", vk_stats.errors, vk_stats.warnings);
-            }
-            ImGui::Image(logo_id, ImVec2{ static_cast<float>(size.width), static_cast<float>(size.height) });
-            ImGui::End();
-            ImGui::Render();
-
-            vkl::transition(cmd, swap->image(*index), vkl::swap_to_color);
-
-            const auto color = vk::RenderingAttachmentInfo{}
-                                   .setImageView(swap->view(*index))
-                                   .setImageLayout(Layout::eColor)
-                                   .setLoadOp(vk::AttachmentLoadOp::eClear)
-                                   .setStoreOp(vk::AttachmentStoreOp::eStore)
-                                   .setClearValue(vk::ClearColorValue{ 0.10F, 0.10F, 0.12F, 1.0F });
-            cmd.beginRendering(vk::RenderingInfo{}
-                                   .setRenderArea({ { 0, 0 }, swap->extent() })
-                                   .setLayerCount(1)
-                                   .setColorAttachments(color));
-            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkl::c(cmd));
-            cmd.endRendering();
-
-            vkl::transition(cmd, swap->image(*index), vkl::swap_to_present);
-
-            must(ring.submit(swap->present_semaphore(*index)), "submit");
-            if (swap->present(queue, *index) != vke::SwapStatus::Ok) resize = true;
+            // ── shutdown: GPU idle first, then the bench frees its ImGui sets ──
+            if (ctx->device().waitIdle() != vk::Result::eSuccess) std::println(stderr, "waitIdle failed");
         }
 
-        // ── shutdown: ImGui first, while the device is alive ──
-        if (ctx->device().waitIdle() != vk::Result::eSuccess) std::println(stderr, "waitIdle failed");
-        ImGui_ImplVulkan_RemoveTexture(logo_set);
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
         vkl::global::shutdown();
+
+        // Unattended runs report through the exit code: any validation error fails
+        if constexpr (vkl::build::debug)
+        {
+            const auto stats = vkl::debug::stats();
+            if (max_frames) std::println("{} frames | validation: {} errors, {} warnings", frame, stats.errors,
+                                         stats.warnings);
+            if (max_frames && stats.errors > 0U) return 2;
+        }
         return 0;
-    }   // locals die in reverse: texture, factory, ring, pool, swapchain, surface, ctx (last reference)
+    }   // locals die in reverse: ring, pool, swapchain, surface, ctx (last reference)
+
+    /** "--frames N": run N frames with the autopilot, then exit. Absent = interactive. */
+    auto parse_frames(std::span<char* const> args) -> std::optional<std::uint64_t>
+    {
+        for (std::size_t i = 0; i + 1 < args.size(); ++i)
+        {
+            if (std::string_view{ args[i] } != "--frames") continue;
+            const std::string_view value{ args[i + 1] };
+            std::uint64_t          n{ 0 };
+            // from_chars: no exceptions, no locale; the whole token must be a number.
+            // to_address turns the end iterator into the pointer from_chars wants
+            const char* const last = std::to_address(value.end());
+            const auto [stop, ec]  = std::from_chars(value.data(), last, n);
+            if (ec == std::errc{} && stop == last) return n;
+        }
+        return std::nullopt;
+    }
 }
 
-auto main(int, char**) -> int
+auto main(int argc, char** argv) -> int
 {
+    // argv as a span: indexed access instead of walking the pointer
+    const auto max_frames = parse_frames(std::span<char* const>{ argv, static_cast<std::size_t>(argc) });
+
     if (!SDL_Init(SDL_INIT_VIDEO))
     {
         std::println(stderr, "SDL: {}", SDL_GetError());
         return 1;
     }
-    const int code = run();   // all Vulkan objects are gone before SDL_Quit
+    const int code = run(max_frames);   // all Vulkan objects are gone before SDL_Quit
     SDL_Quit();
     return code;
 }

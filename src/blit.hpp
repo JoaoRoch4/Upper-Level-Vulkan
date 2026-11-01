@@ -82,12 +82,25 @@ namespace vkl
         .dst_access = Access::eCopyWrite,
     };
 
+    // Blit result becomes the background of a render pass that LOADS it
+    // (loadOp eLoad reads the attachment, so both read and write are made visible)
+    inline constexpr Transition blit_to_color{
+        .from       = Layout::eCopyDst,
+        .to         = Layout::eColor,
+        .src_stage  = Stage::eBlit,
+        .src_access = Access::eCopyWrite,
+        .dst_stage  = Stage::eColorOut,
+        .dst_access = Access::eColorRead | Access::eColorWrite,
+    };
+
+    // Same rule as swap_to_present: dst_stage inside the present semaphore's
+    // signal scope, so the layout transition is chained into it
     inline constexpr Transition target_to_present{
         .from       = Layout::eCopyDst,
         .to         = Layout::ePresent,
         .src_stage  = Stage::eBlit,
         .src_access = Access::eCopyWrite,
-        .dst_stage  = Stage::eNone,
+        .dst_stage  = Stage::eBlit,
         .dst_access = Access::eNone,
     };
 

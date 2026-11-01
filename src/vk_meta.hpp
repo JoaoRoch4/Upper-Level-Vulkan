@@ -1,5 +1,6 @@
 #pragma once
 #include "vk_config.hpp"
+#include <vulkan/vulkan_format_traits.hpp>
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -115,6 +116,15 @@ namespace vkl
     template <vke::Ext... Es>
     inline constexpr std::array<const char*, sizeof...(Es)> ext_names{ name(Es)... };
 
+    /** True for *_SRGB formats: the GPU decodes on read and encodes on write. */
+    [[nodiscard]] constexpr auto is_srgb(vk::Format format) -> bool
+    {
+        // Vulkan-Hpp's format traits are constexpr: component 0 tells the numeric format
+        return std::string_view{ vk::componentNumericFormat(format, 0) } == "SRGB";
+    }
+
+    static_assert(is_srgb(vk::Format::eB8G8R8A8Srgb));
+    static_assert(!is_srgb(vk::Format::eB8G8R8A8Unorm));
     static_assert(std::string_view{ name(vke::Ext::Swapchain) } == "VK_KHR_swapchain");
     static_assert(ext_names<vke::Ext::Swapchain, vke::Ext::DebugUtils>.size() == 2);
 }

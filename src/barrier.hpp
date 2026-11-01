@@ -68,14 +68,17 @@ namespace vkl
         .dst_access = Access::eColorWrite,
     };
 
-    // Present waits on a semaphore, not on a pipeline stage:
-    // nothing after it in the pipeline
+    // Present waits on the semaphore FrameRing::submit signals at eAll.
+    // dst_stage must be a stage that signal covers: with eNone the layout
+    // transition is not chained into the signal, and the present engine may
+    // read the image before the transition lands (SYNC-HAZARD-PRESENT-AFTER-WRITE).
+    // No access: the present engine's read is made visible by the semaphore.
     inline constexpr Transition swap_to_present{
         .from       = Layout::eColor,
         .to         = Layout::ePresent,
         .src_stage  = Stage::eColorOut,
         .src_access = Access::eColorWrite,
-        .dst_stage  = Stage::eNone,
+        .dst_stage  = Stage::eColorOut,
         .dst_access = Access::eNone,
     };
 }

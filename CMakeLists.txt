@@ -79,7 +79,7 @@ target_compile_options(vkl PRIVATE ${VKL_WARNINGS})
 target_link_libraries(vkl PUBLIC volk vk_headers PRIVATE stb_impl)
 
 # ── apps ──
-add_executable(vkl_test src/main.cpp)
+add_executable(vkl_test src/main.cpp src/test_screen.cpp)
 target_compile_options(vkl_test PRIVATE ${VKL_WARNINGS})
 target_link_libraries(vkl_test PRIVATE vkl imgui SDL3::SDL3-static)
 configure_file(test.png ${CMAKE_BINARY_DIR}/test.png COPYONLY)   # vkl_test loads it from the working dir
