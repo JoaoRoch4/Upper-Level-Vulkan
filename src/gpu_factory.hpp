@@ -1,4 +1,5 @@
 #pragma once
+#include "deletion_queue.hpp"
 #include "ref_ptr.hpp"
 #include "vk_types.hpp"
 #include <expected>
@@ -62,12 +63,14 @@ namespace vkl
         [[nodiscard]] auto api() const noexcept -> vke::Api { return api_; }
         [[nodiscard]] auto vendor() const noexcept -> vke::Vendor { return vendor_; }
         [[nodiscard]] auto queue_family() const noexcept -> std::uint32_t { return queue_family_; }
+        [[nodiscard]] auto deletion() noexcept -> DeletionQueue& { return deletion_; }
 
     private:
         vk::UniqueInstance               instance_;    // declared first so it is destroyed last
         vk::UniqueDebugUtilsMessengerEXT messenger_;   // outlives the device: reports leaks found at vkDestroyDevice
         vk::PhysicalDevice               gpu_;
-        vk::UniqueDevice                 device_;      // destroyed first
+        vk::UniqueDevice                 device_;
+        DeletionQueue                    deletion_;    // after device_: flushed and destroyed before the device
         vke::Api           api_;
         vke::Vendor        vendor_;
         std::uint32_t      queue_family_;

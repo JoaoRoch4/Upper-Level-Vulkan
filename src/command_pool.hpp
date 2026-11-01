@@ -3,6 +3,8 @@
 #include "ref_ptr.hpp"
 #include <concepts>
 #include <functional>
+#include <optional>
+#include <span>
 #include <vector>
 
 namespace vke
@@ -52,6 +54,7 @@ namespace vkl
 
         [[nodiscard]] auto queue() const noexcept -> vk::Queue { return queue_; }
         [[nodiscard]] auto device() const noexcept -> vk::Device { return ctx_->device(); }
+        [[nodiscard]] auto context() const noexcept -> const ref_ptr<GpuContext>& { return ctx_; }
 
     private:
         [[nodiscard]] auto begin_immediate() -> std::expected<void, vk::Result>;
@@ -66,9 +69,10 @@ namespace vkl
 
     struct Frame
     {
-        vk::UniqueSemaphore     image_ready;   ///< Signaled by acquire, waited by submit
-        vk::UniqueFence         done;          ///< Signaled when the GPU finishes this slot
-        vk::UniqueCommandBuffer cmd;
+        vk::UniqueSemaphore          image_ready;   ///< Signaled by acquire, waited by submit
+        vk::UniqueFence              done;          ///< Signaled when the GPU finishes this slot
+        vk::UniqueCommandBuffer      cmd;
+        std::optional<std::uint64_t> submitted;     ///< Frame number in flight in this slot, if any
     };
 
     class FrameRing
@@ -86,10 +90,15 @@ namespace vkl
         [[nodiscard]] auto wait() -> std::expected<void, vk::Result>;
         [[nodiscard]] auto image_ready() const noexcept -> vk::Semaphore;
         [[nodiscard]] auto begin() -> std::expected<vk::CommandBuffer, vk::Result>;
-        [[nodiscard]] auto submit(vk::Semaphore signal) -> std::expected<void, vk::Result>;
+        [[nodiscard]] auto submit(vk::Semaphore present_signal) -> std::expected<void, vk::Result>;   ///< Window frame
+        [[nodiscard]] auto submit() -> std::expected<void, vk::Result>;                              ///< Offscreen frame
 
     private:
         FrameRing(ref_ptr<CommandPool> pool, std::vector<Frame> frames) noexcept;
+
+        [[nodiscard]] auto submit_impl(std::span<const vk::SemaphoreSubmitInfo> waits,
+                                       std::span<const vk::SemaphoreSubmitInfo> signals)
+            -> std::expected<void, vk::Result>;
 
         ref_ptr<CommandPool> pool_;     // first: frames are destroyed before the pool
         std::vector<Frame>   frames_;

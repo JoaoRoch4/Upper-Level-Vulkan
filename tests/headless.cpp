@@ -9,6 +9,7 @@
 #include "texture_factory.hpp"
 #include <array>
 #include <cstdint>
+#include <format>
 #include <print>
 
 namespace
@@ -117,6 +118,58 @@ namespace
             }));
             check.expect(errors() > before_hazard, "write-after-write hazard is reported (sync validation)");
         }   // texture, staging, pools and factory release their references here
+
+        vkl::DeletionQueue& deletion = vkl::global::gpu->deletion();
+        check.expect(deletion.pending() == 0, "no ring: released objects were destroyed immediately");
+
+        {
+            const std::uint32_t before_ring = errors();
+
+            auto pool = vkl::CommandPool::create(vkl::global::gpu, vke::PoolUsage::PerFrame);
+            check.expect(pool.has_value(), "per-frame pool");
+            if (!pool) return;
+            auto ring = vkl::FrameRing::create(*pool, 2);   // attaches: destruction is deferred from here on
+            check.expect(ring.has_value(), "frame ring (2 in flight)");
+            if (!ring) return;
+
+            auto buffer = vkl::global::alloc->create_buffer({
+                .size   = 256,
+                .usage  = vk::BufferUsageFlagBits::eTransferDst,
+                .memory = vke::Memory::Upload,
+                .name   = "in-flight buffer",
+            });
+            check.expect(buffer.has_value(), "buffer used by frame 0");
+            if (!buffer) return;
+
+            // One frame of the loop: wait -> begin -> (record) -> submit, no swapchain
+            const auto frame = [&ring](auto&& record) -> bool {
+                if (!ring->wait()) return false;
+                auto cmd = ring->begin();
+                if (!cmd) return false;
+                record(*cmd);
+                return ring->submit().has_value();
+            };
+
+            // Frame 0 writes the buffer, then the last reference is dropped while the GPU may still run it
+            check.expect(frame([&](vk::CommandBuffer cmd) {
+                             cmd.fillBuffer((*buffer)->buffer(), 0, vk::WholeSize, 0xABCD1234U);
+                         }),
+                         "frame 0 submitted");
+            *buffer = nullptr;   // last ref_ptr gone: before this change, vmaDestroyBuffer ran right here
+            check.expect(deletion.pending() == 1, "released mid-flight: buffer waits in the queue");
+
+            // Empty frames until the frame that could reference it has completed
+            int frames_needed = 0;
+            while (deletion.pending() > 0 && frames_needed < 4)
+            {
+                if (!frame([](vk::CommandBuffer) {})) break;
+                ++frames_needed;
+            }
+            check.expect(deletion.pending() == 0, std::format("freed after {} more frame(s)", frames_needed));
+            check.expect(errors() == before_ring, "deferred destruction: zero validation errors");
+        }   // ring destroyed: detaches and flushes
+
+        check.expect(deletion.pending() == 0, "ring destroyed: queue empty, back to immediate mode");
 
         // Last references go: the device is destroyed now, with the messenger still alive.
         // Anything that leaked would be reported by vkDestroyDevice as a validation error.

@@ -66,10 +66,13 @@ namespace vkl
     {
     }
 
-    /** Frees buffer + memory; owner_ is released right after, possibly destroying the allocator. */
+    /**
+     * Hands buffer + memory to the deletion queue: freed now, or after the frame
+     * that may still use it. owner_ is released right after.
+     */
     GpuBuffer::~GpuBuffer()
     {
-        vmaDestroyBuffer(owner_->handle(), static_cast<VkBuffer>(buffer_), allocation_);
+        owner_->context()->deletion().retire(RetiredBuffer{ owner_->handle(), buffer_, allocation_ });
     }
 
     // ───────────── GpuImage ─────────────
@@ -81,10 +84,10 @@ namespace vkl
     {
     }
 
-    /** Frees image and memory together; owner_ is released afterwards. */
+    /** Same as GpuBuffer: the deletion queue decides when it is safe to free. */
     GpuImage::~GpuImage()
     {
-        vmaDestroyImage(owner_->handle(), static_cast<VkImage>(image_), allocation_);
+        owner_->context()->deletion().retire(RetiredImage{ owner_->handle(), image_, allocation_ });
     }
 
     // ───────────── Allocator ─────────────
@@ -95,9 +98,13 @@ namespace vkl
     {
     }
 
-    /** Destroys VMA first; ctx_ is released afterwards, so the device outlives it. */
+    /**
+     * Queued buffers/images still point at this VMA instance: free them first.
+     * ctx_ is released afterwards, so the device outlives everything here.
+     */
     Allocator::~Allocator()
     {
+        ctx_->deletion().flush_all();
         vmaDestroyAllocator(allocator_);
         APP_LOG("[alloc] VMA allocator destroyed");
     }

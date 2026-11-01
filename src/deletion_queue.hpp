@@ -1,0 +1,80 @@
+#pragma once
+#include "vk_config.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <variant>
+#include <vk_mem_alloc.h>
+
+namespace vkl
+{
+    /** A VMA buffer and its memory, freed together. */
+    struct RetiredBuffer
+    {
+        VmaAllocator  allocator;
+        vk::Buffer    buffer;
+        VmaAllocation allocation;
+    };
+
+    /** A VMA image and its memory, freed together. */
+    struct RetiredImage
+    {
+        VmaAllocator  allocator;
+        vk::Image     image;
+        VmaAllocation allocation;
+    };
+
+    /**
+     * Everything that may have to wait for the GPU before dying.
+     * A new plain Vulkan handle (sampler, pipeline...) only needs a new entry here:
+     * the generic visitor in the .cpp already destroys any of them.
+     */
+    using Retired = std::variant<RetiredBuffer, RetiredImage, vk::ImageView>;
+
+    /**
+     * Destroys GPU objects only after the GPU is done with them.
+     *
+     * Without a FrameRing every submission is synchronous (submit_now waits),
+     * so objects are destroyed immediately. While a ring exists, each object is
+     * tagged with the frame being recorded and destroyed once that frame's
+     * fence has signaled.
+     */
+    class DeletionQueue
+    {
+    public:
+        explicit DeletionQueue(vk::Device device) noexcept;
+        ~DeletionQueue();
+
+        DeletionQueue(const DeletionQueue&) = delete;
+        auto operator=(const DeletionQueue&) -> DeletionQueue& = delete;
+
+        void retire(Retired object) noexcept;
+
+        void attach_ring() noexcept;
+        void detach_ring() noexcept;
+
+        [[nodiscard]] auto close_frame() noexcept -> std::uint64_t;
+        void frame_completed(std::uint64_t frame) noexcept;
+
+        void flush_all() noexcept;
+        [[nodiscard]] auto pending() const noexcept -> std::size_t;
+
+    private:
+        struct Entry
+        {
+            std::uint64_t frame;    // destroy once every frame up to this one has finished
+            Retired       object;
+        };
+
+        void destroy(const Retired& object) const noexcept;
+        void destroy_all_locked() noexcept;
+
+        vk::Device         device_;
+        mutable std::mutex mutex_;       // destructors may run on any thread
+        std::deque<Entry>  entries_;     // tags only grow, so the front is always the oldest
+        std::uint64_t      recording_;   // number of the frame currently being recorded
+        std::uint64_t      completed_;   // every frame below this number has finished on the GPU
+        bool               deferred_;    // true while a FrameRing exists
+    };
+}

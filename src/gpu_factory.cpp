@@ -132,6 +132,7 @@ namespace vkl
         , messenger_{ std::move(messenger) }
         , gpu_{ gpu }
         , device_{ std::move(device) }
+        , deletion_{ device_.get() }
         , api_{ api }
         , vendor_{ vendor }
         , queue_family_{ queue_family }

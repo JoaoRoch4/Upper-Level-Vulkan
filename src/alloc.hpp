@@ -38,6 +38,7 @@ namespace vkl
         ~GpuImage();
 
         [[nodiscard]] auto image() const noexcept -> vk::Image { return image_; }
+        [[nodiscard]] auto owner() const noexcept -> const ref_ptr<Allocator>& { return owner_; }
 
     private:
         ref_ptr<Allocator> owner_;

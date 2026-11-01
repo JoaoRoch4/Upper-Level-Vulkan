@@ -1,6 +1,7 @@
 #include "command_pool.hpp"
 #include "debug.hpp"
 #include "log.hpp"
+#include <array>
 #include <limits>
 
 namespace
@@ -139,9 +140,10 @@ namespace vkl
             debug::name(device, *fence, "frame {} done", i);
             debug::name(device, *cmd, "frame {} cmd", i);
 
-            frames.push_back(Frame{ std::move(semaphore), std::move(fence), std::move(cmd) });
+            frames.push_back(Frame{ std::move(semaphore), std::move(fence), std::move(cmd), std::nullopt });
             ++i;
         }
+        pool->context()->deletion().attach_ring();   // from now on, objects wait for their frame before dying
         return FrameRing{ std::move(pool), std::move(frames) };
     }
 
@@ -150,13 +152,24 @@ namespace vkl
     {
         if (!pool_) return;   // moved-from: owns nothing
         if (failed(pool_->device().waitIdle())) APP_LOG("[frames] waitIdle failed during destruction");
+        pool_->context()->deletion().detach_ring();   // nothing in flight anymore: flush, back to immediate mode
     }
 
-    /** Blocks until the GPU finished the last use of this slot. Does NOT reset the fence. */
+    /**
+     * Blocks until the GPU finished the last use of this slot, then lets the
+     * deletion queue free what that frame was keeping alive. Does NOT reset the fence.
+     */
     auto FrameRing::wait() -> std::expected<void, vk::Result>
     {
-        if (const vk::Result r = pool_->device().waitForFences(*frames_.at(index_).done, vk::True, no_timeout); failed(r))
+        Frame& f = frames_.at(index_);
+        if (const vk::Result r = pool_->device().waitForFences(*f.done, vk::True, no_timeout); failed(r))
             return std::unexpected{ r };
+
+        if (f.submitted)   // empty for a slot that was never submitted (first lap)
+        {
+            pool_->context()->deletion().frame_completed(*f.submitted);
+            f.submitted.reset();
+        }
         return {};
     }
 
@@ -178,26 +191,47 @@ namespace vkl
     }
 
     /**
-     * Ends recording and submits: waits on image_ready, signals 'signal'
-     * (the swapchain's present semaphore) and the slot's fence. Advances the ring.
+     * Window frame: waits on image_ready (acquire handed the image over) and
+     * signals the swapchain's present semaphore when rendering is done.
      */
-    auto FrameRing::submit(vk::Semaphore signal) -> std::expected<void, vk::Result>
+    auto FrameRing::submit(vk::Semaphore present_signal) -> std::expected<void, vk::Result>
+    {
+        const Frame& f = frames_.at(index_);
+        // Writes to the swapchain image may start only after acquire handed it over
+        const std::array waits{ vk::SemaphoreSubmitInfo{ *f.image_ready, 0, vk::PipelineStageFlagBits2::eColorAttachmentOutput } };
+        const std::array signals{ vk::SemaphoreSubmitInfo{ present_signal, 0, vk::PipelineStageFlagBits2::eAllCommands } };
+        return submit_impl(waits, signals);
+    }
+
+    /** Offscreen frame (no swapchain): only the slot's fence marks completion. */
+    auto FrameRing::submit() -> std::expected<void, vk::Result>
+    {
+        return submit_impl({}, {});
+    }
+
+    /**
+     * Ends recording and submits with the slot's fence, records which frame
+     * number is now in flight in this slot, and advances the ring.
+     */
+    auto FrameRing::submit_impl(std::span<const vk::SemaphoreSubmitInfo> waits,
+                                std::span<const vk::SemaphoreSubmitInfo> signals) -> std::expected<void, vk::Result>
     {
         Frame& f = frames_.at(index_);
         if (const vk::Result r = f.cmd->end(); failed(r)) return std::unexpected{ r };
 
-        // Writes to the swapchain image may start only after acquire handed it over
-        const vk::SemaphoreSubmitInfo     wait_info{ *f.image_ready, 0, vk::PipelineStageFlagBits2::eColorAttachmentOutput };
-        const vk::SemaphoreSubmitInfo     signal_info{ signal, 0, vk::PipelineStageFlagBits2::eAllCommands };
         const vk::CommandBufferSubmitInfo cmd_info{ *f.cmd };
-
         const vk::Result r = pool_->queue().submit2(vk::SubmitInfo2{}
-                                                        .setWaitSemaphoreInfos(wait_info)
+                                                        .setWaitSemaphoreInfos(waits)
                                                         .setCommandBufferInfos(cmd_info)
-                                                        .setSignalSemaphoreInfos(signal_info),
+                                                        .setSignalSemaphoreInfos(signals),
                                                     *f.done);
+
+        // Always advance the clock, so frame numbers stay unique even after a failed submit
+        const std::uint64_t frame = pool_->context()->deletion().close_frame();
         index_ = (index_ + 1U) % static_cast<std::uint32_t>(frames_.size());
         if (failed(r)) return std::unexpected{ r };
+
+        f.submitted = frame;   // wait() on this slot will report it complete
         return {};
     }
 }

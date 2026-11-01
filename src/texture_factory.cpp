@@ -14,13 +14,19 @@ namespace
 
 namespace vkl
 {
-    GpuTexture::GpuTexture(Key, ref_ptr<GpuImage> image, vk::UniqueImageView view,
+    GpuTexture::GpuTexture(Key, ref_ptr<GpuImage> image, vk::ImageView view,
                            vk::Extent2D extent, vk::Format format) noexcept
         : image_{ std::move(image) }
-        , view_{ std::move(view) }
+        , view_{ view }
         , extent_{ extent }
         , format_{ format }
     {
+    }
+
+    /** View goes into the queue first; image_ is released next and queues the image behind it (FIFO). */
+    GpuTexture::~GpuTexture()
+    {
+        image_->owner()->context()->deletion().retire(view_);
     }
 
     TextureFactory::TextureFactory(ref_ptr<Allocator> alloc, ref_ptr<CommandPool> pool) noexcept
@@ -109,7 +115,8 @@ namespace vkl
         if (view_result != vk::Result::eSuccess) return std::unexpected{ vke::TextureError::ViewFailed };
         debug::name(alloc_->context()->device(), *view, "{} view", label);
 
-        return make_ref<GpuTexture>(GpuTexture::Key{}, std::move(*image), std::move(view), extent, format);
+        // release(): the texture takes over the view; its destructor retires it
+        return make_ref<GpuTexture>(GpuTexture::Key{}, std::move(*image), view.release(), extent, format);
     }   // staging released here: the fence wait guarantees the GPU is done with it
 
     /** The whole upload is just "what to record"; the pool handles submit and wait. */

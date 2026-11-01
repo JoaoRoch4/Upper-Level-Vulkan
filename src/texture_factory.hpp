@@ -42,17 +42,18 @@ namespace vkl
     public:
         class Key { Key() = default; friend class TextureFactory; };
 
-        GpuTexture(Key, ref_ptr<GpuImage> image, vk::UniqueImageView view,
+        GpuTexture(Key, ref_ptr<GpuImage> image, vk::ImageView view,
                    vk::Extent2D extent, vk::Format format) noexcept;
+        ~GpuTexture();
 
         [[nodiscard]] auto image() const noexcept -> vk::Image { return image_->image(); }
-        [[nodiscard]] auto view() const noexcept -> vk::ImageView { return view_.get(); }
+        [[nodiscard]] auto view() const noexcept -> vk::ImageView { return view_; }
         [[nodiscard]] auto extent() const noexcept -> vk::Extent2D { return extent_; }
         [[nodiscard]] auto format() const noexcept -> vk::Format { return format_; }
 
     private:
-        ref_ptr<GpuImage>   image_;   // declared first: the view dies before the image
-        vk::UniqueImageView view_;
+        ref_ptr<GpuImage>   image_;   // released after the destructor body: the view is retired first
+        vk::ImageView       view_;    // owned: retired in the destructor, not destroyed directly
         vk::Extent2D        extent_;
         vk::Format          format_;
     };
