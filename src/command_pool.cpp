@@ -1,4 +1,5 @@
 #include "command_pool.hpp"
+#include "debug.hpp"
 #include "log.hpp"
 #include <limits>
 
@@ -19,6 +20,10 @@ namespace
         }
         std::unreachable();
     }
+
+    static_assert(static_cast<bool>(to_flags(vke::PoolUsage::OneShot) & vk::CommandPoolCreateFlagBits::eTransient));
+    static_assert(static_cast<bool>(to_flags(vke::PoolUsage::PerFrame) & vk::CommandPoolCreateFlagBits::eResetCommandBuffer),
+                  "FrameRing resets buffers one by one: the pool must allow it");
 }
 
 namespace vkl
@@ -54,7 +59,13 @@ namespace vkl
         auto [fence_result, fence] = device.createFenceUnique({});
         if (failed(fence_result)) return std::unexpected{ fence_result };
 
-        return make_ref<CommandPool>(Key{}, std::move(ctx), device.getQueue(family, 0),
+        const vk::Queue queue = device.getQueue(family, 0);
+        debug::name(device, *pool, "{} pool", vke::to_string(usage));
+        debug::name(device, *cmds.front(), "{} immediate cmd", vke::to_string(usage));
+        debug::name(device, *fence, "{} immediate fence", vke::to_string(usage));
+        debug::name(device, queue, "graphics queue (family {})", family);
+
+        return make_ref<CommandPool>(Key{}, std::move(ctx), queue,
                                      std::move(pool), std::move(cmds.front()), std::move(fence));
     }
 
@@ -116,7 +127,7 @@ namespace vkl
 
         std::vector<Frame> frames;
         frames.reserve(frames_in_flight);
-        for (auto& cmd : *cmds)
+        for (std::uint32_t i = 0; auto& cmd : *cmds)
         {
             auto [sem_result, semaphore] = device.createSemaphoreUnique({});
             if (failed(sem_result)) return std::unexpected{ sem_result };
@@ -124,7 +135,12 @@ namespace vkl
             auto [fence_result, fence] = device.createFenceUnique({ vk::FenceCreateFlagBits::eSignaled });
             if (failed(fence_result)) return std::unexpected{ fence_result };
 
+            debug::name(device, *semaphore, "frame {} image_ready", i);
+            debug::name(device, *fence, "frame {} done", i);
+            debug::name(device, *cmd, "frame {} cmd", i);
+
             frames.push_back(Frame{ std::move(semaphore), std::move(fence), std::move(cmd) });
+            ++i;
         }
         return FrameRing{ std::move(pool), std::move(frames) };
     }

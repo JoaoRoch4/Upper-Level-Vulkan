@@ -1,6 +1,8 @@
 #define VMA_IMPLEMENTATION      // compiles VMA's code into exactly this one .cpp
 #include "alloc.hpp"
+#include "debug.hpp"
 #include "log.hpp"
+#include <string>
 #include <utility>
 
 namespace
@@ -24,6 +26,24 @@ namespace
                                                          VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT);
         }
         std::unreachable();
+    }
+
+    // Compile-time tests of the intent -> flags table
+    constexpr auto has_bit(VmaAllocationCreateFlags flags, VmaAllocationCreateFlagBits bit) noexcept -> bool
+    {
+        return (flags & static_cast<VmaAllocationCreateFlags>(bit)) != 0U;
+    }
+    static_assert(to_vma_flags(vke::Memory::GpuOnly) == 0U, "GPU-only memory must never be host-mapped");
+    static_assert(has_bit(to_vma_flags(vke::Memory::Upload), VMA_ALLOCATION_CREATE_MAPPED_BIT));
+    static_assert(has_bit(to_vma_flags(vke::Memory::Readback), VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT));
+
+    /** Names the VMA allocation too, so VMA's JSON stats dump shows who owns each block. Debug only. */
+    void name_allocation(VmaAllocator allocator, VmaAllocation allocation, [[maybe_unused]] std::string_view name)
+    {
+        if constexpr (vkl::build::debug)
+        {
+            if (!name.empty()) vmaSetAllocationName(allocator, allocation, std::string{ name }.c_str());
+        }
     }
 }
 
@@ -135,7 +155,9 @@ namespace vkl
             return std::unexpected{ static_cast<vk::Result>(r) };
         }
 
-        APP_LOG("[alloc] buffer {} bytes, mapped={}", desc.size, info.pMappedData != nullptr);
+        debug::name(ctx_->device(), vk::Buffer{ raw }, "{}", desc.name);
+        name_allocation(allocator_, allocation, desc.name);
+        APP_LOG("[alloc] buffer '{}' {} bytes, mapped={}", desc.name, desc.size, info.pMappedData != nullptr);
         return make_ref<GpuBuffer>(GpuBuffer::Key{}, get_strong(), vk::Buffer{ raw }, allocation, info);
     }
 
@@ -168,6 +190,8 @@ namespace vkl
                     vk::to_string(static_cast<vk::Result>(r)));
             return std::unexpected{ static_cast<vk::Result>(r) };
         }
+        debug::name(ctx_->device(), vk::Image{ raw }, "{}", desc.name);
+        name_allocation(allocator_, allocation, desc.name);
         return make_ref<GpuImage>(GpuImage::Key{}, get_strong(), vk::Image{ raw }, allocation);
     }
 }

@@ -65,7 +65,7 @@ target_link_libraries(imgui PUBLIC volk SDL3::SDL3-static)
 
 # ── vkl: the engine layer, shared by the app and the headless test ──
 add_library(vkl STATIC
-    src/loader.cpp src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp
+    src/loader.cpp src/debug.cpp src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp
     src/command_pool.cpp src/texture_factory.cpp src/swapchain.cpp)
 target_include_directories(vkl PUBLIC src)
 target_compile_definitions(vkl PUBLIC
@@ -82,3 +82,9 @@ target_link_libraries(vkl PUBLIC volk vk_headers PRIVATE stb_impl)
 add_executable(vkl_test src/main.cpp)
 target_compile_options(vkl_test PRIVATE ${VKL_WARNINGS})
 target_link_libraries(vkl_test PRIVATE vkl imgui SDL3::SDL3-static)
+configure_file(test.png ${CMAKE_BINARY_DIR}/test.png COPYONLY)   # vkl_test loads it from the working dir
+
+# No window, no SDL: exercises the engine layer and the validation messenger (runs in CI or over SSH)
+add_executable(vkl_headless tests/headless.cpp)
+target_compile_options(vkl_headless PRIVATE ${VKL_WARNINGS})
+target_link_libraries(vkl_headless PRIVATE vkl)

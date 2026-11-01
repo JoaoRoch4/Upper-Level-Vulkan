@@ -65,7 +65,8 @@ namespace vkl
         [[nodiscard]] auto load(const std::filesystem::path& path, vke::ColorSpace space = vke::ColorSpace::Srgb)
             -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>;
 
-        [[nodiscard]] auto from_rgba(std::span<const std::uint8_t> pixels, vk::Extent2D extent, vke::ColorSpace space)
+        [[nodiscard]] auto from_rgba(std::span<const std::uint8_t> pixels, vk::Extent2D extent, vke::ColorSpace space,
+                                     std::string_view label = {})
             -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>;
 
     private:

@@ -1,4 +1,6 @@
 #include "gpu_factory.hpp"
+#include "build.hpp"
+#include "debug.hpp"
 #include "loader.hpp"
 #include "log.hpp"
 #include <algorithm>
@@ -7,6 +9,7 @@
 
 namespace
 {
+    // string_view of a literal: .data() is null-terminated, safe to hand to Vulkan
     constexpr std::string_view validation_layer = "VK_LAYER_KHRONOS_validation";
 
     /** Effective API version: highest enum value the reported version covers. */
@@ -34,6 +37,21 @@ namespace
         }
     }
 
+    // ── compile-time tests: a wrong mapping breaks the build, not a run on someone's GPU ──
+    static_assert(!to_api(VK_API_VERSION_1_1).has_value());
+    static_assert(to_api(VK_API_VERSION_1_3) == vke::Api::v1_3);
+    static_assert(to_api(VK_MAKE_API_VERSION(0, 1, 4, 309)) == vke::Api::v1_4);   // patch number is ignored
+    static_assert(to_vendor(0x10DE) == vke::Vendor::Nvidia);
+    static_assert(to_vendor(0xBEEF) == vke::Vendor::Unknown);
+
+    /** True if 'name' is in an extension list returned by the loader or a layer. */
+    auto contains_extension(const std::vector<vk::ExtensionProperties>& exts, std::string_view name) -> bool
+    {
+        return std::ranges::any_of(exts, [name](const vk::ExtensionProperties& e) {
+            return std::string_view{ e.extensionName.data() } == name;
+        });
+    }
+
     /** True if the validation layer is installed; requesting a missing layer fails vkCreateInstance. */
     auto has_validation_layer() -> bool
     {
@@ -41,6 +59,21 @@ namespace
         return result == vk::Result::eSuccess && std::ranges::any_of(layers, [](const vk::LayerProperties& l) {
             return std::string_view{ l.layerName.data() } == validation_layer;
         });
+    }
+
+    /** Extensions implemented by the loader/drivers (debug_utils lives here). */
+    auto loader_has_extension(std::string_view name) -> bool
+    {
+        const auto [result, exts] = vk::enumerateInstanceExtensionProperties();
+        return result == vk::Result::eSuccess && contains_extension(exts, name);
+    }
+
+    /** Extensions implemented by the validation layer itself (layer_settings lives here). */
+    auto layer_has_extension(std::string_view name) -> bool
+    {
+        const std::string layer{ validation_layer };
+        const auto [result, exts] = vk::enumerateInstanceExtensionProperties(layer);
+        return result == vk::Result::eSuccess && contains_extension(exts, name);
     }
 
     auto has_swapchain(vk::PhysicalDevice gpu) -> bool
@@ -92,9 +125,11 @@ namespace
 
 namespace vkl
 {
-    GpuContext::GpuContext(Key, vk::UniqueInstance instance, vk::PhysicalDevice gpu, vk::UniqueDevice device,
+    GpuContext::GpuContext(Key, vk::UniqueInstance instance, vk::UniqueDebugUtilsMessengerEXT messenger,
+                           vk::PhysicalDevice gpu, vk::UniqueDevice device,
                            vke::Api api, vke::Vendor vendor, std::uint32_t queue_family) noexcept
         : instance_{ std::move(instance) }
+        , messenger_{ std::move(messenger) }
         , gpu_{ gpu }
         , device_{ std::move(device) }
         , api_{ api }
@@ -103,23 +138,21 @@ namespace vkl
     {
     }
 
-    /** Defaults: Vulkan 1.3, validation only in debug builds, no window output. */
+    /** Defaults: Vulkan 1.3, validation + sync validation in debug builds, no window output. */
     GpuFactory::GpuFactory()
         : app_name_{ "app" }
         , min_api_{ vke::Api::v1_3 }
-#ifdef NDEBUG
-        , validation_{ false }
-#else
-        , validation_{ true }
-#endif
+        , validation_{ build::debug }        // compile-time constant instead of an #ifdef NDEBUG block
+        , sync_validation_{ build::debug }
         , instance_exts_{}
         , present_{ false }
     {
     }
 
-    auto GpuFactory::app_name(std::string_view name) -> GpuFactory&   { app_name_ = name;      return *this; }
-    auto GpuFactory::min_api(vke::Api api) noexcept -> GpuFactory&    { min_api_ = api;        return *this; }
-    auto GpuFactory::validation(bool enabled) noexcept -> GpuFactory& { validation_ = enabled; return *this; }
+    auto GpuFactory::app_name(std::string_view name) -> GpuFactory&        { app_name_ = name;           return *this; }
+    auto GpuFactory::min_api(vke::Api api) noexcept -> GpuFactory&         { min_api_ = api;             return *this; }
+    auto GpuFactory::validation(bool enabled) noexcept -> GpuFactory&      { validation_ = enabled;      return *this; }
+    auto GpuFactory::sync_validation(bool enabled) noexcept -> GpuFactory& { sync_validation_ = enabled; return *this; }
 
     /** Enables window output: surface extensions on the instance, swapchain on the device. */
     auto GpuFactory::presentation(std::span<const char* const> surface_extensions) -> GpuFactory&
@@ -141,13 +174,50 @@ namespace vkl
         const auto loader_api = to_api(vk::enumerateInstanceVersion().value);
         if (!loader_api || *loader_api < min_api_) return std::unexpected{ vke::GpuError::ApiTooOld };
 
+        // ── debug tooling: decided at compile time, then checked against what is installed ──
+        // 'build::debug && ...' is a constant false in Release, so the queries are compiled away
+        const bool layer       = build::debug && validation_ && has_validation_layer();
+        const bool debug_utils = build::debug && loader_has_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        if (build::debug && validation_ && !layer) APP_LOG("[gpu] validation layer not installed, continuing without it");
+
+        // Sync validation: VK_EXT_layer_settings on current layers, VK_EXT_validation_features on older ones
+        enum class SyncVia : std::uint8_t { None, LayerSettings, ValidationFeatures };
+        const SyncVia sync = !(layer && sync_validation_)                                        ? SyncVia::None
+                           : layer_has_extension(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)          ? SyncVia::LayerSettings
+                           : layer_has_extension(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)     ? SyncVia::ValidationFeatures
+                                                                                                 : SyncVia::None;
+
+        std::vector<const char*> extensions = instance_exts_;
+        if (debug_utils) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        if (sync == SyncVia::LayerSettings) extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+        if (sync == SyncVia::ValidationFeatures) extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+
+        // Both sync structs are prepared; only the chosen one is linked into the chain.
+        // static: the layer reads these through pointers during vkCreateInstance
+        static constexpr vk::Bool32 enabled = vk::True;
+        static constexpr std::array<vk::ValidationFeatureEnableEXT, 1> sync_feature{
+            vk::ValidationFeatureEnableEXT::eSynchronizationValidation };
+
+        const vk::LayerSettingEXT sync_setting{ validation_layer.data(), "validate_sync",
+                                                vk::LayerSettingTypeEXT::eBool32, 1, &enabled };
+        const vk::LayerSettingsCreateInfoEXT layer_settings{ sync_setting };
+        const auto validation_features = vk::ValidationFeaturesEXT{}.setEnabledValidationFeatures(sync_feature);
+
+        const void* sync_struct = sync == SyncVia::LayerSettings      ? static_cast<const void*>(&layer_settings)
+                                : sync == SyncVia::ValidationFeatures ? static_cast<const void*>(&validation_features)
+                                                                      : nullptr;
+
+        // pNext chain: instance -> messenger info -> sync struct.
+        // The messenger in pNext also reports problems inside vkCreateInstance/vkDestroyInstance.
+        vk::DebugUtilsMessengerCreateInfoEXT messenger_info = debug::messenger_info();
+        messenger_info.setPNext(sync_struct);
+
         constexpr std::array<const char*, 1> layers{ validation_layer.data() };
         const vk::ApplicationInfo app{ app_name_.c_str(), 1, "vkl", 1, std::to_underlying(*loader_api) };
         vk::InstanceCreateInfo instance_info{ {}, &app };
-        instance_info.setPEnabledExtensionNames(instance_exts_);
-
-        if (validation_ && has_validation_layer()) instance_info.setPEnabledLayerNames(layers);
-        else if (validation_) APP_LOG("[gpu] validation requested but layer not installed, continuing without it");
+        instance_info.setPEnabledExtensionNames(extensions);
+        if (layer) instance_info.setPEnabledLayerNames(layers);
+        instance_info.setPNext(debug_utils ? static_cast<const void*>(&messenger_info) : sync_struct);
 
         auto [inst_result, instance] = vk::createInstanceUnique(instance_info);
         if (inst_result != vk::Result::eSuccess)
@@ -156,6 +226,20 @@ namespace vkl
             return std::unexpected{ vke::GpuError::NoInstance };
         }
         loader::load_instance(*instance);
+
+        // Long-lived messenger: covers everything between instance creation and destruction
+        vk::UniqueDebugUtilsMessengerEXT messenger{};
+        if (debug_utils)
+        {
+            auto [m_result, m] = instance->createDebugUtilsMessengerEXTUnique(debug::messenger_info());
+            if (m_result == vk::Result::eSuccess) messenger = std::move(m);
+            else APP_LOG("[gpu] debug messenger: {}", vk::to_string(m_result));
+        }
+        APP_LOG("[gpu] validation={} sync_validation={} debug_utils={}", layer,
+                sync == SyncVia::LayerSettings      ? "layer_settings"
+                : sync == SyncVia::ValidationFeatures ? "validation_features"
+                                                      : "off",
+                debug_utils);
 
         auto [gpus_result, gpus] = instance->enumeratePhysicalDevices();
         if (gpus_result != vk::Result::eSuccess || gpus.empty()) return std::unexpected{ vke::GpuError::NoGpu };
@@ -191,11 +275,12 @@ namespace vkl
         loader::load_device(*device);
 
         const auto props = best->gpu.getProperties();
+        debug::name(*device, *device, "device: {}", std::string_view{ props.deviceName.data() });
         APP_LOG("[gpu] {} | Vulkan {}.{} | queue {}", std::string_view{ props.deviceName.data() },
                 VK_API_VERSION_MAJOR(std::to_underlying(best->api)),
                 VK_API_VERSION_MINOR(std::to_underlying(best->api)), best->queue);
 
-        return make_ref<GpuContext>(GpuContext::Key{}, std::move(instance), best->gpu, std::move(device),
-                                    best->api, to_vendor(props.vendorID), best->queue);
+        return make_ref<GpuContext>(GpuContext::Key{}, std::move(instance), std::move(messenger), best->gpu,
+                                    std::move(device), best->api, to_vendor(props.vendorID), best->queue);
     }
 }

@@ -52,7 +52,8 @@ namespace vkl
     public:
         class Key { Key() = default; friend class GpuFactory; };   // passkey: only the factory can make one
 
-        GpuContext(Key, vk::UniqueInstance instance, vk::PhysicalDevice gpu, vk::UniqueDevice device,
+        GpuContext(Key, vk::UniqueInstance instance, vk::UniqueDebugUtilsMessengerEXT messenger,
+                   vk::PhysicalDevice gpu, vk::UniqueDevice device,
                    vke::Api api, vke::Vendor vendor, std::uint32_t queue_family) noexcept;
 
         [[nodiscard]] auto instance() const noexcept -> vk::Instance { return instance_.get(); }
@@ -63,9 +64,10 @@ namespace vkl
         [[nodiscard]] auto queue_family() const noexcept -> std::uint32_t { return queue_family_; }
 
     private:
-        vk::UniqueInstance instance_;   // declared first so it is destroyed last
-        vk::PhysicalDevice gpu_;
-        vk::UniqueDevice   device_;     // destroyed before the instance
+        vk::UniqueInstance               instance_;    // declared first so it is destroyed last
+        vk::UniqueDebugUtilsMessengerEXT messenger_;   // outlives the device: reports leaks found at vkDestroyDevice
+        vk::PhysicalDevice               gpu_;
+        vk::UniqueDevice                 device_;      // destroyed first
         vke::Api           api_;
         vke::Vendor        vendor_;
         std::uint32_t      queue_family_;
@@ -78,7 +80,8 @@ namespace vkl
 
         auto app_name(std::string_view name) -> GpuFactory&;
         auto min_api(vke::Api api) noexcept -> GpuFactory&;
-        auto validation(bool enabled) noexcept -> GpuFactory&;
+        auto validation(bool enabled) noexcept -> GpuFactory&;        ///< Ignored in Release: no layers there
+        auto sync_validation(bool enabled) noexcept -> GpuFactory&;   ///< Hazard detection (barriers); slower
         auto presentation(std::span<const char* const> surface_extensions) -> GpuFactory&;
 
         [[nodiscard]] auto build() const -> std::expected<ref_ptr<GpuContext>, vke::GpuError>;
@@ -87,6 +90,7 @@ namespace vkl
         std::string              app_name_;
         vke::Api                 min_api_;
         bool                     validation_;
+        bool                     sync_validation_;
         std::vector<const char*> instance_exts_;
         bool                     present_;
     };

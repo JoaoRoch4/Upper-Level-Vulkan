@@ -1,5 +1,7 @@
 #include "texture_factory.hpp"
 #include "barrier.hpp"
+#include "build.hpp"
+#include "debug.hpp"
 #include "log.hpp"
 #include <cstring>
 #include <stb_image.h>   // declarations only; the implementation lives in stb_impl.cpp
@@ -56,16 +58,20 @@ namespace vkl
         const std::size_t  bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U;
         const vk::Extent2D extent{ static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height) };
 
+        // The label (a filename allocation) is only built when debug names exist at all
+        std::string label{};
+        if constexpr (build::debug) label = path.filename().string();
+
         APP_LOG("[tex] {} {}x{} ({} channels in file)", path.string(), width, height, channels);
-        return from_rgba({ pixels.get(), bytes }, extent, space);
+        return from_rgba({ pixels.get(), bytes }, extent, space, label);
     }
 
     /**
      * Uploads tightly packed RGBA8 pixels into a new device-local texture.
      * Staging buffer lives only for this call; the upload is synchronous.
      */
-    auto TextureFactory::from_rgba(std::span<const std::uint8_t> pixels, vk::Extent2D extent, vke::ColorSpace space)
-        -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
+    auto TextureFactory::from_rgba(std::span<const std::uint8_t> pixels, vk::Extent2D extent, vke::ColorSpace space,
+                                   std::string_view label) -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
     {
         const vk::DeviceSize bytes = static_cast<vk::DeviceSize>(extent.width)
                                    * static_cast<vk::DeviceSize>(extent.height) * 4U;
@@ -75,6 +81,7 @@ namespace vkl
             .size   = bytes,
             .usage  = vk::BufferUsageFlagBits::eTransferSrc,
             .memory = vke::Memory::Upload,
+            .name   = "texture staging",
         });
         if (!staging) return std::unexpected{ vke::TextureError::AllocFailed };
 
@@ -87,6 +94,7 @@ namespace vkl
             .extent = extent,
             .format = format,
             .usage  = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
+            .name   = label,
         });
         if (!image) return std::unexpected{ vke::TextureError::AllocFailed };
 
@@ -99,6 +107,7 @@ namespace vkl
                                    .setSubresourceRange({ vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 });
         auto [view_result, view] = alloc_->context()->device().createImageViewUnique(view_info);
         if (view_result != vk::Result::eSuccess) return std::unexpected{ vke::TextureError::ViewFailed };
+        debug::name(alloc_->context()->device(), *view, "{} view", label);
 
         return make_ref<GpuTexture>(GpuTexture::Key{}, std::move(*image), std::move(view), extent, format);
     }   // staging released here: the fence wait guarantees the GPU is done with it

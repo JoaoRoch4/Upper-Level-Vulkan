@@ -1,5 +1,6 @@
 #include "barrier.hpp"
 #include "command_pool.hpp"
+#include "debug.hpp"
 #include "gpu_global.hpp"
 #include "loader.hpp"
 #include "swapchain.hpp"
@@ -175,6 +176,11 @@ namespace
             ImGui::Begin("Texture");
             const vk::Extent2D size = (*logo)->extent();
             ImGui::Text("%u x %u", size.width, size.height);
+            if constexpr (vkl::build::debug)
+            {
+                const auto vk_stats = vkl::debug::stats();
+                ImGui::Text("validation: %u errors, %u warnings", vk_stats.errors, vk_stats.warnings);
+            }
             ImGui::Image(logo_id, ImVec2{ static_cast<float>(size.width), static_cast<float>(size.height) });
             ImGui::End();
             ImGui::Render();

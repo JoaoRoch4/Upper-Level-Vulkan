@@ -1,4 +1,5 @@
 #include "swapchain.hpp"
+#include "debug.hpp"
 #include "log.hpp"
 #include <algorithm>
 #include <limits>
@@ -61,6 +62,26 @@ namespace
         }
         return vk::CompositeAlphaFlagBitsKHR::eOpaque;
     }
+
+    // ── compile-time tests ──
+    // Returned-only structs have no setters: an immediately-invoked constexpr lambda builds one anyway
+    constexpr vk::SurfaceCapabilitiesKHR wayland_caps = [] {
+        vk::SurfaceCapabilitiesKHR caps{};
+        caps.minImageCount           = 2;
+        caps.maxImageCount           = 0;   // 0 = no upper limit
+        // Named type: '= { a, b }' is ambiguous (Extent2D also assigns from the C VkExtent2D)
+        caps.currentExtent           = vk::Extent2D{ std::numeric_limits<std::uint32_t>::max(),
+                                                     std::numeric_limits<std::uint32_t>::max() };   // Wayland: "you choose"
+        caps.minImageExtent          = vk::Extent2D{ 1, 1 };
+        caps.maxImageExtent          = vk::Extent2D{ 4096, 4096 };
+        caps.supportedCompositeAlpha = vk::CompositeAlphaFlagBitsKHR::ePreMultiplied;
+        return caps;
+    }();
+
+    static_assert(pick_image_count(wayland_caps) == 3U);
+    static_assert(pick_extent(wayland_caps, { 8000, 600 }).width == 4096U, "Wayland: app size is clamped");
+    static_assert(pick_extent(wayland_caps, { 8000, 600 }).height == 600U);
+    static_assert(pick_alpha(wayland_caps) == vk::CompositeAlphaFlagBitsKHR::ePreMultiplied);
 }
 
 namespace vkl
@@ -152,6 +173,7 @@ namespace vkl
         present_ready_.clear();
         views_.clear();
         swapchain_ = std::move(new_swapchain);   // the previous swapchain is destroyed here
+        debug::name(device, *swapchain_, "swapchain {}x{}", extent.width, extent.height);
 
         auto [img_result, images] = device.getSwapchainImagesKHR(*swapchain_);
         if (failed(img_result)) return std::unexpected{ img_result };
@@ -159,7 +181,7 @@ namespace vkl
 
         views_.reserve(images_.size());
         present_ready_.reserve(images_.size());
-        for (const vk::Image image : images_)
+        for (std::uint32_t i = 0; const vk::Image image : images_)
         {
             const auto view_info = vk::ImageViewCreateInfo{}
                                        .setImage(image)
@@ -168,11 +190,17 @@ namespace vkl
                                        .setSubresourceRange({ vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 });
             auto [view_result, view] = device.createImageViewUnique(view_info);
             if (failed(view_result)) return std::unexpected{ view_result };
-            views_.push_back(std::move(view));
 
             auto [sem_result, semaphore] = device.createSemaphoreUnique({});
             if (failed(sem_result)) return std::unexpected{ sem_result };
+
+            debug::name(device, image, "swapchain image {}", i);
+            debug::name(device, *view, "swapchain view {}", i);
+            debug::name(device, *semaphore, "present_ready {}", i);
+
+            views_.push_back(std::move(view));
             present_ready_.push_back(std::move(semaphore));
+            ++i;
         }
 
         format_ = format.format;

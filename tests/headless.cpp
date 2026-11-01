@@ -1,0 +1,144 @@
+// Headless smoke test: no window, no SDL.
+// Creates the GPU context, uploads a texture, then makes two deliberate mistakes
+// and checks that the validation messenger catches each one by name.
+#include "barrier.hpp"
+#include "build.hpp"
+#include "command_pool.hpp"
+#include "debug.hpp"
+#include "gpu_global.hpp"
+#include "texture_factory.hpp"
+#include <array>
+#include <cstdint>
+#include <print>
+
+namespace
+{
+    constexpr std::uint32_t side = 64;
+
+    /** 64x64 RGBA checkerboard generated entirely at compile time: 16 KB baked into the binary. */
+    consteval auto make_checker() -> std::array<std::uint8_t, std::size_t{ side } * side * 4U>
+    {
+        std::array<std::uint8_t, std::size_t{ side } * side * 4U> px{};
+        for (std::size_t y = 0; y < side; ++y)
+        {
+            for (std::size_t x = 0; x < side; ++x)
+            {
+                const bool         dark  = ((x / 8U) + (y / 8U)) % 2U == 0U;   // 8x8 squares
+                const std::uint8_t value = dark ? std::uint8_t{ 40 } : std::uint8_t{ 220 };
+                const std::size_t  i     = (y * side + x) * 4U;                // RGBA texel start
+                px[i + 0] = value;
+                px[i + 1] = value;
+                px[i + 2] = value;
+                px[i + 3] = 255;
+            }
+        }
+        return px;
+    }
+    constexpr auto checker = make_checker();
+    static_assert(checker[3] == 255 && checker[0] == 40, "first texel: opaque dark square");
+
+    // Back from ShaderReadOnly to TransferDst, used to set up the hazard test
+    constexpr vkl::Transition back_to_transfer_dst{
+        .from       = vk::ImageLayout::eShaderReadOnlyOptimal,
+        .to         = vk::ImageLayout::eTransferDstOptimal,
+        .src_stage  = vk::PipelineStageFlagBits2::eFragmentShader,
+        .src_access = vk::AccessFlagBits2::eShaderSampledRead,
+        .dst_stage  = vk::PipelineStageFlagBits2::eCopy,
+        .dst_access = vk::AccessFlagBits2::eTransferWrite,
+    };
+
+    class Checker
+    {
+    public:
+        Checker() noexcept : failures_{ 0 } {}
+
+        void expect(bool ok, std::string_view what)
+        {
+            std::println("{} {}", ok ? "[PASS]" : "[FAIL]", what);
+            if (!ok) ++failures_;
+        }
+
+        [[nodiscard]] auto failures() const noexcept -> int { return failures_; }
+
+    private:
+        int failures_;
+    };
+
+    auto errors() -> std::uint32_t { return vkl::debug::stats().errors; }
+
+    auto run(Checker& check) -> void
+    {
+        auto ctx = vkl::global::init(vkl::GpuFactory{}.app_name("vkl headless"));
+        check.expect(ctx.has_value(), "GPU context + VMA allocator");
+        if (!ctx)
+        {
+            std::println("       reason: {}", vke::to_string(ctx.error()));
+            return;
+        }
+
+        {
+            auto textures = vkl::TextureFactory::create(vkl::global::alloc);
+            check.expect(textures.has_value(), "texture factory");
+            if (!textures) return;
+
+            auto tex = textures->from_rgba(checker, { side, side }, vke::ColorSpace::Srgb, "checker");
+            check.expect(tex.has_value(), "upload 64x64 checker to device memory");
+            if (!tex) return;
+            auto png = textures->load("test.png");   // copied next to the binary by CMake
+            check.expect(png.has_value() && (*png)->extent().width == 256U, "decode test.png with stb and upload");
+
+            check.expect(errors() == 0, "clean upload path: zero validation errors");
+
+            auto pool    = vkl::CommandPool::create(vkl::global::gpu, vke::PoolUsage::OneShot);
+            auto staging = vkl::global::alloc->create_buffer({
+                .size   = checker.size(),
+                .usage  = vk::BufferUsageFlagBits::eTransferSrc,
+                .memory = vke::Memory::Upload,
+                .name   = "hazard staging",
+            });
+            check.expect(pool.has_value() && staging.has_value(), "test pool + staging buffer");
+            if (!pool || !staging) return;
+
+            // ── mistake 1: claim the image is in TransferDst when it is really ShaderReadOnly ──
+            const std::uint32_t before_layout = errors();
+            static_cast<void>((*pool)->submit_now([&](vk::CommandBuffer cmd) {
+                vkl::transition(cmd, (*tex)->image(), vkl::to_shader_read);   // old layout is a lie
+            }));
+            check.expect(errors() > before_layout, "wrong old layout is reported");
+
+            // ── mistake 2: two copies into the same texels with no barrier between them ──
+            const std::uint32_t before_hazard = errors();
+            static_cast<void>((*pool)->submit_now([&](vk::CommandBuffer cmd) {
+                vkl::transition(cmd, (*tex)->image(), back_to_transfer_dst);
+                const vk::BufferImageCopy region{ 0, 0, 0, { vk::ImageAspectFlagBits::eColor, 0, 0, 1 },
+                                                  { 0, 0, 0 }, { side, side, 1 } };
+                cmd.copyBufferToImage((*staging)->buffer(), (*tex)->image(), vk::ImageLayout::eTransferDstOptimal, region);
+                cmd.copyBufferToImage((*staging)->buffer(), (*tex)->image(), vk::ImageLayout::eTransferDstOptimal, region);
+            }));
+            check.expect(errors() > before_hazard, "write-after-write hazard is reported (sync validation)");
+        }   // texture, staging, pools and factory release their references here
+
+        // Last references go: the device is destroyed now, with the messenger still alive.
+        // Anything that leaked would be reported by vkDestroyDevice as a validation error.
+        const std::uint32_t before_teardown = errors();
+        vkl::global::shutdown();
+        check.expect(errors() == before_teardown, "clean teardown: nothing outlived the device");
+    }
+}
+
+auto main() -> int
+{
+    if constexpr (!vkl::build::debug)
+    {
+        std::println("headless test needs a Debug or RelWithDebInfo build (validation is compiled out)");
+        return 0;
+    }
+
+    Checker check;
+    run(check);
+
+    const auto stats = vkl::debug::stats();
+    std::println("\n{} failure(s) | validation messages: {} errors, {} warnings",
+                 check.failures(), stats.errors, stats.warnings);
+    return check.failures() == 0 ? 0 : 1;
+}

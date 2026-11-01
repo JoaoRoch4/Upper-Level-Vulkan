@@ -1,6 +1,7 @@
 #pragma once
 #include "vk_config.hpp"
 #include <cstdint>
+#include <string_view>
 
 namespace vke
 {
@@ -29,6 +30,7 @@ namespace vkl
         vk::DeviceSize       size{};
         vk::BufferUsageFlags usage{};
         vke::Memory          memory{ vke::Memory::GpuOnly };
+        std::string_view     name{};   ///< Debug name (validation messages, RenderDoc); ignored in Release
     };
 
     struct ImageDesc
@@ -36,5 +38,6 @@ namespace vkl
         vk::Extent2D        extent{};
         vk::Format          format{ vk::Format::eR8G8B8A8Srgb };
         vk::ImageUsageFlags usage{};
+        std::string_view    name{};
     };
 }

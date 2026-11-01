@@ -12,6 +12,16 @@ namespace vke
         OneShot,    ///< Short-lived work (uploads): driver may optimize for fast recycling
         PerFrame,   ///< Buffers re-recorded every frame
     };
+
+    constexpr auto to_string(PoolUsage usage) noexcept -> std::string_view
+    {
+        switch (usage)
+        {
+            case PoolUsage::OneShot:  return "one-shot";
+            case PoolUsage::PerFrame: return "per-frame";
+        }
+        std::unreachable();
+    }
 }
 
 namespace vkl
