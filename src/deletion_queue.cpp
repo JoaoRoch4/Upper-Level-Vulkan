@@ -119,13 +119,13 @@ namespace vkl
     {
         std::visit(overloaded{
                        [](const RetiredBuffer& b) {
-                           vmaDestroyBuffer(b.allocator, static_cast<VkBuffer>(b.buffer), b.allocation);
+                           vmaDestroyBuffer(b.allocator, vkl::c(b.buffer), b.allocation);
                        },
                        [](const RetiredImage& i) {
-                           vmaDestroyImage(i.allocator, static_cast<VkImage>(i.image), i.allocation);
+                           vmaDestroyImage(i.allocator, vkl::c(i.image), i.allocation);
                        },
                        // Any device-owned Vulkan-Hpp handle: Device::destroy is overloaded for all of them
-                       [this]<debug::Handle H>(H handle) { device_.destroy(handle); },
+                       [this]<Handle H>(H handle) { device_.destroy(handle); },
                    },
                    object);
     }

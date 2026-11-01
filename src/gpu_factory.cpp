@@ -12,14 +12,15 @@ namespace
 {
     using vkl::DeviceType;
 
-    // string_view of a literal: .data() is null-terminated, safe to hand to Vulkan
-    constexpr std::string_view validation_layer = "VK_LAYER_KHRONOS_validation";
+    using vke::Ext;
+    using vke::Layer;
+    using vkl::name;
 
     /** Effective API version: highest enum value the reported version covers. */
     constexpr auto to_api(std::uint32_t version) noexcept -> std::optional<vke::Api>
     {
-        if (VK_API_VERSION_MAJOR(version) > 1) return vke::Api::v1_4;   // future-proof: newest we know
-        switch (VK_API_VERSION_MINOR(version))
+        if (vk::apiVersionMajor(version) > 1U) return vke::Api::v1_4;   // future-proof: newest we know
+        switch (vk::apiVersionMinor(version))
         {
             case 0: case 1: return std::nullopt;                         // too old for this engine
             case 2:         return vke::Api::v1_2;
@@ -41,17 +42,18 @@ namespace
     }
 
     // ── compile-time tests: a wrong mapping breaks the build, not a run on someone's GPU ──
-    static_assert(!to_api(VK_API_VERSION_1_1).has_value());
-    static_assert(to_api(VK_API_VERSION_1_3) == vke::Api::v1_3);
-    static_assert(to_api(VK_MAKE_API_VERSION(0, 1, 4, 309)) == vke::Api::v1_4);   // patch number is ignored
+    static_assert(!to_api(vk::ApiVersion11).has_value());
+    static_assert(to_api(vk::ApiVersion13) == vke::Api::v1_3);
+    static_assert(to_api(vk::makeApiVersion(0U, 1U, 4U, 309U)) == vke::Api::v1_4);   // patch number is ignored
     static_assert(to_vendor(0x10DE) == vke::Vendor::Nvidia);
     static_assert(to_vendor(0xBEEF) == vke::Vendor::Unknown);
 
-    /** True if 'name' is in an extension list returned by the loader or a layer. */
-    auto contains_extension(const std::vector<vk::ExtensionProperties>& exts, std::string_view name) -> bool
+    /** True if 'ext' is in an extension list returned by the loader, a layer or a device. */
+    auto contains(const std::vector<vk::ExtensionProperties>& exts, Ext ext) -> bool
     {
-        return std::ranges::any_of(exts, [name](const vk::ExtensionProperties& e) {
-            return std::string_view{ e.extensionName.data() } == name;
+        const std::string_view wanted = name(ext);
+        return std::ranges::any_of(exts, [wanted](const vk::ExtensionProperties& e) {
+            return std::string_view{ e.extensionName.data() } == wanted;
         });
     }
 
@@ -60,31 +62,29 @@ namespace
     {
         const auto [result, layers] = vk::enumerateInstanceLayerProperties();
         return result == vk::Result::eSuccess && std::ranges::any_of(layers, [](const vk::LayerProperties& l) {
-            return std::string_view{ l.layerName.data() } == validation_layer;
+            return std::string_view{ l.layerName.data() } == name(Layer::Validation);
         });
     }
 
     /** Extensions implemented by the loader/drivers (debug_utils lives here). */
-    auto loader_has_extension(std::string_view name) -> bool
+    auto loader_has(Ext ext) -> bool
     {
         const auto [result, exts] = vk::enumerateInstanceExtensionProperties();
-        return result == vk::Result::eSuccess && contains_extension(exts, name);
+        return result == vk::Result::eSuccess && contains(exts, ext);
     }
 
     /** Extensions implemented by the validation layer itself (layer_settings lives here). */
-    auto layer_has_extension(std::string_view name) -> bool
+    auto layer_has(Ext ext) -> bool
     {
-        const std::string layer{ validation_layer };
+        const std::string layer{ name(Layer::Validation) };   // Vulkan-Hpp takes the layer as std::string
         const auto [result, exts] = vk::enumerateInstanceExtensionProperties(layer);
-        return result == vk::Result::eSuccess && contains_extension(exts, name);
+        return result == vk::Result::eSuccess && contains(exts, ext);
     }
 
     auto has_swapchain(vk::PhysicalDevice gpu) -> bool
     {
         const auto [result, exts] = gpu.enumerateDeviceExtensionProperties();
-        return result == vk::Result::eSuccess && std::ranges::any_of(exts, [](const vk::ExtensionProperties& e) {
-            return std::string_view{ e.extensionName.data() } == VK_KHR_SWAPCHAIN_EXTENSION_NAME;
-        });
+        return result == vk::Result::eSuccess && contains(exts, Ext::Swapchain);
     }
 
     /** Index of the first queue family that supports graphics. */
@@ -181,20 +181,20 @@ namespace vkl
         // ── debug tooling: decided at compile time, then checked against what is installed ──
         // 'build::debug && ...' is a constant false in Release, so the queries are compiled away
         const bool layer       = build::debug && validation_ && has_validation_layer();
-        const bool debug_utils = build::debug && loader_has_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        const bool debug_utils = build::debug && loader_has(Ext::DebugUtils);
         if (build::debug && validation_ && !layer) APP_LOG("[gpu] validation layer not installed, continuing without it");
 
-        // Sync validation: VK_EXT_layer_settings on current layers, VK_EXT_validation_features on older ones
+        // Sync validation: layer_settings on current layers, validation_features on older ones
         enum class SyncVia : std::uint8_t { None, LayerSettings, ValidationFeatures };
-        const SyncVia sync = !(layer && sync_validation_)                                        ? SyncVia::None
-                           : layer_has_extension(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)          ? SyncVia::LayerSettings
-                           : layer_has_extension(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)     ? SyncVia::ValidationFeatures
-                                                                                                 : SyncVia::None;
+        const SyncVia sync = !(layer && sync_validation_)           ? SyncVia::None
+                           : layer_has(Ext::LayerSettings)         ? SyncVia::LayerSettings
+                           : layer_has(Ext::ValidationFeatures)    ? SyncVia::ValidationFeatures
+                                                                    : SyncVia::None;
 
         std::vector<const char*> extensions = instance_exts_;
-        if (debug_utils) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-        if (sync == SyncVia::LayerSettings) extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
-        if (sync == SyncVia::ValidationFeatures) extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+        if (debug_utils) extensions.push_back(name(Ext::DebugUtils));
+        if (sync == SyncVia::LayerSettings) extensions.push_back(name(Ext::LayerSettings));
+        if (sync == SyncVia::ValidationFeatures) extensions.push_back(name(Ext::ValidationFeatures));
 
         // Both sync structs are prepared; only the chosen one is linked into the chain.
         // static: the layer reads these through pointers during vkCreateInstance
@@ -202,7 +202,7 @@ namespace vkl
         static constexpr std::array<vk::ValidationFeatureEnableEXT, 1> sync_feature{
             vk::ValidationFeatureEnableEXT::eSynchronizationValidation };
 
-        const vk::LayerSettingEXT sync_setting{ validation_layer.data(), "validate_sync",
+        const vk::LayerSettingEXT sync_setting{ name(Layer::Validation), "validate_sync",
                                                 vk::LayerSettingTypeEXT::eBool32, 1, &enabled };
         const vk::LayerSettingsCreateInfoEXT layer_settings{ sync_setting };
         const auto validation_features = vk::ValidationFeaturesEXT{}.setEnabledValidationFeatures(sync_feature);
@@ -216,7 +216,7 @@ namespace vkl
         vk::DebugUtilsMessengerCreateInfoEXT messenger_info = debug::messenger_info();
         messenger_info.setPNext(sync_struct);
 
-        constexpr std::array<const char*, 1> layers{ validation_layer.data() };
+        constexpr std::array layers{ name(Layer::Validation) };
         const vk::ApplicationInfo app{ app_name_.c_str(), 1, "vkl", 1, std::to_underlying(*loader_api) };
         vk::InstanceCreateInfo instance_info{ {}, &app };
         instance_info.setPEnabledExtensionNames(extensions);
@@ -265,10 +265,9 @@ namespace vkl
         features13.dynamicRendering = vk::True;   // render without VkRenderPass objects
         features13.synchronization2 = vk::True;   // saner barrier API
 
-        constexpr std::array<const char*, 1> device_exts{ VK_KHR_SWAPCHAIN_EXTENSION_NAME };
         vk::DeviceCreateInfo device_info{ {}, queue_info };
         if (best->api >= vke::Api::v1_3) device_info.setPNext(&features13);   // only chain what the GPU knows
-        if (present_) device_info.setPEnabledExtensionNames(device_exts);
+        if (present_) device_info.setPEnabledExtensionNames(ext_names<Ext::Swapchain>);
 
         auto [dev_result, device] = best->gpu.createDeviceUnique(device_info);
         if (dev_result != vk::Result::eSuccess)
@@ -280,9 +279,8 @@ namespace vkl
 
         const auto props = best->gpu.getProperties();
         debug::name(*device, *device, "device: {}", std::string_view{ props.deviceName.data() });
-        APP_LOG("[gpu] {} | Vulkan {}.{} | queue {}", std::string_view{ props.deviceName.data() },
-                VK_API_VERSION_MAJOR(std::to_underlying(best->api)),
-                VK_API_VERSION_MINOR(std::to_underlying(best->api)), best->queue);
+        APP_LOG("[gpu] {} | Vulkan {} | queue {}", std::string_view{ props.deviceName.data() },
+                version(best->api), best->queue);
 
         return make_ref<GpuContext>(GpuContext::Key{}, std::move(instance), std::move(messenger), best->gpu,
                                     std::move(device), best->api, to_vendor(props.vendorID), best->queue);

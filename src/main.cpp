@@ -83,9 +83,9 @@ namespace
         }
 
         const auto ctx         = vkl::global::gpu;   // local copy: outlives the surface below
-        const auto vk_instance = static_cast<VkInstance>(ctx->instance());
+        const VkInstance vk_instance = vkl::c(ctx->instance());
 
-        VkSurfaceKHR raw_surface{ VK_NULL_HANDLE };
+        VkSurfaceKHR raw_surface{};
         if (!SDL_Vulkan_CreateSurface(window.get(), vk_instance, nullptr, &raw_surface)) return 1;
         const UniqueSurface surface{ raw_surface, SurfaceDeleter{ vk_instance } };
 
@@ -113,29 +113,28 @@ namespace
         ImGui::CreateContext();
         ImGui_ImplSDL3_InitForVulkan(window.get());
 
-        const auto color_format = static_cast<VkFormat>(swap->format());
+        // Must outlive ImGui_ImplVulkan_Init: the rendering info below points at it
+        const vk::Format color_format = swap->format();
         ImGui_ImplVulkan_InitInfo info{};
         info.ApiVersion          = std::to_underlying(ctx->api());
         info.Instance            = vk_instance;
-        info.PhysicalDevice      = static_cast<VkPhysicalDevice>(ctx->gpu());
-        info.Device              = static_cast<VkDevice>(ctx->device());
+        info.PhysicalDevice      = vkl::c(ctx->gpu());
+        info.Device              = vkl::c(ctx->device());
         info.QueueFamily         = ctx->queue_family();
-        info.Queue               = static_cast<VkQueue>(queue);
+        info.Queue               = vkl::c(queue);
         info.DescriptorPoolSize  = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE + 16U;   // backend owns the pool; +16 for our textures
         info.MinImageCount       = 2;
         info.ImageCount          = swap->image_count();
         info.UseDynamicRendering = true;
-        info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
-        info.PipelineInfoMain.PipelineRenderingCreateInfo = VkPipelineRenderingCreateInfo{
-            .sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-            .colorAttachmentCount    = 1,
-            .pColorAttachmentFormats = &color_format,
-        };
+        info.PipelineInfoMain.MSAASamples = vkl::c<VkSampleCountFlagBits>(vk::SampleCountFlagBits::e1);
+        // Vulkan-Hpp fills sType by itself; c() hands ImGui the C layout (copied into info)
+        const auto rendering = vk::PipelineRenderingCreateInfo{}.setColorAttachmentFormats(color_format);
+        info.PipelineInfoMain.PipelineRenderingCreateInfo = vkl::c(rendering);
         ImGui_ImplVulkan_Init(&info);
 
         // ImGui 1.93: the backend owns the sampler, so only view + layout are passed
-        const VkDescriptorSet logo_set = ImGui_ImplVulkan_AddTexture(static_cast<VkImageView>((*logo)->view()),
-                                                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        const VkDescriptorSet logo_set = ImGui_ImplVulkan_AddTexture(vkl::c((*logo)->view()),
+                                                                     vkl::c<VkImageLayout>(Layout::eShaderRead));
         const auto logo_id = std::bit_cast<ImTextureID>(logo_set);   // ImTextureID is 64-bit, same size as the handle
 
         // ── loop ──
@@ -199,7 +198,7 @@ namespace
                                    .setRenderArea({ { 0, 0 }, swap->extent() })
                                    .setLayerCount(1)
                                    .setColorAttachments(color));
-            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), static_cast<VkCommandBuffer>(cmd));
+            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkl::c(cmd));
             cmd.endRendering();
 
             vkl::transition(cmd, swap->image(*index), vkl::swap_to_present);

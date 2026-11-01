@@ -8,10 +8,6 @@
 
 namespace vkl::debug
 {
-    /** Any Vulkan-Hpp handle type (the header specializes this trait for every handle). */
-    template <typename H>
-    concept Handle = vk::isVulkanHandleType<H>::value;
-
     /** What the messenger reports, fixed at compile time: verbose/info are mostly loader noise. */
     inline constexpr vk::DebugUtilsMessageSeverityFlagsEXT severities = Severity::eWarning | Severity::eError;
 
@@ -44,14 +40,14 @@ namespace vkl::debug
             static_assert(sizeof(typename H::CType) == sizeof(std::uint64_t), "object naming assumes a 64-bit build");
 
             // Null when VK_EXT_debug_utils wasn't enabled (e.g. no loader support): naming is optional
-            if (!device || !handle || VULKAN_HPP_DEFAULT_DISPATCHER.vkSetDebugUtilsObjectNameEXT == nullptr) return;
+            if (!device || !handle || dispatcher().vkSetDebugUtilsObjectNameEXT == nullptr) return;
 
             const std::string label = std::format(fmt, std::forward<Args>(args)...);
             if (label.empty()) return;
 
             const auto info = vk::DebugUtilsObjectNameInfoEXT{}
                                   .setObjectType(H::objectType)   // compile-time constant: no traits table to maintain
-                                  .setObjectHandle(std::bit_cast<std::uint64_t>(static_cast<typename H::CType>(handle)))
+                                  .setObjectHandle(std::bit_cast<std::uint64_t>(c(handle)))
                                   .setPObjectName(label.c_str());
             static_cast<void>(device.setDebugUtilsObjectNameEXT(info));   // a failed name is never worth failing over
         }

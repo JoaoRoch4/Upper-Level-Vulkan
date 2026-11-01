@@ -1,5 +1,6 @@
 #include "loader.hpp"
 #include "log.hpp"
+#include "vk_meta.hpp"
 #include <mutex>
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE   // defines the global vk:: dispatcher; exactly one .cpp
@@ -27,9 +28,9 @@ namespace vkl::loader
             }
             else
             {
-                g_ok = volkInitialize() == VK_SUCCESS;
+                g_ok = result(volkInitialize()) == vk::Result::eSuccess;
             }
-            if (g_ok) VULKAN_HPP_DEFAULT_DISPATCHER.init(vkGetInstanceProcAddr);   // volk's pointer feeds Vulkan-Hpp
+            if (g_ok) dispatcher().init(vkGetInstanceProcAddr);   // volk's pointer feeds Vulkan-Hpp
             APP_LOG("[loader] volk {}", g_ok ? "ready" : "failed: no libvulkan");
         });
         return g_ok;
@@ -38,8 +39,8 @@ namespace vkl::loader
     /** Instance-level functions only; device functions come later, straight from the driver. */
     void load_instance(vk::Instance instance)
     {
-        volkLoadInstanceOnly(static_cast<VkInstance>(instance));
-        VULKAN_HPP_DEFAULT_DISPATCHER.init(instance);
+        volkLoadInstanceOnly(c(instance));
+        dispatcher().init(instance);
     }
 
     /**
@@ -48,7 +49,7 @@ namespace vkl::loader
      */
     void load_device(vk::Device device)
     {
-        volkLoadDevice(static_cast<VkDevice>(device));
-        VULKAN_HPP_DEFAULT_DISPATCHER.init(device);
+        volkLoadDevice(c(device));
+        dispatcher().init(device);
     }
 }

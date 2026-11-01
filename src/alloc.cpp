@@ -119,20 +119,20 @@ namespace vkl
     {
         VmaVulkanFunctions funcs{};
         VmaAllocatorCreateInfo info{
-            .physicalDevice   = static_cast<VkPhysicalDevice>(ctx->gpu()),
-            .device           = static_cast<VkDevice>(ctx->device()),
-            .instance         = static_cast<VkInstance>(ctx->instance()),
+            .physicalDevice   = c(ctx->gpu()),
+            .device           = c(ctx->device()),
+            .instance         = c(ctx->instance()),
             .vulkanApiVersion = std::to_underlying(ctx->api()),   // enum -> its uint32_t value
         };
-        if (const VkResult r = vmaImportVulkanFunctionsFromVolk(&info, &funcs); r != VK_SUCCESS)
-            return std::unexpected{ static_cast<vk::Result>(r) };
+        if (const vk::Result r = result(vmaImportVulkanFunctionsFromVolk(&info, &funcs)); r != vk::Result::eSuccess)
+            return std::unexpected{ r };
         info.pVulkanFunctions = &funcs;
 
         VmaAllocator raw{ nullptr };
-        if (const VkResult r = vmaCreateAllocator(&info, &raw); r != VK_SUCCESS)
+        if (const vk::Result r = result(vmaCreateAllocator(&info, &raw)); r != vk::Result::eSuccess)
         {
-            APP_LOG("[alloc] vmaCreateAllocator failed: {}", vk::to_string(static_cast<vk::Result>(r)));
-            return std::unexpected{ static_cast<vk::Result>(r) };
+            APP_LOG("[alloc] vmaCreateAllocator failed: {}", vk::to_string(r));
+            return std::unexpected{ r };
         }
         APP_LOG("[alloc] VMA allocator created");
         return make_ref<Allocator>(Key{}, std::move(ctx), raw);
@@ -150,17 +150,16 @@ namespace vkl
             .usage = VMA_MEMORY_USAGE_AUTO,   // VMA picks the heap from usage + flags
         };
 
-        VkBuffer          raw{ VK_NULL_HANDLE };
+        VkBuffer          raw{};   // value-initialized handle = null
         VmaAllocation     allocation{ nullptr };
         VmaAllocationInfo info{};
 
-        // Vulkan-Hpp structs convert to their C struct by const reference, no copy
-        const VkResult r = vmaCreateBuffer(allocator_, &static_cast<const VkBufferCreateInfo&>(buffer_info),
-                                           &alloc_info, &raw, &allocation, &info);
-        if (r != VK_SUCCESS)
+        // c(buffer_info): the C view of the same struct, by const reference (no copy)
+        const vk::Result r = result(vmaCreateBuffer(allocator_, &c(buffer_info), &alloc_info, &raw, &allocation, &info));
+        if (r != vk::Result::eSuccess)
         {
-            APP_LOG("[alloc] buffer of {} bytes failed: {}", desc.size, vk::to_string(static_cast<vk::Result>(r)));
-            return std::unexpected{ static_cast<vk::Result>(r) };
+            APP_LOG("[alloc] buffer of {} bytes failed: {}", desc.size, vk::to_string(r));
+            return std::unexpected{ r };
         }
 
         debug::name(ctx_->device(), vk::Buffer{ raw }, "{}", desc.name);
@@ -188,15 +187,13 @@ namespace vkl
 
         const VmaAllocationCreateInfo alloc_info{ .usage = VMA_MEMORY_USAGE_AUTO };
 
-        VkImage       raw{ VK_NULL_HANDLE };
+        VkImage       raw{};
         VmaAllocation allocation{ nullptr };
-        const VkResult r = vmaCreateImage(allocator_, &static_cast<const VkImageCreateInfo&>(image_info),
-                                          &alloc_info, &raw, &allocation, nullptr);
-        if (r != VK_SUCCESS)
+        const vk::Result r = result(vmaCreateImage(allocator_, &c(image_info), &alloc_info, &raw, &allocation, nullptr));
+        if (r != vk::Result::eSuccess)
         {
-            APP_LOG("[alloc] image {}x{} failed: {}", desc.extent.width, desc.extent.height,
-                    vk::to_string(static_cast<vk::Result>(r)));
-            return std::unexpected{ static_cast<vk::Result>(r) };
+            APP_LOG("[alloc] image {}x{} failed: {}", desc.extent.width, desc.extent.height, vk::to_string(r));
+            return std::unexpected{ r };
         }
         debug::name(ctx_->device(), vk::Image{ raw }, "{}", desc.name);
         name_allocation(allocator_, allocation, desc.name);

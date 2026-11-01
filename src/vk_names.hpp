@@ -1,5 +1,5 @@
 #pragma once
-#include "vk_config.hpp"
+#include "vk_meta.hpp"
 
 /**
  * Two naming layers over Vulkan-Hpp, both resolved at compile time.
