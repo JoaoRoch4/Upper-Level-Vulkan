@@ -7,6 +7,7 @@
 #include "debug.hpp"
 #include "gpu_global.hpp"
 #include "texture_factory.hpp"
+#include "vk_names.hpp"
 #include <array>
 #include <cstdint>
 #include <format>
@@ -14,6 +15,11 @@
 
 namespace
 {
+    using vkl::Access;
+    using vkl::BufferUsage;
+    using vkl::Layout;
+    using vkl::Stage;
+
     constexpr std::uint32_t side = 64;
 
     /** 64x64 RGBA checkerboard generated entirely at compile time: 16 KB baked into the binary. */
@@ -40,12 +46,12 @@ namespace
 
     // Back from ShaderReadOnly to TransferDst, used to set up the hazard test
     constexpr vkl::Transition back_to_transfer_dst{
-        .from       = vk::ImageLayout::eShaderReadOnlyOptimal,
-        .to         = vk::ImageLayout::eTransferDstOptimal,
-        .src_stage  = vk::PipelineStageFlagBits2::eFragmentShader,
-        .src_access = vk::AccessFlagBits2::eShaderSampledRead,
-        .dst_stage  = vk::PipelineStageFlagBits2::eCopy,
-        .dst_access = vk::AccessFlagBits2::eTransferWrite,
+        .from       = Layout::eShaderReadOnlyOptimal,
+        .to         = Layout::eTransferDstOptimal,
+        .src_stage  = Stage::eFragmentShader,
+        .src_access = Access::eShaderSampledRead,
+        .dst_stage  = Stage::eCopy,
+        .dst_access = Access::eTransferWrite,
     };
 
     class Checker
@@ -93,7 +99,7 @@ namespace
             auto pool    = vkl::CommandPool::create(vkl::global::gpu, vke::PoolUsage::OneShot);
             auto staging = vkl::global::alloc->create_buffer({
                 .size   = checker.size(),
-                .usage  = vk::BufferUsageFlagBits::eTransferSrc,
+                .usage  = BufferUsage::eTransferSrc,
                 .memory = vke::Memory::Upload,
                 .name   = "hazard staging",
             });
@@ -111,10 +117,11 @@ namespace
             const std::uint32_t before_hazard = errors();
             static_cast<void>((*pool)->submit_now([&](vk::CommandBuffer cmd) {
                 vkl::transition(cmd, (*tex)->image(), back_to_transfer_dst);
-                const vk::BufferImageCopy region{ 0, 0, 0, { vk::ImageAspectFlagBits::eColor, 0, 0, 1 },
-                                                  { 0, 0, 0 }, { side, side, 1 } };
-                cmd.copyBufferToImage((*staging)->buffer(), (*tex)->image(), vk::ImageLayout::eTransferDstOptimal, region);
-                cmd.copyBufferToImage((*staging)->buffer(), (*tex)->image(), vk::ImageLayout::eTransferDstOptimal, region);
+                const vk::BufferImageCopy region{ 0, 0, 0, vkl::color_layer, { 0, 0, 0 }, { side, side, 1 } };
+                const vk::Buffer src = (*staging)->buffer();
+                const vk::Image  dst = (*tex)->image();
+                cmd.copyBufferToImage(src, dst, Layout::eTransferDstOptimal, region);
+                cmd.copyBufferToImage(src, dst, Layout::eTransferDstOptimal, region);   // write-after-write
             }));
             check.expect(errors() > before_hazard, "write-after-write hazard is reported (sync validation)");
         }   // texture, staging, pools and factory release their references here
@@ -134,7 +141,7 @@ namespace
 
             auto buffer = vkl::global::alloc->create_buffer({
                 .size   = 256,
-                .usage  = vk::BufferUsageFlagBits::eTransferDst,
+                .usage  = BufferUsage::eTransferDst,
                 .memory = vke::Memory::Upload,
                 .name   = "in-flight buffer",
             });

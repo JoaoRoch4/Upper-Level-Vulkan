@@ -2,6 +2,7 @@
 #include "alloc.hpp"
 #include "debug.hpp"
 #include "log.hpp"
+#include "vk_names.hpp"
 #include <string>
 #include <utility>
 
@@ -183,7 +184,7 @@ namespace vkl
                                     .setSamples(vk::SampleCountFlagBits::e1)
                                     .setTiling(vk::ImageTiling::eOptimal)        // GPU swizzled layout, fast to sample
                                     .setUsage(desc.usage)
-                                    .setInitialLayout(vk::ImageLayout::eUndefined);
+                                    .setInitialLayout(Layout::eUndefined);
 
         const VmaAllocationCreateInfo alloc_info{ .usage = VMA_MEMORY_USAGE_AUTO };
 

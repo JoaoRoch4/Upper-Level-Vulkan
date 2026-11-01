@@ -8,6 +8,10 @@
 
 namespace
 {
+    using vkl::Severity;   // this namespace is global, not vkl: bring the alias in
+    using CallbackData = vk::DebugUtilsMessengerCallbackDataEXT;
+    using ObjectInfo   = vk::DebugUtilsObjectNameInfoEXT;
+
     std::atomic<std::uint32_t> g_errors{ 0 };
     std::atomic<std::uint32_t> g_warnings{ 0 };
 
@@ -17,41 +21,44 @@ namespace
      */
     constexpr std::array<std::int32_t, 0> muted_ids{};
 
-    constexpr auto tag(vk::DebugUtilsMessageSeverityFlagBitsEXT severity) noexcept -> std::string_view
+    constexpr auto tag(Severity severity) noexcept -> std::string_view
     {
         switch (severity)
         {
-            case vk::DebugUtilsMessageSeverityFlagBitsEXT::eError:   return "ERROR";
-            case vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning: return "WARN";
-            case vk::DebugUtilsMessageSeverityFlagBitsEXT::eInfo:    return "info";
-            case vk::DebugUtilsMessageSeverityFlagBitsEXT::eVerbose: return "verbose";
+            case Severity::eError:   return "ERROR";
+            case Severity::eWarning: return "WARN";
+            case Severity::eInfo:    return "info";
+            case Severity::eVerbose: return "verbose";
         }
-        return "?";   // flag-bit enums can carry values newer than this code: no std::unreachable here
+        // flag-bit enums can carry values newer than this code: no std::unreachable here
+        return "?";
     }
 
-    static_assert(tag(vk::DebugUtilsMessageSeverityFlagBitsEXT::eError) == "ERROR");
+    static_assert(tag(Severity::eError) == "ERROR");
 
     /**
      * Called by the validation layer on its own thread or the calling one.
      * Prints the message plus every object involved, by name when we set one.
      * Returns False: the Vulkan call that triggered the message must not be aborted.
      */
-    VKAPI_ATTR auto VKAPI_CALL on_message(vk::DebugUtilsMessageSeverityFlagBitsEXT    severity,
-                                          vk::DebugUtilsMessageTypeFlagsEXT           /*types*/,
-                                          const vk::DebugUtilsMessengerCallbackDataEXT* data,
+    VKAPI_ATTR auto VKAPI_CALL on_message(Severity                          severity,
+                                          vk::DebugUtilsMessageTypeFlagsEXT /*types*/,
+                                          const CallbackData*               data,
                                           void* /*user_data*/) noexcept -> vk::Bool32
     {
         if (std::ranges::contains(muted_ids, data->messageIdNumber)) return vk::False;
 
-        if (severity == vk::DebugUtilsMessageSeverityFlagBitsEXT::eError) g_errors.fetch_add(1, std::memory_order_relaxed);
-        if (severity == vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning) g_warnings.fetch_add(1, std::memory_order_relaxed);
+        if (severity == Severity::eError) g_errors.fetch_add(1, std::memory_order_relaxed);
+        if (severity == Severity::eWarning) g_warnings.fetch_add(1, std::memory_order_relaxed);
 
-        // Outside a template, 'if constexpr' still compiles the discarded branch (it only emits no code),
-        // so a variable used only by APP_LOG needs [[maybe_unused]] for Release
+        // Outside a template, 'if constexpr' still compiles the discarded branch
+        // (it only emits no code), so a variable used only by APP_LOG
+        // needs [[maybe_unused]] for Release
         if constexpr (vkl::build::debug)
         {
             APP_LOG(stderr, "[vk {}] {}", tag(severity), data->pMessage);
-            for ([[maybe_unused]] const vk::DebugUtilsObjectNameInfoEXT& obj : std::span{ data->pObjects, data->objectCount })
+            const std::span objects{ data->pObjects, data->objectCount };
+            for ([[maybe_unused]] const ObjectInfo& obj : objects)
             {
                 APP_LOG(stderr, "    -> {} 0x{:x} '{}'", vk::to_string(obj.objectType), obj.objectHandle,
                         obj.pObjectName != nullptr ? obj.pObjectName : "unnamed");

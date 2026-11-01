@@ -3,12 +3,15 @@
 #include "debug.hpp"
 #include "loader.hpp"
 #include "log.hpp"
+#include "vk_names.hpp"
 #include <algorithm>
 #include <array>
 #include <optional>
 
 namespace
 {
+    using vkl::DeviceType;
+
     // string_view of a literal: .data() is null-terminated, safe to hand to Vulkan
     constexpr std::string_view validation_layer = "VK_LAYER_KHRONOS_validation";
 
@@ -116,9 +119,9 @@ namespace
         if (!api || *api < min_api || !queue) return std::nullopt;   // scoped enums compare directly
         if (needs_swapchain && !has_swapchain(gpu)) return std::nullopt;
 
-        const std::uint32_t score = props.deviceType == vk::PhysicalDeviceType::eDiscreteGpu   ? 1000U
-                                  : props.deviceType == vk::PhysicalDeviceType::eIntegratedGpu ? 100U
-                                                                                                : 1U;
+        const std::uint32_t score = props.deviceType == DeviceType::eDiscreteGpu   ? 1000U
+                                  : props.deviceType == DeviceType::eIntegratedGpu ? 100U
+                                                                                   : 1U;
         return Candidate{ gpu, *api, *queue, score };
     }
 }

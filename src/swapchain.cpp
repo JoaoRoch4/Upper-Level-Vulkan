@@ -1,87 +1,106 @@
 #include "swapchain.hpp"
 #include "debug.hpp"
 #include "log.hpp"
+#include "vk_names.hpp"
 #include <algorithm>
+#include <array>
 #include <limits>
 
 namespace
 {
+    using vkl::Alpha;
+    using vkl::ImageUsage;
+    using Caps = vk::SurfaceCapabilitiesKHR;
+    using Mode = vk::PresentModeKHR;
+
+    constexpr auto max_u32 = std::numeric_limits<std::uint32_t>::max();
+
     constexpr auto failed(vk::Result r) noexcept -> bool { return r != vk::Result::eSuccess; }
 
-    constexpr auto to_vk(vke::PresentMode m) noexcept -> vk::PresentModeKHR
+    constexpr auto to_vk(vke::PresentMode m) noexcept -> Mode
     {
         switch (m)
         {
-            case vke::PresentMode::Fifo:      return vk::PresentModeKHR::eFifo;
-            case vke::PresentMode::Mailbox:   return vk::PresentModeKHR::eMailbox;
-            case vke::PresentMode::Immediate: return vk::PresentModeKHR::eImmediate;
+            case vke::PresentMode::Fifo:      return Mode::eFifo;
+            case vke::PresentMode::Mailbox:   return Mode::eMailbox;
+            case vke::PresentMode::Immediate: return Mode::eImmediate;
         }
         std::unreachable();
     }
 
-    /** BGRA8 sRGB is what Wayland compositors scan out natively; otherwise take the first offered. */
+    /**
+     * BGRA8 sRGB is what Wayland compositors scan out natively;
+     * otherwise take the first offered.
+     */
     auto pick_format(const std::vector<vk::SurfaceFormatKHR>& formats) -> vk::SurfaceFormatKHR
     {
         const auto it = std::ranges::find_if(formats, [](const vk::SurfaceFormatKHR& f) {
-            return f.format == vk::Format::eB8G8R8A8Srgb && f.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear;
+            return f.format == vk::Format::eB8G8R8A8Srgb
+                && f.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear;
         });
         return it != formats.end() ? *it : formats.front();
     }
 
     /** Requested mode if available; FIFO is the only one the spec guarantees. */
-    auto pick_mode(const std::vector<vk::PresentModeKHR>& modes, vke::PresentMode wanted) -> vk::PresentModeKHR
+    auto pick_mode(const std::vector<Mode>& modes, vke::PresentMode wanted) -> Mode
     {
-        const vk::PresentModeKHR mode = to_vk(wanted);
-        return std::ranges::contains(modes, mode) ? mode : vk::PresentModeKHR::eFifo;   // C++23
+        const Mode mode = to_vk(wanted);
+        return std::ranges::contains(modes, mode) ? mode : Mode::eFifo;   // C++23
     }
 
     /**
      * X11/Win32 dictate the size via currentExtent.
      * Wayland reports UINT32_MAX: the app chooses, clamped to the allowed range.
      */
-    constexpr auto pick_extent(const vk::SurfaceCapabilitiesKHR& caps, vk::Extent2D wanted) noexcept -> vk::Extent2D
+    constexpr auto pick_extent(const Caps& caps, vk::Extent2D wanted) noexcept -> vk::Extent2D
     {
-        if (caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max()) return caps.currentExtent;
+        if (caps.currentExtent.width != max_u32) return caps.currentExtent;
         return { std::clamp(wanted.width, caps.minImageExtent.width, caps.maxImageExtent.width),
                  std::clamp(wanted.height, caps.minImageExtent.height, caps.maxImageExtent.height) };
     }
 
-    /** One above the minimum so the CPU rarely waits on the compositor; max 0 means unlimited. */
-    constexpr auto pick_image_count(const vk::SurfaceCapabilitiesKHR& caps) noexcept -> std::uint32_t
+    /**
+     * One above the minimum so the CPU rarely waits on the compositor;
+     * max 0 means unlimited.
+     */
+    constexpr auto pick_image_count(const Caps& caps) noexcept -> std::uint32_t
     {
         const std::uint32_t wanted = caps.minImageCount + 1U;
         return caps.maxImageCount == 0U ? wanted : std::min(wanted, caps.maxImageCount);
     }
 
-    constexpr auto pick_alpha(const vk::SurfaceCapabilitiesKHR& caps) noexcept -> vk::CompositeAlphaFlagBitsKHR
+    /** First supported mode, in order of preference. */
+    constexpr auto pick_alpha(const Caps& caps) noexcept -> Alpha
     {
-        for (const auto bit : { vk::CompositeAlphaFlagBitsKHR::eOpaque, vk::CompositeAlphaFlagBitsKHR::ePreMultiplied,
-                                vk::CompositeAlphaFlagBitsKHR::ePostMultiplied, vk::CompositeAlphaFlagBitsKHR::eInherit })
+        constexpr std::array order{ Alpha::eOpaque, Alpha::ePreMultiplied,
+                                    Alpha::ePostMultiplied, Alpha::eInherit };
+        for (const Alpha bit : order)
         {
             if (caps.supportedCompositeAlpha & bit) return bit;
         }
-        return vk::CompositeAlphaFlagBitsKHR::eOpaque;
+        return Alpha::eOpaque;
     }
 
     // ── compile-time tests ──
-    // Returned-only structs have no setters: an immediately-invoked constexpr lambda builds one anyway
-    constexpr vk::SurfaceCapabilitiesKHR wayland_caps = [] {
-        vk::SurfaceCapabilitiesKHR caps{};
-        caps.minImageCount           = 2;
-        caps.maxImageCount           = 0;   // 0 = no upper limit
-        // Named type: '= { a, b }' is ambiguous (Extent2D also assigns from the C VkExtent2D)
-        caps.currentExtent           = vk::Extent2D{ std::numeric_limits<std::uint32_t>::max(),
-                                                     std::numeric_limits<std::uint32_t>::max() };   // Wayland: "you choose"
+    // Returned-only structs have no setters:
+    // an immediately-invoked constexpr lambda builds one anyway
+    constexpr Caps wayland_caps = [] {
+        Caps caps{};
+        caps.minImageCount = 2;
+        caps.maxImageCount = 0;   // 0 = no upper limit
+        // Named type: '= { a, b }' is ambiguous
+        // (Extent2D also assigns from the C VkExtent2D)
+        caps.currentExtent           = vk::Extent2D{ max_u32, max_u32 };   // Wayland: "you choose"
         caps.minImageExtent          = vk::Extent2D{ 1, 1 };
         caps.maxImageExtent          = vk::Extent2D{ 4096, 4096 };
-        caps.supportedCompositeAlpha = vk::CompositeAlphaFlagBitsKHR::ePreMultiplied;
+        caps.supportedCompositeAlpha = Alpha::ePreMultiplied;
         return caps;
     }();
 
     static_assert(pick_image_count(wayland_caps) == 3U);
     static_assert(pick_extent(wayland_caps, { 8000, 600 }).width == 4096U, "Wayland: app size is clamped");
     static_assert(pick_extent(wayland_caps, { 8000, 600 }).height == 600U);
-    static_assert(pick_alpha(wayland_caps) == vk::CompositeAlphaFlagBitsKHR::ePreMultiplied);
+    static_assert(pick_alpha(wayland_caps) == Alpha::ePreMultiplied);
 }
 
 namespace vkl
@@ -157,8 +176,8 @@ namespace vkl
                               .setImageColorSpace(format.colorSpace)
                               .setImageExtent(extent)
                               .setImageArrayLayers(1)
-                              .setImageUsage(vk::ImageUsageFlagBits::eColorAttachment
-                                             | vk::ImageUsageFlagBits::eTransferDst)   // render or blit a video frame in
+                              // render into it, or blit a decoded video frame in
+                              .setImageUsage(ImageUsage::eColorAttachment | ImageUsage::eTransferDst)
                               .setImageSharingMode(vk::SharingMode::eExclusive)        // one queue family only
                               .setPreTransform(caps.currentTransform)
                               .setCompositeAlpha(pick_alpha(caps))
@@ -187,7 +206,7 @@ namespace vkl
                                        .setImage(image)
                                        .setViewType(vk::ImageViewType::e2D)
                                        .setFormat(format.format)
-                                       .setSubresourceRange({ vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 });
+                                       .setSubresourceRange(vkl::color_range);
             auto [view_result, view] = device.createImageViewUnique(view_info);
             if (failed(view_result)) return std::unexpected{ view_result };
 

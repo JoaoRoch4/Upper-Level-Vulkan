@@ -3,6 +3,7 @@
 #include "build.hpp"
 #include "debug.hpp"
 #include "log.hpp"
+#include "vk_names.hpp"
 #include <cstring>
 #include <stb_image.h>   // declarations only; the implementation lives in stb_impl.cpp
 
@@ -85,7 +86,7 @@ namespace vkl
 
         auto staging = alloc_->create_buffer({
             .size   = bytes,
-            .usage  = vk::BufferUsageFlagBits::eTransferSrc,
+            .usage  = BufferUsage::eTransferSrc,
             .memory = vke::Memory::Upload,
             .name   = "texture staging",
         });
@@ -99,7 +100,7 @@ namespace vkl
         auto image = alloc_->create_image({
             .extent = extent,
             .format = format,
-            .usage  = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
+            .usage  = ImageUsage::eTransferDst | ImageUsage::eSampled,
             .name   = label,
         });
         if (!image) return std::unexpected{ vke::TextureError::AllocFailed };
@@ -110,7 +111,7 @@ namespace vkl
                                    .setImage((*image)->image())
                                    .setViewType(vk::ImageViewType::e2D)
                                    .setFormat(format)
-                                   .setSubresourceRange({ vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 });
+                                   .setSubresourceRange(color_range);
         auto [view_result, view] = alloc_->context()->device().createImageViewUnique(view_info);
         if (view_result != vk::Result::eSuccess) return std::unexpected{ vke::TextureError::ViewFailed };
         debug::name(alloc_->context()->device(), *view, "{} view", label);
@@ -126,12 +127,12 @@ namespace vkl
             transition(cmd, image.image(), to_transfer_dst);
 
             const vk::BufferImageCopy region{
-                0, 0, 0,                                        // buffer offset, row length, height: 0 = tightly packed
-                { vk::ImageAspectFlagBits::eColor, 0, 0, 1 },   // mip 0, layer 0, 1 layer
+                0, 0, 0,       // buffer offset, row length, height: 0 = tightly packed
+                color_layer,   // mip 0, layer 0, 1 layer
                 { 0, 0, 0 },
                 { extent.width, extent.height, 1 },
             };
-            cmd.copyBufferToImage(staging.buffer(), image.image(), vk::ImageLayout::eTransferDstOptimal, region);
+            cmd.copyBufferToImage(staging.buffer(), image.image(), Layout::eTransferDstOptimal, region);
 
             transition(cmd, image.image(), to_shader_read);
         }).has_value();

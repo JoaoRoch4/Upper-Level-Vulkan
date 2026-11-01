@@ -1,29 +1,41 @@
 #include "command_pool.hpp"
 #include "debug.hpp"
 #include "log.hpp"
+#include "vk_names.hpp"
 #include <array>
 #include <limits>
 
 namespace
 {
+    using vkl::CmdUsage;
+    using vkl::PoolFlag;
+    using vkl::Stage;
+    using PoolFlags = vk::CommandPoolCreateFlags;
+
     constexpr auto failed(vk::Result r) noexcept -> bool { return r != vk::Result::eSuccess; }
     constexpr auto no_timeout = std::numeric_limits<std::uint64_t>::max();
 
-    /** Transient hints short lifetimes; ResetCommandBuffer allows resetting buffers one by one. */
-    constexpr auto to_flags(vke::PoolUsage usage) noexcept -> vk::CommandPoolCreateFlags
+    // Every command buffer here is recorded, submitted once, then reset
+    constexpr vk::CommandBufferBeginInfo one_time{ CmdUsage::eOneTimeSubmit };
+
+    /**
+     * Transient hints short lifetimes;
+     * ResetCommandBuffer allows resetting buffers one by one.
+     */
+    constexpr auto to_flags(vke::PoolUsage usage) noexcept -> PoolFlags
     {
         switch (usage)
         {
-            case vke::PoolUsage::OneShot:
-                return vk::CommandPoolCreateFlagBits::eTransient | vk::CommandPoolCreateFlagBits::eResetCommandBuffer;
-            case vke::PoolUsage::PerFrame:
-                return vk::CommandPoolCreateFlags{ vk::CommandPoolCreateFlagBits::eResetCommandBuffer };
+            case vke::PoolUsage::OneShot:  return PoolFlag::eTransient | PoolFlag::eResetCommandBuffer;
+            case vke::PoolUsage::PerFrame: return PoolFlags{ PoolFlag::eResetCommandBuffer };
         }
         std::unreachable();
     }
 
-    static_assert(static_cast<bool>(to_flags(vke::PoolUsage::OneShot) & vk::CommandPoolCreateFlagBits::eTransient));
-    static_assert(static_cast<bool>(to_flags(vke::PoolUsage::PerFrame) & vk::CommandPoolCreateFlagBits::eResetCommandBuffer),
+    constexpr auto has(PoolFlags flags, PoolFlag bit) noexcept -> bool { return static_cast<bool>(flags & bit); }
+
+    static_assert(has(to_flags(vke::PoolUsage::OneShot), PoolFlag::eTransient));
+    static_assert(has(to_flags(vke::PoolUsage::PerFrame), PoolFlag::eResetCommandBuffer),
                   "FrameRing resets buffers one by one: the pool must allow it");
 }
 
@@ -82,7 +94,7 @@ namespace vkl
     auto CommandPool::begin_immediate() -> std::expected<void, vk::Result>
     {
         if (const vk::Result r = immediate_->reset(); failed(r)) return std::unexpected{ r };
-        if (const vk::Result r = immediate_->begin({ vk::CommandBufferUsageFlagBits::eOneTimeSubmit }); failed(r))
+        if (const vk::Result r = immediate_->begin(one_time); failed(r))
             return std::unexpected{ r };
         return {};
     }
@@ -133,6 +145,7 @@ namespace vkl
             auto [sem_result, semaphore] = device.createSemaphoreUnique({});
             if (failed(sem_result)) return std::unexpected{ sem_result };
 
+            // Signaled at birth: the first wait() on this slot returns at once
             auto [fence_result, fence] = device.createFenceUnique({ vk::FenceCreateFlagBits::eSignaled });
             if (failed(fence_result)) return std::unexpected{ fence_result };
 
@@ -185,7 +198,7 @@ namespace vkl
         Frame& f = frames_.at(index_);
         if (const vk::Result r = pool_->device().resetFences(*f.done); failed(r)) return std::unexpected{ r };
         if (const vk::Result r = f.cmd->reset(); failed(r)) return std::unexpected{ r };
-        if (const vk::Result r = f.cmd->begin({ vk::CommandBufferUsageFlagBits::eOneTimeSubmit }); failed(r))
+        if (const vk::Result r = f.cmd->begin(one_time); failed(r))
             return std::unexpected{ r };
         return f.cmd.get();
     }
@@ -198,8 +211,9 @@ namespace vkl
     {
         const Frame& f = frames_.at(index_);
         // Writes to the swapchain image may start only after acquire handed it over
-        const std::array waits{ vk::SemaphoreSubmitInfo{ *f.image_ready, 0, vk::PipelineStageFlagBits2::eColorAttachmentOutput } };
-        const std::array signals{ vk::SemaphoreSubmitInfo{ present_signal, 0, vk::PipelineStageFlagBits2::eAllCommands } };
+        using Info = vk::SemaphoreSubmitInfo;
+        const std::array waits{ Info{ *f.image_ready, 0, Stage::eColorAttachmentOutput } };
+        const std::array signals{ Info{ present_signal, 0, Stage::eAllCommands } };
         return submit_impl(waits, signals);
     }
 

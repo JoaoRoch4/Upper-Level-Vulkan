@@ -1,6 +1,6 @@
 #pragma once
 #include "build.hpp"
-#include "vk_config.hpp"
+#include "vk_names.hpp"
 #include <bit>
 #include <cstdint>
 #include <format>
@@ -13,12 +13,10 @@ namespace vkl::debug
     concept Handle = vk::isVulkanHandleType<H>::value;
 
     /** What the messenger reports, fixed at compile time: verbose/info are mostly loader noise. */
-    inline constexpr vk::DebugUtilsMessageSeverityFlagsEXT severities =
-        vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning | vk::DebugUtilsMessageSeverityFlagBitsEXT::eError;
+    inline constexpr vk::DebugUtilsMessageSeverityFlagsEXT severities = Severity::eWarning | Severity::eError;
 
     inline constexpr vk::DebugUtilsMessageTypeFlagsEXT types =
-        vk::DebugUtilsMessageTypeFlagBitsEXT::eGeneral | vk::DebugUtilsMessageTypeFlagBitsEXT::eValidation
-        | vk::DebugUtilsMessageTypeFlagBitsEXT::ePerformance;
+        MsgType::eGeneral | MsgType::eValidation | MsgType::ePerformance;
 
     /** Messages seen so far; lets tests and the UI assert "zero validation errors". */
     struct Stats

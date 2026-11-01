@@ -19,6 +19,8 @@
 
 namespace
 {
+    using vkl::Layout;
+
     constexpr std::uint32_t frames_in_flight = 2;
 
     using SdlWindow = std::unique_ptr<SDL_Window, decltype([](SDL_Window* w) { SDL_DestroyWindow(w); })>;
@@ -189,7 +191,7 @@ namespace
 
             const auto color = vk::RenderingAttachmentInfo{}
                                    .setImageView(swap->view(*index))
-                                   .setImageLayout(vk::ImageLayout::eColorAttachmentOptimal)
+                                   .setImageLayout(Layout::eColorAttachmentOptimal)
                                    .setLoadOp(vk::AttachmentLoadOp::eClear)
                                    .setStoreOp(vk::AttachmentStoreOp::eStore)
                                    .setClearValue(vk::ClearColorValue{ 0.10F, 0.10F, 0.12F, 1.0F });
