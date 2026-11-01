@@ -1,0 +1,68 @@
+#pragma once
+#include "gpu_factory.hpp"
+#include "ref_ptr.hpp"
+#include "vk_types.hpp"
+#include <expected>
+#include <span>
+#include <vk_mem_alloc.h>
+
+namespace vkl
+{
+    class Allocator;
+
+    class GpuBuffer final : public RefCounted<GpuBuffer>
+    {
+    public:
+        class Key { Key() = default; friend class Allocator; };   // only the allocator creates buffers
+
+        GpuBuffer(Key, ref_ptr<Allocator> owner, vk::Buffer buffer, VmaAllocation allocation,
+                  const VmaAllocationInfo& info) noexcept;
+        ~GpuBuffer();
+
+        [[nodiscard]] auto buffer() const noexcept -> vk::Buffer { return buffer_; }
+        [[nodiscard]] auto mapped() const noexcept -> std::span<std::byte> { return mapped_; }   ///< Empty if not mapped
+
+    private:
+        ref_ptr<Allocator>   owner_;   // the allocator can't die while this buffer lives
+        vk::Buffer           buffer_;
+        VmaAllocation        allocation_;
+        std::span<std::byte> mapped_;
+    };
+
+    class GpuImage final : public RefCounted<GpuImage>
+    {
+    public:
+        class Key { Key() = default; friend class Allocator; };
+
+        GpuImage(Key, ref_ptr<Allocator> owner, vk::Image image, VmaAllocation allocation) noexcept;
+        ~GpuImage();
+
+        [[nodiscard]] auto image() const noexcept -> vk::Image { return image_; }
+
+    private:
+        ref_ptr<Allocator> owner_;
+        vk::Image          image_;
+        VmaAllocation      allocation_;
+    };
+
+    class Allocator final : public RefCounted<Allocator>
+    {
+    public:
+        class Key { Key() = default; friend class Allocator; };
+
+        Allocator(Key, ref_ptr<GpuContext> ctx, VmaAllocator raw) noexcept;
+        ~Allocator();
+
+        [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx) -> std::expected<ref_ptr<Allocator>, vk::Result>;
+
+        [[nodiscard]] auto create_buffer(const BufferDesc& desc) -> std::expected<ref_ptr<GpuBuffer>, vk::Result>;
+        [[nodiscard]] auto create_image(const ImageDesc& desc) -> std::expected<ref_ptr<GpuImage>, vk::Result>;
+
+        [[nodiscard]] auto handle() const noexcept -> VmaAllocator { return allocator_; }
+        [[nodiscard]] auto context() const noexcept -> const ref_ptr<GpuContext>& { return ctx_; }
+
+    private:
+        ref_ptr<GpuContext> ctx_;   // keeps the device alive while the allocator exists
+        VmaAllocator        allocator_;
+    };
+}

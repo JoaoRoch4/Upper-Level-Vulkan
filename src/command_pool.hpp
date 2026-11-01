@@ -1,0 +1,88 @@
+#pragma once
+#include "gpu_factory.hpp"
+#include "ref_ptr.hpp"
+#include <concepts>
+#include <functional>
+#include <vector>
+
+namespace vke
+{
+    enum class PoolUsage : std::uint8_t
+    {
+        OneShot,    ///< Short-lived work (uploads): driver may optimize for fast recycling
+        PerFrame,   ///< Buffers re-recorded every frame
+    };
+}
+
+namespace vkl
+{
+    class CommandPool final : public RefCounted<CommandPool>
+    {
+    public:
+        class Key { Key() = default; friend class CommandPool; };
+
+        CommandPool(Key, ref_ptr<GpuContext> ctx, vk::Queue queue, vk::UniqueCommandPool pool,
+                    vk::UniqueCommandBuffer immediate, vk::UniqueFence immediate_done) noexcept;
+
+        [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx, vke::PoolUsage usage)
+            -> std::expected<ref_ptr<CommandPool>, vk::Result>;
+
+        /** Buffers must not outlive the pool: keep a ref_ptr to it next to them. */
+        [[nodiscard]] auto allocate(std::uint32_t count)
+            -> std::expected<std::vector<vk::UniqueCommandBuffer>, vk::Result>;
+
+        /** Records through 'record', submits and blocks until the GPU is done. */
+        template <std::invocable<vk::CommandBuffer> Record>
+        [[nodiscard]] auto submit_now(Record&& record) -> std::expected<void, vk::Result>
+        {
+            if (auto begun = begin_immediate(); !begun) return begun;
+            std::invoke(std::forward<Record>(record), immediate_.get());   // caller fills the buffer
+            return finish_immediate();
+        }
+
+        [[nodiscard]] auto queue() const noexcept -> vk::Queue { return queue_; }
+        [[nodiscard]] auto device() const noexcept -> vk::Device { return ctx_->device(); }
+
+    private:
+        [[nodiscard]] auto begin_immediate() -> std::expected<void, vk::Result>;
+        [[nodiscard]] auto finish_immediate() -> std::expected<void, vk::Result>;
+
+        ref_ptr<GpuContext>     ctx_;              // first: device outlives every handle below
+        vk::Queue               queue_;
+        vk::UniqueCommandPool   pool_;
+        vk::UniqueCommandBuffer immediate_;        // after pool_: freed into it before the pool dies
+        vk::UniqueFence         immediate_done_;
+    };
+
+    struct Frame
+    {
+        vk::UniqueSemaphore     image_ready;   ///< Signaled by acquire, waited by submit
+        vk::UniqueFence         done;          ///< Signaled when the GPU finishes this slot
+        vk::UniqueCommandBuffer cmd;
+    };
+
+    class FrameRing
+    {
+    public:
+        [[nodiscard]] static auto create(ref_ptr<CommandPool> pool, std::uint32_t frames_in_flight)
+            -> std::expected<FrameRing, vk::Result>;
+
+        ~FrameRing();
+        FrameRing(FrameRing&&) noexcept = default;                       // user-declared dtor would delete the implicit move
+        auto operator=(FrameRing&&) noexcept -> FrameRing& = default;
+        FrameRing(const FrameRing&) = delete;
+        auto operator=(const FrameRing&) -> FrameRing& = delete;
+
+        [[nodiscard]] auto wait() -> std::expected<void, vk::Result>;
+        [[nodiscard]] auto image_ready() const noexcept -> vk::Semaphore;
+        [[nodiscard]] auto begin() -> std::expected<vk::CommandBuffer, vk::Result>;
+        [[nodiscard]] auto submit(vk::Semaphore signal) -> std::expected<void, vk::Result>;
+
+    private:
+        FrameRing(ref_ptr<CommandPool> pool, std::vector<Frame> frames) noexcept;
+
+        ref_ptr<CommandPool> pool_;     // first: frames are destroyed before the pool
+        std::vector<Frame>   frames_;
+        std::uint32_t        index_;
+    };
+}

@@ -1,0 +1,68 @@
+#pragma once
+#include "gpu_factory.hpp"
+#include "ref_ptr.hpp"
+#include <vector>
+
+namespace vke
+{
+    enum class PresentMode : std::uint8_t
+    {
+        Fifo,        ///< VSync, always supported, never tears
+        Mailbox,     ///< VSync without blocking: newest frame replaces the queued one
+        Immediate,   ///< No VSync, may tear, lowest latency
+    };
+
+    enum class SwapStatus : std::uint8_t
+    {
+        Ok,
+        Suboptimal,   ///< Presented, but recreate soon (window changed)
+        OutOfDate,    ///< Must recreate before the next acquire
+        Lost,         ///< Surface or device gone
+    };
+}
+
+namespace vkl
+{
+    struct SwapchainDesc
+    {
+        vk::SurfaceKHR   surface{};                       ///< Not owned (Qt/SDL); must outlive the swapchain
+        vk::Extent2D     extent{};                        ///< Window size in physical pixels
+        vke::PresentMode mode{ vke::PresentMode::Fifo };
+    };
+
+    class Swapchain final : public RefCounted<Swapchain>
+    {
+    public:
+        class Key { Key() = default; friend class Swapchain; };
+
+        Swapchain(Key, ref_ptr<GpuContext> ctx, const SwapchainDesc& desc) noexcept;
+        ~Swapchain();
+
+        [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx, const SwapchainDesc& desc)
+            -> std::expected<ref_ptr<Swapchain>, vk::Result>;
+
+        [[nodiscard]] auto recreate(vk::Extent2D extent) -> std::expected<void, vk::Result>;
+        [[nodiscard]] auto acquire(vk::Semaphore image_ready) -> std::expected<std::uint32_t, vke::SwapStatus>;
+        [[nodiscard]] auto present(vk::Queue queue, std::uint32_t index) -> vke::SwapStatus;
+
+        [[nodiscard]] auto format() const noexcept -> vk::Format { return format_; }
+        [[nodiscard]] auto extent() const noexcept -> vk::Extent2D { return extent_; }
+        [[nodiscard]] auto image_count() const noexcept -> std::uint32_t { return static_cast<std::uint32_t>(images_.size()); }
+        [[nodiscard]] auto image(std::uint32_t i) const -> vk::Image { return images_.at(i); }
+        [[nodiscard]] auto view(std::uint32_t i) const -> vk::ImageView { return views_.at(i).get(); }
+        [[nodiscard]] auto present_semaphore(std::uint32_t i) const -> vk::Semaphore { return present_ready_.at(i).get(); }
+
+    private:
+        [[nodiscard]] auto build(vk::Extent2D requested) -> std::expected<void, vk::Result>;
+
+        ref_ptr<GpuContext>              ctx_;             // first: device outlives every handle below
+        vk::SurfaceKHR                   surface_;
+        vke::PresentMode                 mode_;
+        vk::UniqueSwapchainKHR           swapchain_;
+        vk::Format                       format_;
+        vk::Extent2D                     extent_;
+        std::vector<vk::Image>           images_;          ///< Owned by the swapchain itself, never destroyed by us
+        std::vector<vk::UniqueImageView> views_;           ///< Declared after swapchain_: destroyed before it
+        std::vector<vk::UniqueSemaphore> present_ready_;   ///< One per image: render signals, present waits
+    };
+}

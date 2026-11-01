@@ -1,0 +1,215 @@
+#include "swapchain.hpp"
+#include "log.hpp"
+#include <algorithm>
+#include <limits>
+
+namespace
+{
+    constexpr auto failed(vk::Result r) noexcept -> bool { return r != vk::Result::eSuccess; }
+
+    constexpr auto to_vk(vke::PresentMode m) noexcept -> vk::PresentModeKHR
+    {
+        switch (m)
+        {
+            case vke::PresentMode::Fifo:      return vk::PresentModeKHR::eFifo;
+            case vke::PresentMode::Mailbox:   return vk::PresentModeKHR::eMailbox;
+            case vke::PresentMode::Immediate: return vk::PresentModeKHR::eImmediate;
+        }
+        std::unreachable();
+    }
+
+    /** BGRA8 sRGB is what Wayland compositors scan out natively; otherwise take the first offered. */
+    auto pick_format(const std::vector<vk::SurfaceFormatKHR>& formats) -> vk::SurfaceFormatKHR
+    {
+        const auto it = std::ranges::find_if(formats, [](const vk::SurfaceFormatKHR& f) {
+            return f.format == vk::Format::eB8G8R8A8Srgb && f.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear;
+        });
+        return it != formats.end() ? *it : formats.front();
+    }
+
+    /** Requested mode if available; FIFO is the only one the spec guarantees. */
+    auto pick_mode(const std::vector<vk::PresentModeKHR>& modes, vke::PresentMode wanted) -> vk::PresentModeKHR
+    {
+        const vk::PresentModeKHR mode = to_vk(wanted);
+        return std::ranges::contains(modes, mode) ? mode : vk::PresentModeKHR::eFifo;   // C++23
+    }
+
+    /**
+     * X11/Win32 dictate the size via currentExtent.
+     * Wayland reports UINT32_MAX: the app chooses, clamped to the allowed range.
+     */
+    constexpr auto pick_extent(const vk::SurfaceCapabilitiesKHR& caps, vk::Extent2D wanted) noexcept -> vk::Extent2D
+    {
+        if (caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max()) return caps.currentExtent;
+        return { std::clamp(wanted.width, caps.minImageExtent.width, caps.maxImageExtent.width),
+                 std::clamp(wanted.height, caps.minImageExtent.height, caps.maxImageExtent.height) };
+    }
+
+    /** One above the minimum so the CPU rarely waits on the compositor; max 0 means unlimited. */
+    constexpr auto pick_image_count(const vk::SurfaceCapabilitiesKHR& caps) noexcept -> std::uint32_t
+    {
+        const std::uint32_t wanted = caps.minImageCount + 1U;
+        return caps.maxImageCount == 0U ? wanted : std::min(wanted, caps.maxImageCount);
+    }
+
+    constexpr auto pick_alpha(const vk::SurfaceCapabilitiesKHR& caps) noexcept -> vk::CompositeAlphaFlagBitsKHR
+    {
+        for (const auto bit : { vk::CompositeAlphaFlagBitsKHR::eOpaque, vk::CompositeAlphaFlagBitsKHR::ePreMultiplied,
+                                vk::CompositeAlphaFlagBitsKHR::ePostMultiplied, vk::CompositeAlphaFlagBitsKHR::eInherit })
+        {
+            if (caps.supportedCompositeAlpha & bit) return bit;
+        }
+        return vk::CompositeAlphaFlagBitsKHR::eOpaque;
+    }
+}
+
+namespace vkl
+{
+    Swapchain::Swapchain(Key, ref_ptr<GpuContext> ctx, const SwapchainDesc& desc) noexcept
+        : ctx_{ std::move(ctx) }
+        , surface_{ desc.surface }
+        , mode_{ desc.mode }
+        , swapchain_{}
+        , format_{ vk::Format::eUndefined }
+        , extent_{}
+        , images_{}
+        , views_{}
+        , present_ready_{}
+    {
+    }
+
+    /** The GPU may still be presenting; handles are destroyed only after it goes idle. */
+    Swapchain::~Swapchain()
+    {
+        if (failed(ctx_->device().waitIdle())) APP_LOG("[swap] waitIdle failed during destruction");
+    }
+
+    /** Checks the queue can present to this surface, then builds the first swapchain. */
+    auto Swapchain::create(ref_ptr<GpuContext> ctx, const SwapchainDesc& desc)
+        -> std::expected<ref_ptr<Swapchain>, vk::Result>
+    {
+        const auto [support_result, supported] = ctx->gpu().getSurfaceSupportKHR(ctx->queue_family(), desc.surface);
+        if (failed(support_result)) return std::unexpected{ support_result };
+        if (supported == vk::False) return std::unexpected{ vk::Result::eErrorIncompatibleDisplayKHR };
+
+        auto swapchain = make_ref<Swapchain>(Key{}, std::move(ctx), desc);
+        if (auto built = swapchain->build(desc.extent); !built) return std::unexpected{ built.error() };
+        return swapchain;
+    }
+
+    /** Simple and safe: nothing in flight may still use the old images or semaphores. */
+    auto Swapchain::recreate(vk::Extent2D extent) -> std::expected<void, vk::Result>
+    {
+        if (const vk::Result r = ctx_->device().waitIdle(); failed(r)) return std::unexpected{ r };
+        return build(extent);
+    }
+
+    /**
+     * Queries the surface, creates the new swapchain passing the old one,
+     * then rebuilds views and per-image semaphores.
+     */
+    auto Swapchain::build(vk::Extent2D requested) -> std::expected<void, vk::Result>
+    {
+        const vk::PhysicalDevice gpu    = ctx_->gpu();
+        const vk::Device         device = ctx_->device();
+
+        auto [caps_result, caps] = gpu.getSurfaceCapabilitiesKHR(surface_);
+        if (failed(caps_result)) return std::unexpected{ caps_result };
+
+        auto [fmt_result, formats] = gpu.getSurfaceFormatsKHR(surface_);
+        if (failed(fmt_result)) return std::unexpected{ fmt_result };
+        if (formats.empty()) return std::unexpected{ vk::Result::eErrorFormatNotSupported };
+
+        auto [mode_result, modes] = gpu.getSurfacePresentModesKHR(surface_);
+        if (failed(mode_result)) return std::unexpected{ mode_result };
+
+        const vk::SurfaceFormatKHR format = pick_format(formats);
+        const vk::PresentModeKHR   mode   = pick_mode(modes, mode_);
+        const vk::Extent2D         extent = pick_extent(caps, requested);
+        if (extent.width == 0U || extent.height == 0U)   // minimized: caller retries on the next resize
+            return std::unexpected{ vk::Result::eErrorOutOfDateKHR };
+
+        const auto info = vk::SwapchainCreateInfoKHR{}
+                              .setSurface(surface_)
+                              .setMinImageCount(pick_image_count(caps))
+                              .setImageFormat(format.format)
+                              .setImageColorSpace(format.colorSpace)
+                              .setImageExtent(extent)
+                              .setImageArrayLayers(1)
+                              .setImageUsage(vk::ImageUsageFlagBits::eColorAttachment
+                                             | vk::ImageUsageFlagBits::eTransferDst)   // render or blit a video frame in
+                              .setImageSharingMode(vk::SharingMode::eExclusive)        // one queue family only
+                              .setPreTransform(caps.currentTransform)
+                              .setCompositeAlpha(pick_alpha(caps))
+                              .setPresentMode(mode)
+                              .setClipped(vk::True)                                    // skip pixels hidden by other windows
+                              .setOldSwapchain(swapchain_.get());                      // driver can reuse memory on resize
+
+        auto [sc_result, new_swapchain] = device.createSwapchainKHRUnique(info);
+        if (failed(sc_result)) return std::unexpected{ sc_result };
+
+        // Old views and semaphores belong to the old images: drop them before the old swapchain dies
+        present_ready_.clear();
+        views_.clear();
+        swapchain_ = std::move(new_swapchain);   // the previous swapchain is destroyed here
+
+        auto [img_result, images] = device.getSwapchainImagesKHR(*swapchain_);
+        if (failed(img_result)) return std::unexpected{ img_result };
+        images_ = std::move(images);
+
+        views_.reserve(images_.size());
+        present_ready_.reserve(images_.size());
+        for (const vk::Image image : images_)
+        {
+            const auto view_info = vk::ImageViewCreateInfo{}
+                                       .setImage(image)
+                                       .setViewType(vk::ImageViewType::e2D)
+                                       .setFormat(format.format)
+                                       .setSubresourceRange({ vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 });
+            auto [view_result, view] = device.createImageViewUnique(view_info);
+            if (failed(view_result)) return std::unexpected{ view_result };
+            views_.push_back(std::move(view));
+
+            auto [sem_result, semaphore] = device.createSemaphoreUnique({});
+            if (failed(sem_result)) return std::unexpected{ sem_result };
+            present_ready_.push_back(std::move(semaphore));
+        }
+
+        format_ = format.format;
+        extent_ = extent;
+        APP_LOG("[swap] {}x{}, {} images, {}, {}", extent.width, extent.height, images_.size(),
+                vk::to_string(format.format), vk::to_string(mode));
+        return {};
+    }
+
+    /** Suboptimal still returns a usable index; present() will report it. */
+    auto Swapchain::acquire(vk::Semaphore image_ready) -> std::expected<std::uint32_t, vke::SwapStatus>
+    {
+        const auto [result, index] = ctx_->device().acquireNextImageKHR(
+            *swapchain_, std::numeric_limits<std::uint64_t>::max(), image_ready, vk::Fence{});
+
+        switch (result)
+        {
+            case vk::Result::eSuccess:
+            case vk::Result::eSuboptimalKHR:     return index;
+            case vk::Result::eErrorOutOfDateKHR: return std::unexpected{ vke::SwapStatus::OutOfDate };
+            default:                             return std::unexpected{ vke::SwapStatus::Lost };
+        }
+    }
+
+    /** Waits on this image's semaphore (signaled by your render submit) and hands it to the compositor. */
+    auto Swapchain::present(vk::Queue queue, std::uint32_t index) -> vke::SwapStatus
+    {
+        const vk::Semaphore    wait = *present_ready_.at(index);
+        const vk::SwapchainKHR sc   = *swapchain_;
+        const auto info = vk::PresentInfoKHR{}.setWaitSemaphores(wait).setSwapchains(sc).setImageIndices(index);
+
+        switch (queue.presentKHR(info))
+        {
+            case vk::Result::eSuccess:           return vke::SwapStatus::Ok;
+            case vk::Result::eSuboptimalKHR:     return vke::SwapStatus::Suboptimal;
+            case vk::Result::eErrorOutOfDateKHR: return vke::SwapStatus::OutOfDate;
+            default:                             return vke::SwapStatus::Lost;
+        }
+    }
+}
