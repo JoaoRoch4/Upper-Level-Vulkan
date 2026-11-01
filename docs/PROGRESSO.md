@@ -1,0 +1,56 @@
+# Progresso da vkl
+
+Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git show <hash>` mostra só aquela mudança.
+
+![bench](bench.png)
+
+## Feito
+
+| Etapa | Commit | O que entrou |
+|---|---|---|
+| Base | `8a74bc7` | volk (sem linkar libvulkan), `GpuFactory` → `GpuContext`, VMA (`Allocator`, `GpuBuffer`, `GpuImage`), `TextureFactory` (PNG por stb), `Swapchain`, `CommandPool`/`FrameRing`, `ref_ptr` intrusivo, passkey |
+| Debug | `9c02539` | messenger, sync validation (`layer_settings` ou `validation_features`), nome em todo objeto, teste headless que provoca erros de propósito |
+| Tempo de vida | `63805d3` | `DeletionQueue`: objeto da GPU só morre depois do frame que o usa |
+| Nomes curtos | `805bf90`, `cf4ca95` | aliases de tipo e structs de valores (`Stage::eFrag`, `Layout::eShaderRead`) |
+| Exemplo | `3c7108e` | `blit_fit` com letterbox inteiro (`fit()` constexpr) |
+| Sem macros | `d6c1891` | `vk_meta.hpp`: `c()`, `result()`, `failed()`, `vke::Ext`, `ext_names<>`, `is_srgb` |
+| Bench | `bf5b571` | SDL3 + ImGui (Wayland): GPU, frame, texturas, memória, validação; `--frames N` |
+| API robusta | `e11d331` | `vke::Use` + `barrier(from,to)` constexpr, `ImageState`, `Frame::begin`/`present() &&`, `defer()` |
+| Build | `677efad` | `libvkl.a` com volk/VMA/stb dentro, PCH + unity, testes separados, install |
+| Termux | `a92d938` | libc++ sem `std::move_only_function` |
+| Ferramentas | `6c52cd1` | `build.py`, `CLAUDE.md`, skill no repo, bench opcional (`VKL_BUILD_BENCH`) |
+| Threads | `a220f5c` | `GpuQueue` (fila com mutex), `GpuThread` (pool próprio + tickets de timeline), painel "GPU threads" |
+
+## Verificado
+
+- Headless: 39 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
+- Bench: `--frames 60` no Weston headless, 0 erros e 0 avisos (inclui o worker da GPU ligado e derrubado com jobs na fila).
+- Builds: Debug e Release (GCC 14), clang 20 + libc++ (caminho do Termux), zero warnings com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow`.
+- Provas por remoção (tirar o mecanismo, ver o erro, restaurar):
+  - lock do `GpuQueue` → `UNASSIGNED-Threading-MultipleThreads-Write`;
+  - espera do ticket anterior → `SYNC-HAZARD-WRITE-AFTER-WRITE`;
+  - `eAll` no fim do Present → `SYNC-HAZARD-PRESENT-AFTER-WRITE`.
+
+## Medições de build (Debug, 2 núcleos, 12 fontes da API)
+
+| Configuração | Limpo | Um arquivo tocado |
+|---|---|---|
+| Sem PCH, sem unity | 83 s | 11 s |
+| Só PCH | 41 s | 3 s |
+| Só unity | 16 s | 16 s |
+| PCH + unity, um arquivo | 32 s | 7 s |
+| PCH + unity, lotes de 6 (`auto`) | 31 s | 5 s |
+
+## Próximos passos
+
+1. **Fila separada para o `GpuThread`** (família transfer ou compute, quando a GPU tiver): hoje ele divide a fila gráfica, e um job longo atrasa o quadro.
+2. **`FrameRing` esperando um ticket na GPU** (`timeline()` + valor no submit do quadro): upload em outra thread sem `wait()` na CPU.
+3. **Uploads de textura pelo `GpuThread`**, com staging solto no `done`.
+4. **Integração no QtMediaPlayer desktop** (fase B): device do projeto entregue ao Qt (`QQuickGraphicsDevice::fromDeviceObjects`), FFmpeg Vulkan Video com filas próprias.
+5. Depth, storage e compute na tabela `vke::Use`.
+6. `VK_EXT_memory_budget` para o orçamento real de VRAM.
+
+## Limites conhecidos
+
+- Adreno 610 (celular) expõe só Vulkan 1.1; a vkl pede 1.3. No Termux ela compila, mas o headless pode cair em "no suitable GPU".
+- Android nunca usa Vulkan no player (vídeo do MediaCodec só por `ExternalOES` em GL).
