@@ -1,5 +1,19 @@
 # Tests only. The library above never sees SDL or ImGui.
 
+# Both programs load test.png from their working directory
+configure_file(assets/test.png ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test.png COPYONLY)
+
+# ── headless: no window; ctest runs it ──
+add_executable(vkl_headless headless/headless.cpp)
+target_compile_options(vkl_headless PRIVATE ${VKL_WARNINGS})
+target_link_libraries(vkl_headless PRIVATE vkl::vkl)
+add_test(NAME headless COMMAND vkl_headless WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+set_tests_properties(headless PROPERTIES TIMEOUT 60)   # a deadlock shows up as a timeout
+
+if(NOT VKL_BUILD_BENCH)
+    return()   # everything below needs SDL3 + ImGui
+endif()
+
 # ── test-only dependencies ──
 vkl_fetch(imgui ocornut/imgui  391f714c3736206b896b63d6d5dfbc6a5e7ed4aa none)
 vkl_fetch(sdl3  libsdl-org/SDL bd9f6ca9ff0e9509f49980fc1b70837f54b6f244)
@@ -22,16 +36,6 @@ add_library(imgui STATIC
 target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK)
 target_link_libraries(imgui PUBLIC vkl::vkl SDL3::SDL3-static)
-
-# Both programs load test.png from their working directory
-configure_file(assets/test.png ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test.png COPYONLY)
-
-# ── headless: no window; ctest runs it ──
-add_executable(vkl_headless headless/headless.cpp)
-target_compile_options(vkl_headless PRIVATE ${VKL_WARNINGS})
-target_link_libraries(vkl_headless PRIVATE vkl::vkl)
-add_test(NAME headless COMMAND vkl_headless WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
-set_tests_properties(headless PROPERTIES TIMEOUT 60)   # a deadlock shows up as a timeout
 
 # ── bench: SDL3 + ImGui window ──
 add_executable(vkl_bench bench/main.cpp bench/test_screen.cpp)

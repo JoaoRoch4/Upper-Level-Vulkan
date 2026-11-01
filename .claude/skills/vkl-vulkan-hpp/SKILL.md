@@ -1,0 +1,171 @@
+---
+name: "vkl-vulkan-hpp"
+description: "Use ao escrever, revisar ou estender código C++23 com Vulkan-Hpp na biblioteca vkl do João (VMA, volk, SDL3/ImGui ou desktop do QtMediaPlayer): RAII, nomes curtos, templates no lugar de macros, barreiras e testes de validação."
+---
+
+# vkl: Vulkan-Hpp do jeito do João
+
+Biblioteca própria sobre **Vulkan-Hpp + VMA + volk**, C++23, testada primeiro num app SDL3 + Dear ImGui (a bancada `vkl_test`). Este guia é o padrão para qualquer código novo nela.
+
+Princípio: **cada bug que aconteceu vira uma garantia da API**, não uma regra para lembrar. Antes de escrever uma regra num comentário, pergunte se um tipo, uma tabela `constexpr` ou a ordem das chamadas pode impô-la.
+
+## Arquitetura (quem segura quem)
+
+```
+GpuFactory ──build()──► GpuContext (instance, messenger, device, DeletionQueue)
+                             ▲ ref_ptr
+             Allocator (VMA) ┤◄── GpuBuffer / GpuImage(ImageState) ◄── GpuTexture
+             CommandPool ────┤◄── FrameRing (FrameSlots, relógio de frames)
+             Swapchain ──────┘    (uma ImageState por imagem)
+Frame::begin(ring, swap) ──► Frame ──present() &&
+vkl::global::gpu / alloc: init() no começo, shutdown() antes do main retornar
+```
+
+- **`ref_ptr<T>` + `RefCounted<T>`** (estilo `winrt::com_ptr`): contador intrusivo atômico; `make_ref<T>(...)`, `get_strong()`, `attach/detach/copy_from/put`. Cada objeto segura o dono do qual depende, então a ordem de destruição sai sozinha.
+- **Passkey:** construtor público que exige `T::Key`, e `Key` só a factory cria (`friend`). Montar um objeto à mão é erro de compilação.
+- **Erros:** `std::expected<T, vk::Result>` ou um `enum class XxxError` com `to_string` constexpr. Sem exceções (`VULKAN_HPP_NO_EXCEPTIONS`).
+- **Argumentos:** structs `XxxDesc` com designated initializers (`.size =`, `.usage =`, `.memory =`, `.name =`) e enums de intenção (`vke::Memory::Upload`) traduzidos para flags num único `constexpr` com `static_assert`.
+- **Membros:** a ordem de declaração é a de destruição ao contrário. Comente o porquê da posição ("after device_: destroyed before it").
+
+## Nomes: duas camadas, só em tempo de compilação
+
+Nome longo qualificado fica ruim de ler no celular. Em `vk_names.hpp`:
+
+1. **Alias de tipo** para enums usados como tipo: `using Severity = vk::DebugUtilsMessageSeverityFlagBitsEXT;`.
+2. **Valores curtos** para enums usados só como valor: uma struct cujos `static constexpr` SÃO os valores reais.
+
+```cpp
+struct Stage
+{
+    using type = vk::PipelineStageFlagBits2;
+    static constexpr type eFrag     = type::eFragmentShader;
+    static constexpr type eColorOut = type::eColorAttachmentOutput;
+};
+static_assert(Stage::eFrag == vk::PipelineStageFlagBits2::eFragmentShader);
+```
+
+- Valor sem nome curto: `Layout::type::eDepthAttachmentOptimal`, ou acrescente uma linha na struct.
+- Não use `using enum` para Stage/Access juntos: `eNone` existe nos dois e fica ambíguo.
+- Nos `namespace {}` anônimos dos `.cpp` (escopo global), traga o alias: `using vkl::Stage;`. Alias que só um arquivo usa fica local.
+
+## Macros: substituir por templates, concepts e enums
+
+Em `vk_meta.hpp`:
+
+| Macro | Substituto |
+|---|---|
+| `static_cast<VkX>(handle)` | `c(handle)` (concept `Handle`, usa `H::CType`) |
+| `&static_cast<const VkXInfo&>(info)` | `&c(info)` (concept `NativeStruct`, usa `S::NativeType`) |
+| `VK_IMAGE_LAYOUT_...` para API em C | `c<VkImageLayout>(Layout::eShaderRead)` |
+| `VK_SUCCESS` / `VkResult` | `result(vmaX(...)) != vk::Result::eSuccess` |
+| `VK_*_EXTENSION_NAME` | `vke::Ext` + `name(Ext)` + `ext_names<Ext::A, Ext::B>` (array em compile time) |
+| `VK_API_VERSION_*` | `vk::ApiVersion13`, `vk::apiVersionMinor`, `version(api)` com `std::formatter` |
+| `VULKAN_HPP_DEFAULT_DISPATCHER` | `dispatcher()` |
+| `VK_NULL_HANDLE` | `VkBuffer raw{};` |
+| `VK_STRUCTURE_TYPE_*` | a struct do Vulkan-Hpp (preenche `sType`) + `c()` |
+| checar `*_SRGB` à mão | `is_srgb(format)` (trait `constexpr` `vk::componentNumericFormat`) |
+
+**Ficam macro, por motivo:** a config do header em `vk_config.hpp` (precisa vir antes do include), `VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE` (define a variável, um `.cpp`), `VKAPI_ATTR`/`VKAPI_CALL` (ABI do callback), `APP_LOG` (em Release os argumentos não podem nem ser avaliados), `VMA_IMPLEMENTATION`/`STB_IMAGE_IMPLEMENTATION`.
+
+Atenção: algumas constantes do Vulkan-Hpp são `[[deprecated]]` (ex: `EXTValidationFeaturesExtensionName`). Se o uso for proposital, escreva o literal com um comentário explicando; não silencie o aviso no projeto.
+
+## Barreiras: derivadas de uma tabela, nunca escritas à mão
+
+`barrier.hpp` tem `vke::Use` (Undefined, Acquired, CopySrc, CopyDst, BlitSrc, BlitDst, ClearDst, ShaderRead, ColorTarget, Present), `info(Use)` com layout + stage + access de cada uso, e `barrier(from, to)` constexpr que devolve `std::optional<Transition>`:
+
+- troca de layout: sempre barreira (a transição escreve na imagem);
+- uso anterior escreveu: sempre (read-after-write, write-after-write, mesmo layout ou não);
+- próximo uso escreve depois de uma leitura: só ordem de execução;
+- leitura depois de leitura no mesmo layout: nada;
+- `src_access` mantém só os bits de escrita (`write_accesses`).
+
+**Imagens guardam o próprio estado:** `ImageState` (handle, extent, format, uso atual). `GpuImage`, `GpuTexture::state()` e `Swapchain::state(i)` expõem a sua. Para mudar de uso: `state.use(cmd, vke::Use::X)`; a barreira sai da tabela, e `use()` devolve se gravou alguma.
+
+- Uso novo (ex: depth, storage): uma linha em `info()` + `static_assert` dos pares que importam. O `static_assert` compara com uma `Transition` já validada pela sync validation.
+- `Acquired` começa em `Stage::eColorOut` (o FrameRing espera o semáforo do acquire ali). `Present` termina em `Stage::eAll` (o semáforo do present é sinalizado em eAll): com `eNone` a transição fica fora do sinal e dá `SYNC-HAZARD-PRESENT-AFTER-WRITE`.
+- Textura descansa em `ShaderRead` entre frames (o ImGui amostra assumindo isso). Quem pega emprestada devolve: `blit_fit` restaura o uso anterior da fonte.
+- O estado vale "como gravado": correto enquanto os command buffers que tocam a imagem são submetidos na ordem em que foram gravados, numa fila.
+- `transition(cmd, image, Transition)` cru existe só para testes que gravam uma barreira errada de propósito.
+
+## Frame: a ordem está no tipo
+
+```cpp
+auto next = vkl::Frame::begin(ring, *swap);   // wait -> acquire -> reset fence + begin
+if (!next) { resize = true; continue; }      // fence não foi resetada: o próximo begin não trava
+vkl::Frame& f = *next;
+// ... gravar em f.cmd(); f.target().use(f.cmd(), vke::Use::ColorTarget); render em f.view() ...
+if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present + submit + present
+```
+
+- `present() &&`: o `std::move` na chamada mostra que o frame acabou. Frame destruído sem present gera log.
+- `acquire()` reseta o estado da imagem para `Acquired`.
+- Offscreen (sem swapchain): `ring.wait()` / `ring.begin()` / `ring.submit()`.
+
+## Tempo de vida na GPU: DeletionQueue
+
+- Nenhum destrutor chama `vkDestroy*`/`vmaDestroy*` direto: chama `ctx->deletion().retire(obj)`.
+- Sem FrameRing, destrói na hora (todo submit é síncrono). Com FrameRing, marca com o frame em gravação e libera quando a fence desse frame sinaliza.
+- `Retired` é um `std::variant` com visitor `overloaded`. Handle novo do Vulkan-Hpp: só acrescentar ao variant (o lambda genérico `[this]<Handle H>` já destrói). Tipo novo da VMA: struct `RetiredX` + handler; esquecer o handler não compila.
+- **`defer(ação)`** para o que a fila não conhece (descriptor set do ImGui, referência a uma textura): mesmo relógio de frames, ação **executada fora do lock**. Uma ação que solta um objeto da GPU chama `retire()` no mesmo mutex; dentro do lock seria deadlock (o teste headless prova).
+- Padrão para soltar algo que a tela ainda pode estar usando: `defer([set, texture = std::move(t)]() mutable { RemoveTexture(set); texture = nullptr; })`.
+- `Allocator::~Allocator` chama `flush_all()` antes de `vmaDestroyAllocator`. Antes de desligar uma biblioteca cujas funções estão em ações pendentes (ex: `ImGui_ImplVulkan_Shutdown`), chame `ctx->deletion().flush_all()`.
+
+## Cor
+
+- Swapchain sRGB (`B8G8R8A8Srgb`). O ImGui escreve cores pensando em UNORM: com swapchain sRGB, decodifique a paleta uma vez (`linearize(ImGui::GetStyle())` quando `is_srgb(swap->format())`), senão tudo sai lavado.
+- Blit entre sRGB e UNORM converte a codificação (fonte sRGB em alvo UNORM sai escura); `blit_fit` avisa uma vez em debug.
+- No Qt (QtMediaPlayer) a regra do projeto é UNORM para o que o scene graph amostra.
+
+## Debug e Release
+
+- `build::debug` (`constexpr bool`, vem de `APP_LOGGING` no CMake: Debug e RelWithDebInfo). Use `if constexpr (build::debug)` em vez de `#ifdef`: o ramo é checado nas duas builds e some do binário em Release.
+- Fora de template, o ramo descartado ainda compila: variável usada só pelo `APP_LOG` precisa de `[[maybe_unused]]`.
+- Todo objeto Vulkan novo ganha nome: `debug::name(device, handle, "frame {} cmd", i)` (`std::format_string` checada na compilação; usa `H::objectType`). Buffers e imagens pelo campo `.name` do Desc.
+- A GpuFactory liga validação, `VK_EXT_debug_utils` (messenger no `pNext` e um messenger longo no `GpuContext`, que vive mais que o device) e sync validation (`layer_settings`, ou `validation_features` em layer antiga).
+
+## Compile time sempre que der
+
+- Toda função de tradução `constexpr` (enum → flag, versão → enum, uso → barreira, cálculo de retângulo) ganha 2 ou 3 `static_assert` logo abaixo: o caso normal e um de borda.
+- Struct só de retorno (sem setters, ex: `SurfaceCapabilitiesKHR`): monte o valor de teste com lambda `constexpr` chamada na hora.
+- Struct com `operator== = default` pode ser comparada num `static_assert` (ex: `Transition`, `Rect`).
+- Contas com inteiros quando dá (ex: `fit` compara `sw*dh` com `sh*dw` em `uint64_t`).
+- Flags em lista: fold expression (`(Flags{0} | ... | static_cast<Flags>(bits))`).
+- Dados de teste podem ser gerados por `consteval` (textura xadrez embutida no binário).
+
+## Verificar antes de entregar
+
+1. Build Debug **e** Release com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow` (deps como `SYSTEM`). Zero warnings no código do vkl.
+2. `tests/headless.cpp` (sem janela) no lavapipe (`mesa-vulkan-drivers` + `vulkan-validationlayers`) ou na GPU real, com `timeout` (um deadlock aparece como travamento). Cada recurso novo ganha um caso.
+3. **A bancada de verdade:** `vkl_test --frames N` roda o autopilot (exercita tudo, inclusive soltar textura em uso) e sai com código 2 se a validação reclamar. Sem monitor: Weston headless com `--renderer=pixman` (o padrão é noop e não guarda pixels), `--debug` para o `weston-screenshooter`, `SDL_VIDEO_DRIVER=wayland`. Só a janela pega erros de swapchain/present: o headless não tem swapchain.
+4. Teste de ferramenta de debug provoca o erro de propósito e confere o contador de `debug::stats()`; o caminho limpo precisa dar zero erros com sync validation ligada.
+5. Para provar que uma barreira ou mecanismo é necessário: desligue temporariamente, rode, mostre o erro (ou o travamento) e restaure.
+6. Dependências fixadas por commit no FetchContent.
+
+## Armadilhas já encontradas
+
+- `vk::DeviceQueueCreateInfo{ {}, family, priority }` com um `float` solto: o 1.0F cai em `queueCount`. Use `{ {}, family, 1, &priority }`.
+- `extent = { a, b }` num membro `vk::Extent2D` é ambíguo (aceita também `VkExtent2D`): escreva `vk::Extent2D{ a, b }`.
+- Barreira para `Present` com `dst_stage = eNone`: `SYNC-HAZARD-PRESENT-AFTER-WRITE` a cada frame (resolvido na tabela).
+- Com volk, `vkGetInstanceProcAddr` é variável: `&vkGetInstanceProcAddr` pega o endereço errado; para VMA use `vmaImportVulkanFunctionsFromVolk`.
+- Destrutor declarado apaga o move implícito: declare `= default` nos moves (regra dos 5). Membro referência: move ctor sim, move assign `= delete`.
+- `return std::move(x);` para variável de structured binding (não é movida implicitamente).
+- `major`/`minor` podem ser macros da glibc: não use como nome de campo.
+- Canto inicial de uma região de blit tem `z = 0`; o final, `z = 1`.
+- `std::from_chars` pede ponteiros: `std::to_address(view.end())`, não `data() + size()`.
+- ImGui 1.93: `IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE` e `ImGui_ImplVulkan_AddTexture(view, layout)` sem sampler.
+- `queue.submit2` não é thread-safe: fila compartilhada entre threads precisa de mutex; um CommandPool por thread.
+- No shell de teste: `pkill -f padrão` casa com a própria linha de comando e mata o shell; use `pkill -x nome`.
+
+## Estilo (além do cpp-style do João)
+
+- Comentários em inglês, Doxygen no `.cpp`; linha não óbvia ganha comentário; comentários longos quebrados em linhas curtas (leitura no celular).
+- Só `static_cast` e `std::bit_cast`; RAII sempre; `std::span` no lugar de ponteiro + tamanho; nada de aritmética de ponteiro.
+- Membros inicializados na initializer list do `.cpp`.
+- Log só por `APP_LOG`; em Release, só o crítico com `std::println(stderr, ...)`.
+
+## Como responder ao João
+
+- Português, direto, sem parede de texto; diagrama quando o fluxo é complexo.
+- Mostre o código com o raciocínio de como chegar nele sozinho ("o próprio tipo diz qual é o par em C, então um template deduz").
+- Alternativa mais eficiente só quando o ganho é relevante.
+- Entregue com commit por etapa, para `git show HEAD` mostrar só a mudança.
