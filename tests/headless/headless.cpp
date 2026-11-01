@@ -20,6 +20,7 @@
 #include <vector>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <print>
 
 namespace
@@ -329,6 +330,41 @@ namespace
         }   // ring destroyed: detaches and flushes
 
         check.expect(deletion.pending() == 0, "ring destroyed: queue empty, back to immediate mode");
+
+        {
+            // Two rings (two windows): closing one must not switch the queue back to
+            // immediate mode while the other may still have the object in flight
+            auto pool_a = vkl::CommandPool::create(vkl::global::gpu, vke::PoolUsage::PerFrame);
+            auto pool_b = vkl::CommandPool::create(vkl::global::gpu, vke::PoolUsage::PerFrame);
+            check.expect(pool_a.has_value() && pool_b.has_value(), "two per-frame pools");
+            if (!pool_a || !pool_b) return;
+            auto ring_a = std::make_optional(vkl::FrameRing::create(*pool_a, 2));
+            auto ring_b = vkl::FrameRing::create(*pool_b, 2);
+            check.expect(ring_a->has_value() && ring_b.has_value(), "two frame rings on one device");
+            if (!ring_a->has_value() || !ring_b) return;
+
+            auto shared = vkl::global::alloc->create_buffer({
+                .size = 256, .usage = BufferUsage::eTransferDst, .memory = vke::Memory::Upload, .name = "shared" });
+            check.expect(shared.has_value(), "buffer used by ring b");
+            if (!shared) return;
+            const auto frame_b = [&ring_b](auto&& record) -> bool {
+                if (!ring_b->wait()) return false;
+                auto cmd = ring_b->begin();
+                if (!cmd) return false;
+                record(*cmd);
+                return ring_b->submit().has_value();
+            };
+            check.expect(frame_b([&](vk::CommandBuffer cmd) { cmd.fillBuffer((*shared)->buffer(), 0, vk::WholeSize, 1U); }),
+                         "ring b frame submitted");
+            *shared = nullptr;
+            ring_a.reset();   // window a closes
+            check.expect(deletion.pending() == 1, "one ring closed: the other still defers destruction");
+            for (int i = 0; i < 4 && deletion.pending() > 0; ++i)
+            {
+                if (!frame_b([](vk::CommandBuffer) {})) break;
+            }
+            check.expect(deletion.pending() == 0, "freed by ring b's frames");
+        }
 
         run_gpu_thread(check);
 

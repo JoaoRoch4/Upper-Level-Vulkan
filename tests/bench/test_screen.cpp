@@ -103,8 +103,9 @@ namespace vkl
     }
 
     /**
-     * Caller made the device idle and flushed the deletion queue (released
-     * textures' actions have run): only the listed sets remain.
+     * Caller made the device idle, flushed the deletion queue (released
+     * textures' actions have run) and made this screen's ImGui context
+     * current: only the listed sets remain.
      */
     TestScreen::~TestScreen()
     {
@@ -202,8 +203,14 @@ namespace vkl
     {
         if (index >= shown_.size()) return;
         Shown& s = shown_.at(index);
-        ctx_->deletion().defer([set = s.set, texture = std::move(s.texture)]() mutable {
+        // The action runs during some later frame, maybe while another window's
+        // ImGui context is current: each context has its own Vulkan backend and
+        // descriptor pool, so the set must go back to the one that made it
+        ctx_->deletion().defer([set = s.set, texture = std::move(s.texture), owner = ImGui::GetCurrentContext()]() mutable {
+            ImGuiContext* const current = ImGui::GetCurrentContext();
+            ImGui::SetCurrentContext(owner);
             ImGui_ImplVulkan_RemoveTexture(set);
+            ImGui::SetCurrentContext(current);
             texture = nullptr;   // last reference: retire() runs here, outside the queue's lock
         });
         shown_.erase(shown_.begin() + static_cast<std::ptrdiff_t>(index));   // iterator offset, not pointer math

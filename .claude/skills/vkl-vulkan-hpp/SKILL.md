@@ -124,6 +124,15 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 - `condition_variable_any::wait_for(lock, stop_token, ...)`: o `request_stop()` do `jthread` acorda a espera sozinho.
 - Contador lido por outra thread é `std::atomic`; estado só do worker (slots, `lost_`) nunca é lido de fora.
 
+## Várias janelas
+
+- Uma `BenchWindow` por janela: SDL window, surface, swapchain, pool + FrameRing, `ImGuiContext` e a `TestScreen`. Compartilhados: `GpuContext` (device, fila com lock, deletion queue) e o allocator.
+- ImGui tem um contexto atual global: toda chamada (inclusive dos backends) vai dentro de um `ContextScope` da janela. Todo evento vai para todos os contextos; o backend SDL3 descarta os de outra janela pelo ID.
+- Ação do `defer` que solta um descriptor set do ImGui captura o contexto dono e o torna atual antes de `RemoveTexture` (cada contexto tem backend e pool próprios).
+- `DeletionQueue` conta os FrameRings: o relógio é um só (uma fence cobre tudo que foi submetido antes na fila), e só o último `detach_ring` volta ao modo imediato. Janelas gravam um quadro por vez, na mesma thread.
+- Fechar uma janela: `flush_all()` primeiro (ações ainda podem usar o backend dela), depois a tela, depois `ImGui_ImplVulkan_Shutdown` sob `queue().lock()` (ele chama `vkDeviceWaitIdle` cru).
+- `take_all_locked` também faz `waitIdle`: a `DeletionQueue` recebe o `GpuQueue&` e pega o lock dele.
+
 ## Cor
 
 - Swapchain sRGB (`B8G8R8A8Srgb`). O ImGui escreve cores pensando em UNORM: com swapchain sRGB, decodifique a paleta uma vez (`linearize(ImGui::GetStyle())` quando `is_srgb(swap->format())`), senão tudo sai lavado.

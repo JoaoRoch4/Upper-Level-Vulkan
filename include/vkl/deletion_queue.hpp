@@ -1,5 +1,6 @@
 #pragma once
 #include "function.hpp"
+#include "gpu_queue.hpp"
 #include "vk_config.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +43,11 @@ namespace vkl
      * so objects are destroyed immediately. While a ring exists, each object is
      * tagged with the frame being recorded and destroyed once that frame's
      * fence has signaled.
+     *
+     * Several rings (one per window) share the clock: frame numbers are
+     * global, and a fence covers every earlier submission on the queue, so
+     * "frame N done" holds whichever ring submitted it. Rings must record one
+     * frame at a time on one thread (begin -> present, then the next window).
      */
     class DeletionQueue
     {
@@ -49,7 +55,7 @@ namespace vkl
         /** Deferred work for objects the queue doesn't know (e.g. an ImGui descriptor set). */
         using Action = unique_function<void()>;
 
-        explicit DeletionQueue(vk::Device device) noexcept;
+        DeletionQueue(vk::Device device, GpuQueue& queue) noexcept;
         ~DeletionQueue();
 
         DeletionQueue(const DeletionQueue&) = delete;
@@ -85,11 +91,12 @@ namespace vkl
         static void run(std::vector<Action>& ready);
 
         vk::Device         device_;
+        GpuQueue&          queue_;       // flush waits for the device: takes the queue lock first
         mutable std::mutex mutex_;       // destructors may run on any thread
         std::deque<Entry>   entries_;     // tags only grow, so the front is always the oldest
         std::deque<Pending> actions_;     // same frame tags, run outside the lock
         std::uint64_t      recording_;   // number of the frame currently being recorded
         std::uint64_t      completed_;   // every frame below this number has finished on the GPU
-        bool               deferred_;    // true while a FrameRing exists
+        std::uint32_t      rings_;       // live FrameRings; destruction is deferred while > 0
     };
 }

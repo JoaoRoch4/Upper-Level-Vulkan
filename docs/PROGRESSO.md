@@ -4,6 +4,8 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 
 ![bench](bench.png)
 
+![duas janelas](bench-2-windows.png)
+
 ## Feito
 
 | Etapa | Commit | O que entrou |
@@ -20,11 +22,13 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 | Termux | `a92d938` | libc++ sem `std::move_only_function` |
 | Ferramentas | `6c52cd1` | `build.py`, `CLAUDE.md`, skill no repo, bench opcional (`VKL_BUILD_BENCH`) |
 | Threads | `a220f5c` | `GpuQueue` (fila com mutex), `GpuThread` (pool próprio + tickets de timeline), painel "GPU threads" |
+| Exemplo | `451d339` | `tests/examples/gpu_thread.cpp`: upload + readback, staging solto no `done` |
+| Janelas | (este) | N janelas ImGui num processo: `BenchWindow`, `DeletionQueue` conta rings, flush com lock da fila |
 
 ## Verificado
 
-- Headless: 39 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
-- Bench: `--frames 60` no Weston headless, 0 erros e 0 avisos (inclui o worker da GPU ligado e derrubado com jobs na fila).
+- Headless: 45 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
+- Bench: `--frames 60` no Weston headless com 1, 2 e 3 janelas, 0 erros e 0 avisos (inclui o worker da GPU de cada janela ligado e derrubado com jobs na fila).
 - Builds: Debug e Release (GCC 14), clang 20 + libc++ (caminho do Termux), zero warnings com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow`.
 - Provas por remoção (tirar o mecanismo, ver o erro, restaurar):
   - lock do `GpuQueue` → `UNASSIGNED-Threading-MultipleThreads-Write`;

@@ -26,9 +26,9 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 
 - `include/vkl/`: API pública. `vk_config.hpp` sempre primeiro (volk + Vulkan-Hpp sem exceções, dispatcher dinâmico).
 - `src/`: implementação; `pch.hpp`; `vma_impl.cpp` e `stb_impl.cpp` têm as metades de implementação (fora do unity e do PCH).
-- `tests/headless/`: 39 verificações sem janela (ctest `headless`).
+- `tests/headless/`: 45 verificações sem janela (ctest `headless`).
 - `tests/examples/`: um programa por recurso (`vkl_example_gpu_thread`), também roda no ctest.
-- `tests/bench/`: SDL3 + ImGui em Wayland; `vkl_bench --frames N` sai sozinho, código 2 se a validação reclamou.
+- `tests/bench/`: SDL3 + ImGui em Wayland, N janelas num processo (`--windows N`, padrão 2); `vkl_bench --frames N` sai sozinho, código 2 se a validação reclamou.
 - A biblioteca nunca vê SDL nem ImGui.
 
 ## Peças da API
@@ -55,6 +55,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - Present: o estágio de destino da barreira é coberto pelo semáforo (tabela usa `eAll`), senão `SYNC-HAZARD-PRESENT-AFTER-WRITE`.
 - Duas threads no `vkQueueSubmit2` sem lock: `UNASSIGNED-Threading-MultipleThreads-Write` (provado tirando o lock do `GpuQueue`).
 - Jobs seguidos na mesma fila não têm dependência de memória: o `GpuThread` espera o ticket anterior com `eAll` (sem isso, `SYNC-HAZARD-WRITE-AFTER-WRITE`).
+- Várias janelas: cada uma com contexto ImGui próprio (backend e descriptor pool próprios); ação do `defer` que solta um set volta ao contexto dono; `ImGui_ImplVulkan_Shutdown` faz `vkDeviceWaitIdle` cru, então vai sob `queue().lock()`.
+- `DeletionQueue` conta FrameRings: fechar uma janela não volta ao modo imediato enquanto outra tem quadros em voo.
 - Unity build: nada de função livre com o mesmo nome em dois `.cpp` (`failed()` foi para `vk_meta.hpp`).
 - Destruição: `deletion().flush_all()` antes do `ImGui_ImplVulkan_Shutdown`; `Allocator` faz `flush_all` antes de `vmaDestroyAllocator`.
 

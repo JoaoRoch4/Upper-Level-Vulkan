@@ -19,14 +19,15 @@ namespace
 
 namespace vkl
 {
-    DeletionQueue::DeletionQueue(vk::Device device) noexcept
+    DeletionQueue::DeletionQueue(vk::Device device, GpuQueue& queue) noexcept
         : device_{ device }
+        , queue_{ queue }
         , mutex_{}
         , entries_{}
         , actions_{}
         , recording_{ 0 }
         , completed_{ 0 }
-        , deferred_{ false }
+        , rings_{ 0 }
     {
     }
 
@@ -40,7 +41,7 @@ namespace vkl
     void DeletionQueue::retire(Retired object) noexcept
     {
         const std::scoped_lock lock{ mutex_ };
-        if (!deferred_)
+        if (rings_ == 0)
         {
             destroy(object);
             return;
@@ -58,7 +59,7 @@ namespace vkl
     {
         {
             const std::scoped_lock lock{ mutex_ };
-            if (deferred_)
+            if (rings_ > 0)
             {
                 actions_.push_back(Pending{ recording_, std::move(action) });
                 return;
@@ -71,18 +72,22 @@ namespace vkl
     void DeletionQueue::attach_ring() noexcept
     {
         const std::scoped_lock lock{ mutex_ };
-        if (deferred_) APP_LOG("[deletion] second FrameRing on the same device: they share one frame clock");
-        deferred_ = true;
+        ++rings_;
+        if (rings_ > 1) APP_LOG("[deletion] {} FrameRings: one shared frame clock", rings_);
     }
 
-    /** The ring is gone: empty the queue and go back to immediate destruction. */
+    /**
+     * A ring is gone. While others remain, their frames keep the clock going;
+     * after the last one: empty the queue and go back to immediate destruction.
+     */
     void DeletionQueue::detach_ring() noexcept
     {
         std::vector<Action> ready;
         {
             const std::scoped_lock lock{ mutex_ };
-            ready     = take_all_locked();
-            deferred_ = false;   // before the actions run: what they release is destroyed at once
+            if (rings_ > 0) --rings_;
+            if (rings_ > 0) return;   // another window still in flight: nothing changes for it
+            ready = take_all_locked();   // rings_ is 0 already: what the actions release is destroyed at once
         }
         run(ready);
     }
@@ -151,6 +156,8 @@ namespace vkl
         std::vector<Action> ready;
         if (entries_.empty() && actions_.empty()) return ready;
 
+        // vkDeviceWaitIdle needs every queue externally synchronized: a GpuThread may be submitting
+        const auto queue_lock = queue_.lock();
         if (device_.waitIdle() != vk::Result::eSuccess) APP_LOG("[deletion] waitIdle failed, destroying anyway");
         for (const Entry& entry : entries_) destroy(entry.object);
         APP_LOG("[deletion] flushed {} object(s), {} action(s)", entries_.size(), actions_.size());

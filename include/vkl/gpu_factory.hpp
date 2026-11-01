@@ -75,8 +75,8 @@ namespace vkl
         vk::UniqueDebugUtilsMessengerEXT messenger_;   // outlives the device: reports leaks found at vkDestroyDevice
         vk::PhysicalDevice               gpu_;
         vk::UniqueDevice                 device_;
-        DeletionQueue                    deletion_;    // after device_: flushed and destroyed before the device
         GpuQueue                         queue_;       // after device_: the handle comes from it
+        DeletionQueue                    deletion_;    // after queue_: its final flush still locks the queue
         vke::Api           api_;
         vke::Vendor        vendor_;
         std::uint32_t      queue_family_;
