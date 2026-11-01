@@ -23,7 +23,7 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 | Ferramentas | `6c52cd1` | `build.py`, `CLAUDE.md`, skill no repo, bench opcional (`VKL_BUILD_BENCH`) |
 | Threads | `a220f5c` | `GpuQueue` (fila com mutex), `GpuThread` (pool próprio + tickets de timeline), painel "GPU threads" |
 | Exemplo | `451d339` | `tests/examples/gpu_thread.cpp`: upload + readback, staging solto no `done` |
-| Janelas | (este) | N janelas ImGui num processo: `BenchWindow`, `DeletionQueue` conta rings, flush com lock da fila |
+| Janelas | `a833f09` | N janelas ImGui num processo: `BenchWindow`, `DeletionQueue` conta rings, flush com lock da fila |
 
 ## Verificado
 
