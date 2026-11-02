@@ -3,13 +3,13 @@
 // reflect-cpp reads aggregate fields at compile time (structured bindings +
 // source_location tricks), so a new field shows up here with no code change.
 #include <vkl/blit.hpp>
+#include <vkl/log.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/gpu_thread.hpp>
 #include <rfl.hpp>
 #include <rfl/json.hpp>
 #include <chrono>
-#include <print>
 #include <string>
 
 namespace
@@ -56,15 +56,15 @@ auto main() -> int
         if (last && !(*worker)->wait(*last, 2s)) return 1;
 
         // 1. A vkl struct as is: Rect is a plain aggregate
-        std::println("blit rect   {}", rfl::json::write(vkl::fit({ 1920, 1080 }, { 1280, 1024 })));
+        vkl::println("blit rect   {}", rfl::json::write(vkl::fit({ 1920, 1080 }, { 1280, 1024 })));
 
         // 2. Debug counters
-        std::println("validation  {}", rfl::json::write(vkl::debug::stats()));
+        vkl::println("validation  {}", rfl::json::write(vkl::debug::stats()));
 
         // 3. Every live GPU thread, pretty-printed
         std::vector<ThreadView> threads;
         for (const auto& t : vkl::gpu_threads()) threads.push_back(view(t));
-        std::println("threads     {}", rfl::json::write(threads, rfl::json::pretty));
+        vkl::println("threads     {}", rfl::json::write(threads, rfl::json::pretty));
 
         // 4. The GPU heap: VMA's own JSON, parsed back into a generic tree and
         //    walked by key, so a test can check numbers instead of eyeballing text
@@ -72,7 +72,7 @@ auto main() -> int
         const auto parsed = rfl::json::read<rfl::Generic>(vma);
         if (!parsed) return 1;
         const auto total = parsed->to_object().and_then([](const auto& o) { return o.get("Total"); });
-        std::println("gpu heap    {}", total ? rfl::json::write(*total) : std::string{ "(no Total)" });
+        vkl::println("gpu heap    {}", total ? rfl::json::write(*total) : std::string{ "(no Total)" });
     }
     vkl::global::shutdown();
     return 0;

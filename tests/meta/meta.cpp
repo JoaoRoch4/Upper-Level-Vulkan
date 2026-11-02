@@ -3,10 +3,10 @@
 // is stale or wrong, this doesn't compile. The run prints two tables built
 // with no hand-written field list.
 #include <vkl/meta_generated.hpp>
+#include <vkl/log.hpp>
 #include <algorithm>
 #include <chrono>
 #include <format>
-#include <print>
 #include <string>
 
 namespace meta = vkl::meta;
@@ -46,10 +46,10 @@ namespace
 auto main() -> int
 {
     // 1. API reference for a Desc, straight from the AST
-    std::println("{}: {}", meta::struct_info<vkl::BufferDesc>.name, meta::struct_info<vkl::BufferDesc>.doc);
+    vkl::println("{}: {}", meta::struct_info<vkl::BufferDesc>.name, meta::struct_info<vkl::BufferDesc>.doc);
     vkl::BufferDesc desc{ .size = 4096, .memory = vke::Memory::Readback, .name = "example" };
     meta::for_each_field(desc, [](const auto& field, const auto& value) {
-        std::println("  {:7} {:22} = {:10} (default {:24}) {}", field.name, field.type, text(value),
+        vkl::println("  {:7} {:22} = {:10} (default {:24}) {}", field.name, field.type, text(value),
                      field.default_value.empty() ? "-" : field.default_value, field.doc);
     });
 
@@ -58,13 +58,13 @@ auto main() -> int
                                    .submitted = 10, .completed = 9, .failed = 0, .hangs = 0, .queued = 1,
                                    .in_flight = 1, .last_gpu = std::chrono::microseconds{ 350 },
                                    .max_gpu = std::chrono::microseconds{ 1200 }, .has_body = true };
-    std::println("\n{}", meta::struct_info<vkl::GpuThreadInfo>.name);
+    vkl::println("\n{}", meta::struct_info<vkl::GpuThreadInfo>.name);
     meta::for_each_field(info, [](const auto& field, const auto& value) {
-        std::println("  {:10} {:>8}   {}", field.name, text(value), field.doc);
+        vkl::println("  {:10} {:>8}   {}", field.name, text(value), field.doc);
     });
 
     // 3. Parsing an enum from text (a config file, a command line)
     const auto mode = meta::from_name<vke::PresentMode>("Mailbox");
-    std::println("\nfrom_name(\"Mailbox\") -> {} : {}", meta::name(*mode), meta::doc(*mode));
+    vkl::println("\nfrom_name(\"Mailbox\") -> {} : {}", meta::name(*mode), meta::doc(*mode));
     return 0;
 }

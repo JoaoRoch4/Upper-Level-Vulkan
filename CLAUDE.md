@@ -16,11 +16,12 @@ python build.py --install ~/.local
 python build.py --emit ast,ir,asm    # build/<b>/emit: AST (decls *vkl*), IR .ll, asm Intel, sem debug info
 python build.py --tidy               # build/tidy/tidy.txt (.clang-tidy); sem PCH, sem unity
 python build.py --gcc                # GCC em vez do clang (padrão: o clang mais novo >= 18)
+python build.py --mingw --test       # .exe do Windows (MinGW-w64, cmake/mingw64.cmake); ctest roda no wine
 python build.py --meta               # regenera include/vkl/meta_generated.hpp do AST (--meta-check: falha se velho)
 python build.py --setup-vcpkg        # vcpkg em ~/.local/share/vcpkg; builds com reflect-cpp em build/<b>-vcpkg
 ```
 
-- Pastas: `build/clang-<tipo>`, `build/gcc-<tipo>`, `build/<...>-vcpkg` no PC, `build/termux-<tipo>` no Termux; saída em `lib/` e `bin/`.
+- Pastas: `build/clang-<tipo>`, `build/gcc-<tipo>`, `build/mingw-<tipo>`, `build/<...>-vcpkg` no PC, `build/termux-<tipo>` no Termux; saída em `lib/` e `bin/`.
 - Compilador: clang ≥ 18 no PC (o mais novo), g++ ≥ 14 com `--gcc`; clang + libc++ no Termux.
 - `compile_commands.json` na raiz é um link para o último build (clangd).
 - Dependências por FetchContent em commits fixos (`CMakeLists.txt`). Offline: checkouts em `deps/` (gitignored, usado automaticamente) ou `--deps <pasta>`.
@@ -52,7 +53,7 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - Erros: `vkl::or_throw(expr)` transforma `std::expected<T, vk::Result>` em `vkl::exception` com o diagnóstico (`diagnose()`: nome e significado do `vk.xml`, se o comando lista o código, gravidade, ação), a linha de quem chamou e a de dentro da vkl (com o trecho do código colorido e link `vscode://`; `$VKL_EDITOR_URL` troca o editor), as mensagens de validação da thread logo antes, os heaps (erros de memória) e a pilha (`std::stacktrace`, onde existe). Seção sem dado não aparece. Ponto de falha novo na vkl: `return detail::fail(r, "vkComando");`. `vk_results_generated.hpp` vem do `vk.xml` (`tools/vkl_results.py`, junto do `--meta`).
 - `finish_writes(cmd)`: toda submissão da vkl (frame, job, CmdBuffer, submit_now) termina com uma barreira de memória total.
 - `RefSlot<T>`: dono global realocável e thread-safe (`get`, `exchange`, `take`); `global::worker` + `start_worker()` + `global::submit()` → `JobHandle`.
-- Nomes de thread: toda thread da vkl se chama `vkl-<nome>` (`os::thread_name`; 15 caracteres no Linux), para ficarem juntas no debugger. `GpuThread::create(ctx, "decoder")`, `create_unique(ctx, nome)`, `global::start_worker(nome)`. Código por SO só em `src/os_thread.cpp` (`#if defined(_WIN32)`: `SetThreadDescription`/`GetCurrentThreadId`; `__APPLE__`; senão `pthread_setname_np`/`gettid`).
+- Nomes de thread: toda thread da vkl se chama `vkl-<nome>` (`os::thread_name`; 15 caracteres no Linux), para ficarem juntas no debugger. `GpuThread::create(ctx, "decoder")`, `create_unique(ctx, nome)`, `global::start_worker(nome)`. Código por SO só em `src/os_thread.cpp` (`#if defined(_WIN32)`: `SetThreadDescription`/`GetCurrentThreadId`; `__APPLE__`; senão `pthread_setname_np`/`gettid`). No Windows o nome não tem limite de 15 (conferido no wine: `vkl-a-long-worker-name-past-fifteen`).
 - `GpuThread`: `ref_ptr`; `assign(lambda ou void(*)(), período)` troca o corpo da thread sem recriá-la (o antigo morre no worker); o último `ref_ptr` solto no próprio worker é destruído por uma thread "ceifadora" (`destroy` do `RefCounted`).
 - `GpuThread`: worker com pool próprio, `submit(record, done) -> Ticket` (valor de timeline), jobs em ordem e cada um vê as escritas do anterior; `done` roda quando a GPU terminou (solte recursos ali). GPU travada é reportada (`Hung`), nunca reiniciada; device lost falha tudo. `gpu_threads()` para o painel.
 - `blit_fit` (letterbox inteiro), `DeletionQueue::retire/defer` por fence de quadro.
@@ -82,6 +83,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - `std::visit` lança `bad_variant_access`: no `DeletionQueue::destroy` (noexcept) vira `get_if` por alternativa.
 - `Cmd` derivado de handle: o trait `isVulkanHandleType` não o reconhece; o concept `Handle` aceita `objectType` + `CType`, senão `c(cmd)` devolvia referência a temporário.
 - Contadores do `GpuThread` sobem antes do submit (a GPU pode terminar antes do submit retornar).
+- MinGW-w64 GCC 13 (Ubuntu 24.04): sem `<print>` (use `vkl::println` do `log.hpp`, nunca `std::println`); sem `SetThreadDescription` nos headers (buscada por `GetProcAddress`); `type_info::operator==` duplicado no link em C++23 (bug 110572: `--allow-multiple-definition` no toolchain).
+- Wine só liga o Vulkan pelo driver de vídeo dele: sem display, `vkEnumerateInstanceVersion` dá 1.0 ("loader older than requested"). O `build.py` põe o ctest no `xvfb-run`. Não há camada de validação do Windows no wine: as checagens de erro proposital viram `[SKIP]` só com `VKL_ALLOW_NO_VALIDATION` (o CMake põe só no cross-compile; no Linux, camada faltando reprova).
 - Unity build: nada de função livre com o mesmo nome em dois `.cpp` (`failed()` foi para `vk_meta.hpp`).
 - Destruição: `deletion().flush_all()` antes do `ImGui_ImplVulkan_Shutdown`; `Allocator` faz `flush_all` antes de `vmaDestroyAllocator`.
 

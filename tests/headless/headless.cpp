@@ -2,6 +2,8 @@
 // Creates the GPU context, uploads a texture, then makes two deliberate mistakes
 // and checks that the validation messenger catches each one by name.
 #include <vkl/barrier.hpp>
+#include <vkl/log.hpp>
+#include "../common/validation_gate.hpp"
 #include <vkl/blit.hpp>
 #include <vkl/build.hpp>
 #include <vkl/command_pool.hpp>
@@ -26,7 +28,6 @@
 #include <cstdint>
 #include <format>
 #include <optional>
-#include <print>
 
 namespace
 {
@@ -67,9 +68,12 @@ namespace
 
         void expect(bool ok, std::string_view what)
         {
-            std::println("{} {}", ok ? "[PASS]" : "[FAIL]", what);
+            vkl::println("{} {}", ok ? "[PASS]" : "[FAIL]", what);
             if (!ok) ++failures_;
         }
+
+        /** A check that can't run here; says so instead of passing or failing. */
+        static void skip(std::string_view what, std::string_view why) { vkl::println("[SKIP] {} ({})", what, why); }
 
         [[nodiscard]] auto failures() const noexcept -> int { return failures_; }
 
@@ -380,7 +384,7 @@ namespace
         check.expect(ctx.has_value(), "GPU context + VMA allocator");
         if (!ctx)
         {
-            std::println("       reason: {}", vke::to_string(ctx.error()));
+            vkl::println("       reason: {}", vke::to_string(ctx.error()));
             return;
         }
 
@@ -434,13 +438,16 @@ namespace
             check.expect(pool.has_value() && staging.has_value(), "test pool + staging buffer");
             if (!pool || !staging) return;
 
+            const bool validation = vkl::test::validation_checks();
+
             // ── mistake 1: claim the image is in TransferDst when it is really ShaderReadOnly ──
             const std::uint32_t before_layout = errors();
             static_cast<void>((*pool)->submit_now([&](vk::CommandBuffer cmd) {
                 // Raw, untracked call: the only way left to write a wrong old layout
                 vkl::transition(cmd, (*tex)->image(), *vkl::barrier(vke::Use::CopyDst, vke::Use::ShaderRead));
             }));
-            check.expect(errors() > before_layout, "wrong old layout is reported");
+            if (validation) check.expect(errors() > before_layout, "wrong old layout is reported");
+            else Checker::skip("wrong old layout is reported", "no validation layer under wine");
 
             // ── mistake 2: two copies into the same texels with no barrier between them ──
             const std::uint32_t before_hazard = errors();
@@ -452,7 +459,8 @@ namespace
                 cmd.copyBufferToImage(src, dst, Layout::eCopyDst, region);
                 cmd.copyBufferToImage(src, dst, Layout::eCopyDst, region);   // write-after-write
             }));
-            check.expect(errors() > before_hazard, "write-after-write hazard is reported (sync validation)");
+            if (validation) check.expect(errors() > before_hazard, "write-after-write hazard is reported (sync validation)");
+            else Checker::skip("write-after-write hazard is reported", "no validation layer under wine");
         }   // texture, staging, pools and factory release their references here
 
         vkl::DeletionQueue& deletion = vkl::global::gpu->deletion();
@@ -583,7 +591,7 @@ auto main() -> int
 {
     if constexpr (!vkl::build::debug)
     {
-        std::println("headless test needs a Debug or RelWithDebInfo build (validation is compiled out)");
+        vkl::println("headless test needs a Debug or RelWithDebInfo build (validation is compiled out)");
         return 0;
     }
 
@@ -591,7 +599,7 @@ auto main() -> int
     run(check);
 
     const auto stats = vkl::debug::stats();
-    std::println("\n{} failure(s) | validation messages: {} errors, {} warnings",
+    vkl::println("\n{} failure(s) | validation messages: {} errors, {} warnings",
                  check.failures(), stats.errors, stats.warnings);
     return check.failures() == 0 ? 0 : 1;
 }

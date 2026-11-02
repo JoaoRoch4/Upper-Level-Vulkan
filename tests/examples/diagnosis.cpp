@@ -2,9 +2,10 @@
 // and check that each piece of the diagnosis is there (or absent) as it should be.
 // VKL_COLOR=always shows the colored report with clickable links even in a pipe.
 #include <vkl/diagnosis.hpp>
+#include <vkl/log.hpp>
+#include "../common/validation_gate.hpp"
 #include <vkl/gpu_global.hpp>
 #include <vkl/vk_names.hpp>
-#include <print>
 #include <source_location>
 #include <string>
 
@@ -14,7 +15,7 @@ namespace
 
     void expect(bool ok, std::string_view what)
     {
-        std::println("{} {}", ok ? "[PASS]" : "[FAIL]", what);
+        vkl::println("{} {}", ok ? "[PASS]" : "[FAIL]", what);
         if (!ok) ++failures;
     }
 }
@@ -61,8 +62,11 @@ auto main() -> int
         expect(d.severity == vke::Severity::Recoverable && !d.action.empty(), "severity and action from vkl's table");
         expect(d.listed == true, "vk.xml lists it for vkAllocateMemory (VMA wraps it)");
         expect(e.report(false).find("gpu heaps") != std::string::npos, "memory error: heaps printed");
-        expect(!e.validation().empty() && e.validation().front().find("VUID-VkBufferCreateInfo") != std::string::npos,
-               "the validation message that came just before is attached");
+        if (vkl::test::validation_checks())
+            expect(!e.validation().empty() && e.validation().front().find("VUID-VkBufferCreateInfo") != std::string::npos,
+                   "the validation message that came just before is attached");
+        else
+            vkl::println("[SKIP] the validation message that came just before is attached (no validation layer under wine)");
     }
 
     // ── 3. the registry alone: listed or not, per command ──
@@ -75,6 +79,6 @@ auto main() -> int
     expect(!bare.listed.has_value() && bare.severity == vke::Severity::Status, "no command: the listed check is skipped");
 
     vkl::global::shutdown();
-    std::println("\n{} failure(s)", failures);
+    vkl::println("\n{} failure(s)", failures);
     return failures == 0 ? 0 : 1;
 }

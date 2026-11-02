@@ -9,13 +9,13 @@
 //   wait(ticket 2) ◄──────────────────────────────────────────── signals 2
 //                               done(1): staging released
 #include <vkl/gpu_global.hpp>
+#include <vkl/log.hpp>
 #include <vkl/gpu_thread.hpp>
 #include <vkl/vk_names.hpp>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
-#include <print>
 
 namespace
 {
@@ -43,7 +43,7 @@ namespace
     {
         if (!value)
         {
-            std::println(stderr, "{} failed", what);
+            vkl::println(stderr, "{} failed", what);
             std::exit(1);
         }
         return std::move(*value);
@@ -76,7 +76,7 @@ namespace
         auto upload = worker->submit(
             [src, dst](vk::CommandBuffer cmd) { cmd.copyBuffer(src, dst, vk::BufferCopy{ 0, 0, bytes }); },
             [staging = std::move(staging)](std::expected<void, vke::JobError> r) mutable {
-                std::println("[done 1] upload {}, staging released", r ? "ok" : vke::to_string(r.error()));
+                vkl::println("[done 1] upload {}, staging released", r ? "ok" : vke::to_string(r.error()));
                 staging = nullptr;   // last reference: retired here, on the worker thread
             });
 
@@ -94,25 +94,25 @@ namespace
 
         if (!upload || !download)
         {
-            std::println(stderr, "submit refused");
+            vkl::println(stderr, "submit refused");
             return 1;
         }
-        std::println("tickets: upload {}, readback {}", upload->value, download->value);
+        vkl::println("tickets: upload {}, readback {}", upload->value, download->value);
 
         // ── 5. the main thread was free all this time; now it needs the result ──
         if (auto waited = worker->wait(*download, 2s); !waited)
         {
-            std::println(stderr, "wait: {}", vke::to_string(waited.error()));
+            vkl::println(stderr, "wait: {}", vke::to_string(waited.error()));
             return 1;
         }
 
         std::array<std::uint32_t, count> result{};
         std::memcpy(result.data(), readback->mapped().data(), bytes);
         const bool same = result == squares;
-        std::println("readback {}: result[1023] = {}", same ? "matches" : "DIFFERS", result[1023]);
+        vkl::println("readback {}: result[1023] = {}", same ? "matches" : "DIFFERS", result[1023]);
 
         const vkl::GpuThreadInfo info = worker->info();
-        std::println("{}: {} submitted, max {} us on the GPU", info.name, info.submitted, info.max_gpu.count());
+        vkl::println("{}: {} submitted, max {} us on the GPU", info.name, info.submitted, info.max_gpu.count());
         return same ? 0 : 1;
     }   // worker destroyed first (declared last): joins, then the buffers go
 }
@@ -121,7 +121,7 @@ auto main() -> int
 {
     if (!vkl::global::init(vkl::GpuFactory{}.app_name("vkl gpu thread example")))
     {
-        std::println(stderr, "no Vulkan 1.3 GPU");
+        vkl::println(stderr, "no Vulkan 1.3 GPU");
         return 1;
     }
     const int code = run();

@@ -39,6 +39,7 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
   - lock do `GpuQueue` → `UNASSIGNED-Threading-MultipleThreads-Write`;
   - espera do ticket anterior → `SYNC-HAZARD-WRITE-AFTER-WRITE`;
   - `eAll` no fim do Present → `SYNC-HAZARD-PRESENT-AFTER-WRITE`.
+- Windows por MinGW-w64 13 + wine 9 (`build.py --mingw --test`): 4/4 no ctest, sobre o lavapipe do host via winevulkan; headless com 2 `[SKIP]` (sem camada de validação no wine) e 0 falhas; nomes de thread no Windows conferidos por `GetThreadDescription` (`vkl-main`, nome longo sem corte). Zero warnings no MinGW.
 
 ## Medições de build (Debug, 2 núcleos, 12 fontes da API)
 

@@ -1,8 +1,50 @@
 #pragma once
 #include <cstdio>
 #include <format>
-#include <print>
+#include <string>
 #include <utility>
+#if __has_include(<print>)
+    #include <print>
+#endif
+
+namespace vkl
+{
+    namespace detail
+    {
+        /*
+         * std::println where the standard library has it; std::format + fputs
+         * otherwise. MinGW-w64's GCC 13 (the Windows cross compiler on Ubuntu
+         * 24.04) ships no <print>.
+         *
+         * Its own name, not a println overload: println(stdout, fmt, ...) from
+         * the stream-less println was ambiguous between the two (clang 20, GCC 14).
+         */
+        template <typename... Args>
+        void print_line(std::FILE* stream, std::format_string<Args...> fmt, Args&&... args)
+        {
+#if defined(__cpp_lib_print)
+            std::println(stream, fmt, std::forward<Args>(args)...);
+#else
+            std::string line = std::format(fmt, std::forward<Args>(args)...);
+            line += '\n';
+            std::fputs(line.c_str(), stream);
+#endif
+        }
+    }
+
+    /** std::println that also builds where <print> is missing. Tests and examples use it too. */
+    template <typename... Args>
+    void println(std::FILE* stream, std::format_string<Args...> fmt, Args&&... args)
+    {
+        detail::print_line(stream, fmt, std::forward<Args>(args)...);
+    }
+
+    template <typename... Args>
+    void println(std::format_string<Args...> fmt, Args&&... args)
+    {
+        detail::print_line(stdout, fmt, std::forward<Args>(args)...);
+    }
+}
 
 namespace vkl::detail
 {
@@ -22,7 +64,7 @@ namespace vkl::detail
     {
         try
         {
-            std::println(fmt, std::forward<Args>(args)...);
+            vkl::println(stdout, fmt, std::forward<Args>(args)...);
         }
         catch (...)   // a lost log line is better than a dead process
         {
@@ -34,7 +76,7 @@ namespace vkl::detail
     {
         try
         {
-            std::println(stream, fmt, std::forward<Args>(args)...);
+            vkl::println(stream, fmt, std::forward<Args>(args)...);
         }
         catch (...)
         {

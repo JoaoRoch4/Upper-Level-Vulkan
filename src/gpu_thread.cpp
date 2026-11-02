@@ -518,7 +518,7 @@ namespace vkl
             hangs_.fetch_add(1, std::memory_order_relaxed);
             state_.store(vke::GpuThreadState::Hung, std::memory_order_relaxed);
             // println, not APP_LOG: a stuck GPU is worth knowing about in Release too
-            std::println(stderr, "[gpu-thread] {}: ticket {} on the GPU for more than {} ms", name_,
+            vkl::println(stderr, "[gpu-thread] {}: ticket {} on the GPU for more than {} ms", name_,
                          slot.job->ticket.value, timeout_.count());
         }
     }
@@ -572,7 +572,7 @@ namespace vkl
         if (lost_) return;
         lost_ = true;
         state_.store(vke::GpuThreadState::DeviceLost, std::memory_order_relaxed);
-        std::println(stderr, "[gpu-thread] {}: device lost", name_);
+        vkl::println(stderr, "[gpu-thread] {}: device lost", name_);
 
         const Lock lock{ mutex_ };
         accepting_ = false;

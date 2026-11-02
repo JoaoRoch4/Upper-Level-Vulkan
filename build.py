@@ -12,6 +12,7 @@ Examples:
     python build.py --emit ast,ir,asm    # per-source AST (vkl decls), LLVM IR and assembly
     python build.py --tidy               # clang-tidy over src/ and tests/ (.clang-tidy)
     python build.py --gcc                # GCC instead of the default clang
+    python build.py --mingw --test       # Windows .exe from Linux (MinGW-w64), tests run in wine
     python build.py --meta               # regenerate include/vkl/meta_generated.hpp from the AST
     python build.py --setup-vcpkg        # clone + bootstrap vcpkg, then builds use reflect-cpp
 
@@ -76,6 +77,7 @@ class Options:
     install: Path | None
     doctor: bool
     gcc: bool
+    mingw: bool
     emit: frozenset[str]
     tidy: bool
     meta: str | None
@@ -130,6 +132,8 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--install", type=Path, metavar="PREFIX")
     parser.add_argument("--doctor", action="store_true", help="check tools and print install commands")
     parser.add_argument("--gcc", action="store_true", help="GCC instead of clang (desktop)")
+    parser.add_argument("--mingw", action="store_true",
+                        help="cross-compile for Windows (cmake/mingw64.cmake); --test runs it in wine")
     parser.add_argument("--emit", default="", help="comma list of ast, ir, asm (clang only; turns unity off)")
     parser.add_argument("--meta", action="store_true", help="regenerate vkl/meta_generated.hpp (clang AST)")
     parser.add_argument("--meta-check", action="store_true", help="fail if meta_generated.hpp is stale")
@@ -143,12 +147,16 @@ def parse_options(argv: list[str]) -> Options:
     if not emit <= EMIT_KINDS:
         parser.error(f"--emit takes {', '.join(sorted(EMIT_KINDS))}")
 
+    mingw: bool = bool(args.mingw)
+    if mingw and (emit or args.tidy or args.meta or args.meta_check):
+        parser.error("--mingw builds and tests only (--emit, --tidy and --meta need the host clang)")
+
     platform_arg: str = str(args.platform)
     platform: Platform = detect_platform() if platform_arg == "auto" else Platform(platform_arg)
     tests: bool = not bool(args.no_tests)
     # Bench: on with tests on the desktop, off in Termux; --bench / --no-bench override
     bench_default: bool = tests and platform is Platform.DESKTOP
-    bench: bool = (bench_default or bool(args.bench)) and not bool(args.no_bench) and tests
+    bench: bool = (bench_default or bool(args.bench)) and not bool(args.no_bench) and tests and not mingw
 
     build_types: dict[str, BuildType] = {
         "debug": BuildType.DEBUG,
@@ -167,7 +175,8 @@ def parse_options(argv: list[str]) -> Options:
     if "VCPKG_ROOT" in os.environ:
         candidates.append(Path(os.environ["VCPKG_ROOT"]))
     candidates.append(VCPKG_DEFAULT)
-    vcpkg: Path | None = next((c.resolve() for c in candidates if (c / "vcpkg").is_file()), None)
+    # Not for --mingw: vcpkg.json's reflect-cpp would need a Windows triplet
+    vcpkg: Path | None = None if mingw else next((c.resolve() for c in candidates if (c / "vcpkg").is_file()), None)
     setup: Path | None = Path(str(args.setup_vcpkg)).expanduser().resolve() if args.setup_vcpkg is not None else None
 
     return Options(
@@ -187,6 +196,7 @@ def parse_options(argv: list[str]) -> Options:
         install=install,
         doctor=bool(args.doctor),
         gcc=bool(args.gcc),
+        mingw=mingw,
         emit=emit,
         tidy=bool(args.tidy),
         meta="check" if bool(args.meta_check) else ("write" if bool(args.meta) else None),
@@ -222,6 +232,9 @@ def pick_toolchain(opts: Options) -> Toolchain:
     @param opts Parsed options; opts.cxx wins when given.
     @return C and C++ compilers.
     """
+    if opts.mingw:
+        # Posix threads: std::jthread and std::mutex need them in MinGW's libstdc++
+        return Toolchain(cc="x86_64-w64-mingw32-gcc-posix", cxx="x86_64-w64-mingw32-g++-posix")
     if opts.cxx is not None:
         cc: str = opts.cxx.replace("clang++", "clang").replace("g++", "gcc")
         return Toolchain(cc=cc, cxx=opts.cxx)
@@ -262,6 +275,8 @@ def build_dir(opts: Options) -> Path:
     """
     if opts.platform is Platform.TERMUX:
         prefix: str = "termux-"
+    elif opts.mingw:
+        prefix = "mingw-"
     else:
         prefix = "gcc-" if opts.gcc else "clang-"
     # A toolchain file only applies on a folder's first configure: vcpkg builds get their own
@@ -328,8 +343,9 @@ def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, uni
     args: list[str] = [
         "cmake", "-S", str(ROOT), "-B", str(folder), *generator,
         f"-DCMAKE_BUILD_TYPE={opts.build_type.value}",
-        f"-DCMAKE_C_COMPILER={tools.cc}",
-        f"-DCMAKE_CXX_COMPILER={tools.cxx}",
+        # The MinGW toolchain file names its own compilers (and sysroot, and wine)
+        *([f"-DCMAKE_TOOLCHAIN_FILE={ROOT / 'cmake' / 'mingw64.cmake'}"] if opts.mingw
+          else [f"-DCMAKE_C_COMPILER={tools.cc}", f"-DCMAKE_CXX_COMPILER={tools.cxx}"]),
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         f"-DVKL_BUILD_TESTS={on_off(opts.tests)}",
         f"-DVKL_BUILD_BENCH={on_off(opts.bench)}",
@@ -377,7 +393,8 @@ def configure_and_build(opts: Options, tools: Toolchain, folder: Path) -> None:
     @param folder Build folder.
     """
     run(configure_args(opts, tools, folder, opts.pch, opts.unity))
-    link_compile_commands(folder)
+    if not opts.mingw:   # clangd keeps the host build's flags; MinGW's headers would confuse it
+        link_compile_commands(folder)
     run(["cmake", "--build", str(folder), "--parallel", str(opts.jobs)])
 
 
@@ -526,7 +543,15 @@ def run_tests(opts: Options, folder: Path) -> None:
     cmd: list[str] = ["ctest", "--test-dir", str(folder), "--output-on-failure"]
     if not opts.bench or "WAYLAND_DISPLAY" not in os.environ:
         cmd += ["-LE", "display"]
-    run(cmd)
+    if not opts.mingw:
+        run(cmd)
+        return
+    # wine reaches Vulkan only through its display driver: no X display, no GPU.
+    # Without one (SSH, CI, a container), xvfb-run gives it a virtual one.
+    env: dict[str, str] = {**os.environ, "WINEDEBUG": os.environ.get("WINEDEBUG", "-all")}
+    if "DISPLAY" not in os.environ and shutil.which("xvfb-run") is not None:
+        cmd = ["xvfb-run", "-a", *cmd]
+    run(cmd, env=env)
 
 
 def doctor(opts: Options) -> None:

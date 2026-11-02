@@ -29,6 +29,13 @@ target_compile_options(vkl_meta_test PRIVATE ${VKL_WARNINGS})
 target_link_libraries(vkl_meta_test PRIVATE vkl::vkl)
 add_test(NAME meta COMMAND vkl_meta_test)
 
+# Cross-compiled (MinGW, run by wine through CMAKE_CROSSCOMPILING_EMULATOR):
+# wine has no Windows validation layer, so the deliberate-mistake checks skip.
+# See tests/common/validation_gate.hpp.
+if(CMAKE_CROSSCOMPILING)
+    set_tests_properties(headless example_diagnosis PROPERTIES ENVIRONMENT "VKL_ALLOW_NO_VALIDATION=1")
+endif()
+
 # reflect-cpp (vcpkg): prints vkl's plain structs as JSON, field names included, no hand-written printers
 if(VKL_REFLECT)
     find_package(reflectcpp CONFIG REQUIRED)

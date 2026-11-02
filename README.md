@@ -46,6 +46,7 @@ python build.py --doctor             # what's missing and how to install it
 python build.py --test               # Debug build + ctest
 python build.py --type release       # no validation, no logs
 python build.py --gcc                # GCC instead of clang
+python build.py --mingw --test       # Windows .exe via MinGW-w64; tests run in wine
 python build.py --tidy               # clang-tidy report (build/tidy/tidy.txt)
 python build.py --emit ast,ir,asm    # per-source AST, LLVM IR and assembly
 python build.py --meta               # regenerate include/vkl/meta_generated.hpp
@@ -71,6 +72,12 @@ With `VCPKG_ROOT` set (or vcpkg in `~/.local/share/vcpkg`), `python build.py` in
 add_subdirectory(vkl)                        # or FetchContent
 target_link_libraries(my_app PRIVATE vkl::vkl)
 ```
+
+### Windows (cross-compiled with MinGW-w64)
+
+`python build.py --mingw` builds `.exe` files from Linux with `x86_64-w64-mingw32-g++-posix` (GCC 13 is enough) through `cmake/mingw64.cmake`. With `--test`, ctest runs them in wine, whose `winevulkan` forwards to the host's Vulkan driver. wine needs a display for that; without one, `build.py` uses `xvfb-run`. wine has no Windows validation layer, so the deliberate-mistake checks are reported as `[SKIP]` there, and only there.
+
+Packages (Debian/Ubuntu): `g++-mingw-w64-x86-64-posix wine64 xvfb`.
 
 ### Termux (Android)
 

@@ -20,7 +20,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <print>
+#if __has_include(<print>)
+    #include <print>
+#endif
 #include <span>
 #include <string>
 #include <string_view>
