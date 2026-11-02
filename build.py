@@ -316,6 +316,8 @@ def deps_overrides(deps: Path) -> list[str]:
         "VMA": "VulkanMemoryAllocator",
         "VOLK": "volk",
         "STB": "stb",
+        "SPIRV_HEADERS": "SPIRV-Headers",
+        "SPIRV_TOOLS": "SPIRV-Tools",
         "IMGUI": "imgui",
         "SDL3": "SDL",
     }

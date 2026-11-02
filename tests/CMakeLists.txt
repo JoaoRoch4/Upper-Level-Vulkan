@@ -31,6 +31,15 @@ target_compile_options(vkl_meta_test PRIVATE ${VKL_WARNINGS})
 target_link_libraries(vkl_meta_test PRIVATE vkl::vkl)
 add_test(NAME meta COMMAND vkl_meta_test)
 
+# vkc: create, compile (glslang from PATH), validate, load and run every starter shader
+if(VKL_VKC)
+    add_executable(vkl_example_vkc examples/vkc.cpp)
+    target_compile_options(vkl_example_vkc PRIVATE ${VKL_WARNINGS})
+    target_link_libraries(vkl_example_vkc PRIVATE vkl::vkc)
+    add_test(NAME example_vkc COMMAND vkl_example_vkc)
+    set_tests_properties(example_vkc PROPERTIES TIMEOUT 120)
+endif()
+
 # Cross-compiled (MinGW, run by wine through CMAKE_CROSSCOMPILING_EMULATOR):
 # wine has no Windows validation layer, so the deliberate-mistake checks skip.
 # See tests/common/validation_gate.hpp.

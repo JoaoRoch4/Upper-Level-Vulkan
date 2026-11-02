@@ -36,6 +36,14 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
 - **Ownership**: `ref_ptr` (like `winrt::com_ptr`), `RefSlot` (a global owner that can be replaced from any thread), `unique_ref` (one owner, destroyed at end of scope).
 - **Diagnostics**: `vkl::or_throw(call)` turns a failed result into `vkl::exception`. The report covers the code and its meaning from `vk.xml`, and whether the command is documented to return it. It adds what to do, the thread it happened on (vkl's own are named `vkl-<name>`), then your line and vkl's line, printed as in the source with colors and clickable editor links. The validation messages that came just before, the GPU heaps for memory errors and the call stack follow. Sections with nothing known are left out. On a Windows console it turns on ANSI colors and writes UTF-16, and editor links use `/C:/...` paths. See `docs/diagnosis.png`.
 - **Crash files**: every `vkl::exception` also writes, on the failing thread before unwinding, `vkl-crash-<time>-<pid>.txt` (the report, the last 64 log lines of every thread, process and GPU memory, GPU threads, and the structs involved with the docs read from clang's AST), `.vram.json` (VMA's dump, for GpuMemDumpVis) and a process dump (`.core` through gcore on Linux, `.dmp` through `MiniDumpWriteDump` on Windows). The previous set is deleted first. `VKL_CRASH_DIR` picks the folder (default `vkl-crash/` next to the executable) and turns it on in Release; `VKL_CRASH=0` and `VKL_CRASH_DUMP=0` turn it off.
+- **Shaders (vkc)**: `libvkc.a`, namespace `vkc`. Create a starter file per language (GLSL, HLSL, Slang, OpenCL C, or SPIR-V assembled by SPIRV-Tools), build only what changed (glslang, dxc, slangc or clspv, found in PATH), validate with SPIRV-Tools, and load the result as words or as a `vk::UniqueShaderModule`:
+  ```cpp
+  using namespace vkl::file;
+  auto src = vkc::file<type::glsl>::create("blur", pwd);   // blur.comp.glsl
+  auto spv = src->build();                                  // spv/blur.comp.glsl.spv, validated
+  auto mod = spv->load<vk::ShaderModule>();
+  vkc::build<type::slang>("shaders");  vkc::clean();  vkc::rebuild();
+  ```
 - **Introspection**: `tools/vkl_meta.py` reads clang's AST and generates `meta_generated.hpp`: every `vke` enum by name with its doc comment, and every `VKL_REFLECT` struct's fields with type, default value and doc. All of it is `constexpr`.
 
 ## Building

@@ -16,6 +16,13 @@ else()
 endif()
 option(VKL_BUILD_BENCH "Build the SDL3 + ImGui test bench (needs Wayland)" ${vkl_bench_default})
 option(VKL_REFLECT "Readable introspection example with reflect-cpp (from vcpkg)" OFF)
+# vkc: shader files and compilers. Heavy to build (SPIRV-Tools), and Android never runs Vulkan here
+if(ANDROID)
+    set(vkl_vkc_default OFF)
+else()
+    set(vkl_vkc_default ON)
+endif()
+option(VKL_VKC "vkc: SPIR-V/Slang/GLSL/HLSL/OpenCL files, compilers and SPIRV-Tools (libvkc.a)" ${vkl_vkc_default})
 option(VKL_PCH "Precompiled header for libvkl" ON)
 option(VKL_UNITY "Unity build for libvkl (fewer, bigger translation units)" ON)
 set(VKL_UNITY_BATCH auto CACHE STRING "API sources per unity file: auto (one file per core), 0 (all in one) or N")
@@ -46,6 +53,21 @@ vkl_fetch(volk           zeux/volk                                      aa76c86a
 vkl_fetch(stb            nothings/stb                                   003501f6d7a8668ce8b6d875e34dd97ad0d5d5b5 none)
 FetchContent_MakeAvailable(vulkan_headers vma volk stb)
 
+if(VKL_VKC)
+    # SPIRV-Tools and its headers from the same Vulkan SDK tag (vulkan-sdk-1.4.363.0): they must match
+    vkl_fetch(spirv_headers KhronosGroup/SPIRV-Headers 496543121ce6419f23d6fa5d7194ba66c36212d2 none)
+    vkl_fetch(spirv_tools   KhronosGroup/SPIRV-Tools   ef96ed763b43b59b33b31b362f09a02b729fa1c9 none)
+    FetchContent_MakeAvailable(spirv_headers spirv_tools)
+    # Library only: no spirv-* executables, no tests, no install, our warnings are not theirs
+    set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
+    set(SPIRV_SKIP_TESTS ON CACHE BOOL "" FORCE)
+    set(SKIP_SPIRV_TOOLS_INSTALL ON CACHE BOOL "" FORCE)
+    set(SPIRV_WERROR OFF CACHE BOOL "" FORCE)
+    set(SPIRV-Headers_SOURCE_DIR ${spirv_headers_SOURCE_DIR})   # SPIRV-Tools looks for this exact name
+    # EXCLUDE_FROM_ALL: only what libvkc links (SPIRV-Tools-static) gets built
+    add_subdirectory(${spirv_tools_SOURCE_DIR} ${spirv_tools_BINARY_DIR} EXCLUDE_FROM_ALL SYSTEM)
+endif()
+
 # Strict warnings for our C++ only (the genex keeps C++-only flags away from volk.c)
 set(VKL_WARNINGS
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow
@@ -58,7 +80,7 @@ set(VKL_API_SOURCES
     src/loader.cpp src/debug.cpp src/deletion_queue.cpp src/image_state.cpp src/blit.cpp src/frame.cpp
     src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp src/command_pool.cpp src/texture_factory.cpp
     src/swapchain.cpp src/gpu_queue.cpp src/gpu_thread.cpp src/cmd.cpp src/presenter.cpp src/diagnosis.cpp src/os_thread.cpp
-    src/os_console.cpp src/os_process.cpp src/crash.cpp)
+    src/os_console.cpp src/os_process.cpp src/crash.cpp src/file.cpp)
 
 # Third-party implementations compiled into the same .a, so a consumer links one file:
 # - volk.c: the Vulkan loader (no libvulkan link; it's dlopen'ed at runtime)
@@ -132,10 +154,22 @@ if(VKL_UNITY)
         UNITY_BUILD_BATCH_SIZE ${batch})
 endif()
 
+# ── libvkc.a: shader files, compilers and SPIR-V tools (namespace vkc), on top of libvkl ──
+if(VKL_VKC)
+    add_library(vkc STATIC src/vkc/spirv.cpp src/vkc/tool.cpp src/vkc/build.cpp src/vkc/starter.cpp src/vkc/load.cpp)
+    add_library(vkl::vkc ALIAS vkc)
+    target_link_libraries(vkc PUBLIC vkl PRIVATE SPIRV-Tools-static)   # SPIRV-Tools stays out of vkc's headers
+    target_compile_options(vkc PRIVATE ${VKL_WARNINGS})
+endif()
+
 # ── install: lib/libvkl.a + every header a consumer's #include reaches ──
 include(GNUInstallDirs)
 install(TARGETS vkl ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/vkl DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(VKL_VKC)
+    install(TARGETS vkc ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY include/vkc DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
 install(DIRECTORY ${vulkan_headers_SOURCE_DIR}/include/vulkan ${vulkan_headers_SOURCE_DIR}/include/vk_video
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(FILES ${volk_SOURCE_DIR}/volk.h ${vma_SOURCE_DIR}/include/vk_mem_alloc.h
