@@ -34,7 +34,7 @@ Opções CMake: `VKL_VKC` (libvkc.a com vkc, vkshd e vkpipe + SPIRV-Tools e SPIR
 - `include/vkl/`: API pública. `vk_config.hpp` sempre primeiro (volk + Vulkan-Hpp sem exceções, dispatcher dinâmico).
 - `src/`: implementação; `pch.hpp`; `vma_impl.cpp` e `stb_impl.cpp` têm as metades de implementação (fora do unity e do PCH).
 - `tests/headless/`: 79 verificações sem janela (ctest `headless`).
-- `tests/examples/`: um programa por recurso (`vkl_example_gpu_thread`, `vkl_example_vkc`, `vkl_example_pipe`), também roda no ctest.
+- `tests/examples/`: um programa por recurso (`vkl_example_gpu_thread`, `vkl_example_vkc`, `vkl_example_pipe`; `vkl_triangle`: SDL3 + Presenter + vkpipe, shaders em `tests/examples/triangle/` com hot reload, ctest `display`), também roda no ctest.
 - `tests/bench/`: SDL3 + ImGui em Wayland, N janelas num processo (`--windows N`, padrão 2); `vkl_bench --frames N` sai sozinho, código 2 se a validação reclamou.
 - A biblioteca nunca vê SDL nem ImGui.
 

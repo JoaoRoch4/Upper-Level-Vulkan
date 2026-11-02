@@ -97,6 +97,19 @@ target_link_libraries(imgui PUBLIC vkl::vkl SDL3::SDL3-static)
 add_executable(vkl_bench bench/main.cpp bench/test_screen.cpp)
 target_compile_options(vkl_bench PRIVATE ${VKL_WARNINGS})
 target_link_libraries(vkl_bench PRIVATE vkl::vkl imgui)
+# The hello triangle: SDL3 window + Presenter + vkpipe, shaders compiled from GLSL by vkc, hot reload
+if(VKL_VKC)
+    add_executable(vkl_triangle examples/triangle/main.cpp)
+    target_compile_options(vkl_triangle PRIVATE ${VKL_WARNINGS})
+    target_link_libraries(vkl_triangle PRIVATE vkl::vkc SDL3::SDL3-static)
+    # Sources stay in the repo (edit them there while it runs); the .spv go to the build folder
+    target_compile_definitions(vkl_triangle PRIVATE
+        VKL_TRIANGLE_SOURCES="${CMAKE_CURRENT_SOURCE_DIR}/examples/triangle"
+        VKL_TRIANGLE_SPV="${CMAKE_CURRENT_BINARY_DIR}/triangle-spv")
+    add_test(NAME triangle COMMAND vkl_triangle --frames 60)
+    set_tests_properties(triangle PROPERTIES TIMEOUT 60 LABELS display)
+endif()
+
 # Needs a display (Wayland); skip with: ctest -LE display
 add_test(NAME bench_autopilot COMMAND vkl_bench --frames 60 WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
 set_tests_properties(bench_autopilot PROPERTIES TIMEOUT 120 LABELS display)

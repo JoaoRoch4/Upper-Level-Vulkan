@@ -51,6 +51,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
   vkpipe::use(cmd, **pipe).bind("values", buffer).dispatch(16);
   vkpipe::reload_all();   // once a frame: edited shaders swap in
   ```
+- **Hello triangle**: `tests/examples/triangle/` is the whole stack in ~150 lines: SDL3 window, `Presenter`, GLSL compiled at start-up, a graphics pipeline, a push constant for the rotation. Edit `triangle.frag.glsl` while `vkl_triangle` runs and the next frame uses it (`docs/triangle.png`: before and after such an edit).
 - **Introspection**: `tools/vkl_meta.py` reads clang's AST and generates `meta_generated.hpp`: every `vke` enum by name with its doc comment, and every `VKL_REFLECT` struct's fields with type, default value and doc. All of it is `constexpr`.
 
 ## Building
