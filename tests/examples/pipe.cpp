@@ -1,0 +1,267 @@
+// vkshd + vkpipe end to end, on the GPU:
+//   compute: pipeline and shader objects both double 1000 values, bound by name;
+//   graphics: pipeline and shader objects both draw the full-screen triangle into
+//   an offscreen image, and the pixels are read back and checked;
+//   hot reload (*2 -> *3, then a broken edit that keeps the old code), the disk
+//   cache, and the errors (wrong stage, unknown name, missing binding).
+#include <vkpipe/vkpipe.hpp>
+#include <vkl/cmd.hpp>
+#include <vkl/debug.hpp>
+#include <vkl/gpu_global.hpp>
+#include <vkl/log.hpp>
+#include <vkl/vk_names.hpp>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <numeric>
+#include <string>
+#include <vector>
+
+namespace
+{
+    int failures = 0;
+
+    void expect(bool ok, std::string_view what)
+    {
+        vkl::println("{} {}", ok ? "[PASS]" : "[FAIL]", what);
+        if (!ok) ++failures;
+    }
+
+    template <typename T>
+    auto ok(const vkc::Result<T>& result) -> bool
+    {
+        if (!result) vkl::println("{}", result.error().report());
+        return result.has_value();
+    }
+
+    namespace fs = std::filesystem;
+    using vkc::Stage;
+    using vkl::Layout;
+    using vkl::file::type;
+    constexpr std::uint32_t count = 1000;
+
+    auto make_values() -> vkl::ref_ptr<vkl::GpuBuffer>
+    {
+        auto buffer = vkl::global::alloc->create_buffer({ .size = count * sizeof(std::uint32_t), .usage = vkl::BufferUsage::eStorageBuffer,
+                                                          .memory = vke::Memory::Readback, .name = "pipe test values" });
+        if (!buffer) return {};
+        std::vector<std::uint32_t> values(count);
+        std::iota(values.begin(), values.end(), 1U);
+        std::memcpy((*buffer)->mapped().data(), values.data(), values.size() * sizeof(std::uint32_t));
+        return std::move(*buffer);
+    }
+
+    /** Every value multiplied by 'factor'? */
+    auto multiplied(const vkl::GpuBuffer& buffer, std::uint32_t factor) -> bool
+    {
+        std::vector<std::uint32_t> result(count);
+        std::memcpy(result.data(), buffer.mapped().data(), result.size() * sizeof(std::uint32_t));
+        for (std::uint32_t i = 0; i < count; ++i)
+            if (result[i] != (i + 1) * factor) return false;
+        return true;
+    }
+
+    /** Records one dispatch of 'what' (a pipeline or shader objects) over a fresh buffer; returns the factor seen. */
+    template <typename Program>
+    auto run_compute(const Program& what, std::uint32_t factor) -> bool
+    {
+        auto buffer = make_values();
+        vkl::CmdBuffer cmd;
+        auto recorded = vkpipe::use(cmd, what).bind("values", buffer).dispatch((count + 63) / 64);
+        if (!ok(recorded)) return false;
+        cmd.to_host();
+        return std::move(cmd).run().has_value() && multiplied(*buffer, factor);
+    }
+
+    /**
+     * Draws the starter triangle into a 64x64 RGBA8 image and reads it back.
+     * The fragment shader writes (uv, 0.5, 1), uv = pixel center / 64, so
+     * every pixel's color is known in advance.
+     */
+    template <typename Program>
+    auto run_graphics(const Program& what) -> bool
+    {
+        constexpr vk::Extent2D extent{ 64, 64 };
+        auto image = vkl::global::alloc->create_image({ .extent = extent, .format = vk::Format::eR8G8B8A8Unorm,
+                                                        .usage  = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
+                                                        .name   = "pipe test target" });
+        auto readback = vkl::global::alloc->create_buffer({ .size = extent.width * extent.height * 4, .usage = vkl::BufferUsage::eTransferDst,
+                                                            .memory = vke::Memory::Readback, .name = "pipe test pixels" });
+        if (!image || !readback) return false;
+        const vk::Device device = vkl::global::gpu->device();
+        auto [view_result, view] = device.createImageViewUnique(vk::ImageViewCreateInfo{ {}, (*image)->image(), vk::ImageViewType::e2D,
+                                                                                          vk::Format::eR8G8B8A8Unorm, {}, vkl::color_range });
+        if (view_result != vk::Result::eSuccess) return false;
+
+        vkl::CmdBuffer cmd;
+        cmd.use((*image)->state(), vke::Use::ColorTarget);
+        {
+            const auto scope = cmd.render({ .view = *view, .extent = extent, .clear = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 0.0F } });
+            if (!ok(vkpipe::use(cmd, what).viewport(extent).draw(3))) return false;
+        }
+        cmd.use((*image)->state(), vke::Use::CopySrc);
+        cmd.copyImageToBuffer((*image)->image(), Layout::eCopySrc, (*readback)->buffer(),
+                              vk::BufferImageCopy{ 0, 0, 0, vkl::color_layer, { 0, 0, 0 }, { extent.width, extent.height, 1 } });
+        cmd.to_host();
+        if (!std::move(cmd).run()) return false;
+
+        std::vector<std::uint8_t> pixels(extent.width * extent.height * 4);
+        std::memcpy(pixels.data(), (*readback)->mapped().data(), pixels.size());
+        for (const auto& [x, y] : { std::pair{ 16U, 48U }, std::pair{ 0U, 0U }, std::pair{ 63U, 63U } })
+        {
+            const auto* p      = &pixels[(y * extent.width + x) * 4];
+            const auto  expect_channel = [](std::uint32_t pixel) { return static_cast<int>((static_cast<float>(pixel) + 0.5F) / 64.0F * 255.0F + 0.5F); };
+            const bool  close  = std::abs(p[0] - expect_channel(x)) <= 2 && std::abs(p[1] - expect_channel(y)) <= 2 && std::abs(p[2] - 128) <= 2 && p[3] == 255;
+            if (!close)
+            {
+                vkl::println("       pixel ({}, {}) = {} {} {} {}, expected about {} {} 128 255", x, y, p[0], p[1], p[2], p[3], expect_channel(x), expect_channel(y));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    auto read(const fs::path& path) -> std::string
+    {
+        std::ifstream in{ path };
+        return std::string{ std::istreambuf_iterator<char>{ in }, {} };
+    }
+
+    /** Rewrites a source and moves its time forward: vkc sees a change even within the same second. */
+    void edit(const fs::path& path, const std::string& text)
+    {
+        std::ofstream{ path, std::ios::trunc } << text;
+        fs::last_write_time(path, fs::file_time_type::clock::now() + std::chrono::seconds{ 5 });
+    }
+}
+
+auto main() -> int
+{
+    if (!vkl::global::init(vkl::GpuFactory{}.app_name("vkpipe example"))) return 1;
+    const fs::path dir = fs::temp_directory_path() / "vkl-pipe-test";
+    fs::remove_all(dir);
+    const bool glslang = vkc::find(vkc::tool::glslang).has_value();
+    if (!glslang) vkl::println("[SKIP] GLSL sources (no glslang): only the hand-written SPIR-V runs");
+
+    // ── 1. reflection: the shader knows its bindings, stage and workgroup ──
+    std::optional<vkshd::shader<Stage::compute>> cs;
+    if (glslang)
+    {
+        static_cast<void>(vkc::file<type::glsl>::create("double", dir));
+        auto compiled = vkshd::shader<Stage::compute>::compile(dir / "double.comp.glsl");
+        expect(ok(compiled), "compile: vkc builds, SPIRV-Reflect reads");
+        if (compiled) cs = std::move(*compiled);
+    }
+    else
+    {
+        static_cast<void>(vkc::file<type::spirv>::create("double", dir));
+        auto loaded = vkshd::shader<Stage::compute>::load(dir / "double.spv");
+        expect(ok(loaded), "load: a hand-written .spv, reflected");
+        if (loaded) cs = std::move(*loaded);
+    }
+    if (!cs) return 1;
+    const auto& b = cs->bindings();
+    expect(b.size() == 1 && b[0].named("values") && b[0].set == 0 && b[0].binding == 0 && b[0].type == vk::DescriptorType::eStorageBuffer,
+           "reflection: \"values\", set 0, binding 0, storage buffer");
+    expect(cs->local_size()[0] == 64 && cs->entry() == "main", "reflection: workgroup 64, entry main");
+    auto wrong_stage = vkshd::shader<Stage::vertex>::load(cs->file());
+    expect(!wrong_stage && wrong_stage.error().kind == vkc::ErrorKind::WrongType, "a compute .spv asked as shader<vertex>: WrongType");
+
+    // ── 2. compute: pipeline (with the disk cache) and shader objects, bound by name ──
+    const fs::path cache_file = dir / "pipelines.cache";
+    auto cache = vkpipe::Cache::open(cache_file);
+    expect(ok(cache) && (*cache)->loaded() == 0, "cache: opened cold (no file yet)");
+    auto pipe = vkpipe::pipeline<vkpipe::kind::compute>::create({ .shader = *cs, .cache = cache ? *cache : vkl::ref_ptr<vkpipe::Cache>{} });
+    expect(ok(pipe), "compute pipeline: layout from the reflection");
+    if (pipe) expect(run_compute(**pipe, 2), "compute pipeline: 1000 values doubled");
+
+    if (vkl::global::gpu->shader_objects())
+    {
+        auto objects = vkshd::Objects::compute(*cs);
+        expect(ok(objects) && run_compute(**objects, 2), "shader objects (compute): 1000 values doubled, no pipeline");
+    }
+    else vkl::println("[SKIP] shader objects: VK_EXT_shader_object not on this GPU");
+
+    // ── 3. errors from the recording: unknown name, missing binding, wrong program kind ──
+    if (pipe)
+    {
+        auto buffer = make_values();
+        vkl::CmdBuffer cmd;
+        auto unknown = vkpipe::use(cmd, **pipe).bind("valeus", buffer).dispatch(16);
+        expect(!unknown && unknown.error().message.find("\"values\" (set 0, binding 0") != std::string::npos,
+               "unknown name: the error lists the bindings that exist");
+        auto missing = vkpipe::use(cmd, **pipe).dispatch(16);
+        expect(!missing && missing.error().message.find("never bound") != std::string::npos, "binding left out: refused, nothing recorded");
+        auto as_draw = vkpipe::use(cmd, **pipe).bind("values", buffer).draw(3);
+        expect(!as_draw, "draw() on a compute pipeline: refused");
+    }
+
+    // ── 4. graphics: pipeline and shader objects draw the same pixels ──
+    if (glslang)
+    {
+        static_cast<void>(vkc::file<type::glsl>::create("triangle", dir, { .stage = Stage::vertex }));
+        static_cast<void>(vkc::file<type::glsl>::create("triangle", dir, { .stage = Stage::fragment }));
+        auto vs = vkshd::shader<Stage::vertex>::compile(dir / "triangle.vert.glsl");
+        auto fs = vkshd::shader<Stage::fragment>::compile(dir / "triangle.frag.glsl");
+        expect(ok(vs) && ok(fs), "vertex + fragment: compiled and reflected");
+        if (vs && fs)
+        {
+            auto draw = vkpipe::pipeline<vkpipe::kind::graphics>::create(
+                { .vertex = *vs, .fragment = *fs, .colors = { vk::Format::eR8G8B8A8Unorm }, .cache = cache ? *cache : vkl::ref_ptr<vkpipe::Cache>{} });
+            expect(ok(draw) && run_graphics(**draw), "graphics pipeline (dynamic rendering): every checked pixel right");
+            if (vkl::global::gpu->shader_objects())
+            {
+                auto objects = vkshd::Objects::graphics(*vs, *fs);
+                expect(ok(objects) && run_graphics(**objects), "shader objects (graphics): same pixels, state set at bind");
+            }
+            auto no_viewport = draw ? vkpipe::use(vkl::CmdBuffer{}, **draw).draw(3) : vkc::Result<void>{};
+            expect(!no_viewport, "draw() without viewport(): refused");
+        }
+    }
+
+    // ── 5. hot reload: *2 -> *3 swaps in; a broken edit keeps the running code ──
+    if (glslang && pipe)
+    {
+        const fs::path source  = dir / "double.comp.glsl";
+        const std::string text = read(source);
+        auto unchanged = vkpipe::reload_all();
+        expect(unchanged.reloaded == 0 && unchanged.errors.empty(), "reload_all, nothing edited: nothing rebuilt");
+
+        std::string tripled = text;
+        tripled.replace(tripled.find("*= 2u"), 5, "*= 3u");
+        edit(source, tripled);
+        auto report = vkpipe::reload_all();
+        expect(report.errors.empty() && report.reloaded >= 1, std::format("edited: {} program(s) rebuilt", report.reloaded));
+        expect(run_compute(**pipe, 3), "after reload: the same pipeline object now triples");
+
+        edit(source, tripled + "\nthis is not GLSL\n");
+        auto broken = vkpipe::reload_all();
+        expect(!broken.errors.empty() && broken.errors.front().kind == vkc::ErrorKind::ToolFailed, "broken edit: the compiler error comes back");
+        if (!broken.errors.empty()) vkl::println("{}", broken.errors.front().report());
+        expect(run_compute(**pipe, 3), "broken edit: the old code keeps running");
+        edit(source, text);   // back to *2 for whoever runs this next
+    }
+
+    // ── 6. disk cache: saved, and read back by a second open ──
+    if (cache && *cache)
+    {
+        auto saved = (*cache)->save();
+        expect(ok(saved) && *saved > 0 && fs::file_size(cache_file) == *saved, std::format("cache: {} bytes saved", saved ? *saved : 0));
+        auto again = vkpipe::Cache::open(cache_file);
+        expect(ok(again) && (*again)->loaded() == *saved, "cache: a second open loads them (warm start)");
+    }
+
+    expect(vkl::debug::stats().errors == 0, "zero validation errors through all of it (sync validation on)");
+    cs.reset();   // release before the device goes (it would wait for them otherwise)
+    pipe  = vkc::Result<vkl::ref_ptr<vkpipe::pipeline<vkpipe::kind::compute>>>{};
+    cache = vkc::Result<vkl::ref_ptr<vkpipe::Cache>>{};
+    vkl::global::shutdown();
+    vkl::println("\n{} failure(s)", failures);
+    return failures == 0 ? 0 : 1;
+}

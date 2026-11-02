@@ -34,7 +34,8 @@ namespace vkl
      * A new plain Vulkan handle (sampler, pipeline...) only needs a new entry here:
      * the generic visitor in the .cpp already destroys any of them.
      */
-    using Retired = std::variant<RetiredBuffer, RetiredImage, vk::ImageView>;
+    using Retired = std::variant<RetiredBuffer, RetiredImage, vk::ImageView, vk::Pipeline, vk::PipelineLayout,
+                                 vk::DescriptorSetLayout, vk::DescriptorPool, vk::PipelineCache, vk::ShaderEXT>;
 
     /**
      * Destroys GPU objects only after the GPU is done with them.

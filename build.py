@@ -318,6 +318,7 @@ def deps_overrides(deps: Path) -> list[str]:
         "STB": "stb",
         "SPIRV_HEADERS": "SPIRV-Headers",
         "SPIRV_TOOLS": "SPIRV-Tools",
+        "SPIRV_REFLECT": "SPIRV-Reflect",
         "IMGUI": "imgui",
         "SDL3": "SDL",
     }

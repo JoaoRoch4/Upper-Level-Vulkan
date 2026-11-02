@@ -57,7 +57,9 @@ if(VKL_VKC)
     # SPIRV-Tools and its headers from the same Vulkan SDK tag (vulkan-sdk-1.4.363.0): they must match
     vkl_fetch(spirv_headers KhronosGroup/SPIRV-Headers 496543121ce6419f23d6fa5d7194ba66c36212d2 none)
     vkl_fetch(spirv_tools   KhronosGroup/SPIRV-Tools   ef96ed763b43b59b33b31b362f09a02b729fa1c9 none)
-    FetchContent_MakeAvailable(spirv_headers spirv_tools)
+    # SPIRV-Reflect (same SDK tag): one C file that reads bindings, push constants and stages out of SPIR-V
+    vkl_fetch(spirv_reflect KhronosGroup/SPIRV-Reflect f3e261fda74ca81b44d1941931c6b7b5fe236d0e none)
+    FetchContent_MakeAvailable(spirv_headers spirv_tools spirv_reflect)
     # Library only: no spirv-* executables, no tests, no install, our warnings are not theirs
     set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
     set(SPIRV_SKIP_TESTS ON CACHE BOOL "" FORCE)
@@ -156,10 +158,17 @@ endif()
 
 # ── libvkc.a: shader files, compilers and SPIR-V tools (namespace vkc), on top of libvkl ──
 if(VKL_VKC)
-    add_library(vkc STATIC src/vkc/spirv.cpp src/vkc/tool.cpp src/vkc/build.cpp src/vkc/starter.cpp src/vkc/load.cpp)
+    # vkc (files, compilers), vkshd (shaders, reflection, shader objects), vkpipe (pipelines, binding by name)
+    add_library(vkc STATIC
+        src/vkc/spirv.cpp src/vkc/tool.cpp src/vkc/build.cpp src/vkc/starter.cpp src/vkc/load.cpp
+        src/vkshd/shader.cpp src/vkshd/layout.cpp src/vkshd/objects.cpp src/vkshd/reload.cpp
+        src/vkpipe/pipeline.cpp src/vkpipe/bound.cpp src/vkpipe/cache.cpp
+        ${spirv_reflect_SOURCE_DIR}/spirv_reflect.c)
     add_library(vkl::vkc ALIAS vkc)
     target_link_libraries(vkc PUBLIC vkl PRIVATE SPIRV-Tools-static)   # SPIRV-Tools stays out of vkc's headers
+    target_include_directories(vkc SYSTEM PRIVATE ${spirv_reflect_SOURCE_DIR})   # and so does SPIRV-Reflect
     target_compile_options(vkc PRIVATE ${VKL_WARNINGS})
+    set_source_files_properties(${spirv_reflect_SOURCE_DIR}/spirv_reflect.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
 # ── install: lib/libvkl.a + every header a consumer's #include reaches ──
@@ -168,7 +177,7 @@ install(TARGETS vkl ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/vkl DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 if(VKL_VKC)
     install(TARGETS vkc ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    install(DIRECTORY include/vkc DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(DIRECTORY include/vkc include/vkshd include/vkpipe DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()
 install(DIRECTORY ${vulkan_headers_SOURCE_DIR}/include/vulkan ${vulkan_headers_SOURCE_DIR}/include/vk_video
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

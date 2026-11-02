@@ -44,6 +44,13 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
   auto mod = spv->load<vk::ShaderModule>();
   vkc::build<type::slang>("shaders");  vkc::clean();  vkc::rebuild();
   ```
+- **Shaders and pipelines (vkshd, vkpipe)**: shaders reflect themselves (SPIRV-Reflect), so pipeline layouts are never written by hand; resources are bound by name, descriptor sets are managed per recording; compute and graphics (dynamic rendering) pipelines, or `VK_EXT_shader_object` with no pipeline at all; a disk pipeline cache; hot reload of edited sources:
+  ```cpp
+  auto cs   = vkshd::shader<vkc::Stage::compute>::compile("double.comp.glsl");
+  auto pipe = vkpipe::pipeline<vkpipe::kind::compute>::create({ .shader = *cs, .cache = *vkpipe::Cache::open() });
+  vkpipe::use(cmd, **pipe).bind("values", buffer).dispatch(16);
+  vkpipe::reload_all();   // once a frame: edited shaders swap in
+  ```
 - **Introspection**: `tools/vkl_meta.py` reads clang's AST and generates `meta_generated.hpp`: every `vke` enum by name with its doc comment, and every `VKL_REFLECT` struct's fields with type, default value and doc. All of it is `constexpr`.
 
 ## Building

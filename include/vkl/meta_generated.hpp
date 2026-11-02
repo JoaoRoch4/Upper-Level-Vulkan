@@ -37,13 +37,14 @@ namespace vkl::meta
     };
 
     template <>
-    inline constexpr auto enum_info<vke::Ext> = EnumInfo<vke::Ext, 4>{
+    inline constexpr auto enum_info<vke::Ext> = EnumInfo<vke::Ext, 5>{
         "vke::Ext", "Extensions this engine knows. The enum is the API; the spec string is a detail.",
         { {
             { vke::Ext::Swapchain, "Swapchain", "" },
             { vke::Ext::DebugUtils, "DebugUtils", "" },
             { vke::Ext::LayerSettings, "LayerSettings", "" },
             { vke::Ext::ValidationFeatures, "ValidationFeatures", "" },
+            { vke::Ext::ShaderObject, "ShaderObject", "VK_EXT_shader_object: draw and dispatch with shaders bound as state, no pipeline" },
         } },
     };
 

@@ -38,6 +38,13 @@ if(VKL_VKC)
     target_link_libraries(vkl_example_vkc PRIVATE vkl::vkc)
     add_test(NAME example_vkc COMMAND vkl_example_vkc)
     set_tests_properties(example_vkc PROPERTIES TIMEOUT 120)
+
+    # vkshd + vkpipe: reflection, compute and graphics by pipeline and by shader object, hot reload, cache
+    add_executable(vkl_example_pipe examples/pipe.cpp)
+    target_compile_options(vkl_example_pipe PRIVATE ${VKL_WARNINGS})
+    target_link_libraries(vkl_example_pipe PRIVATE vkl::vkc)
+    add_test(NAME example_pipe COMMAND vkl_example_pipe)
+    set_tests_properties(example_pipe PROPERTIES TIMEOUT 120)
 endif()
 
 # Cross-compiled (MinGW, run by wine through CMAKE_CROSSCOMPILING_EMULATOR):

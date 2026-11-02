@@ -13,12 +13,12 @@ namespace vkc::detail
         constexpr std::string_view glsl_compute = R"(#version 460
 // Doubles every value of a uint buffer (set 0, binding 0); dispatch ceil(count / 64) groups
 layout(local_size_x = 64) in;
-layout(set = 0, binding = 0) buffer Data { uint values[]; };
+layout(set = 0, binding = 0) buffer Values { uint v[]; } values;   // "values": vkpipe binds by this name
 
 void main()
 {
     const uint i = gl_GlobalInvocationID.x;
-    if (i < values.length()) values[i] *= 2u;
+    if (i < values.v.length()) values.v[i] *= 2u;
 }
 )";
 

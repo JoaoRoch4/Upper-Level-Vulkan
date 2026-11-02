@@ -147,6 +147,14 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 - `GpuThread::assign(lambda ou função, período)`: troca o bloco de código que a thread roda a cada passada; a troca acontece entre duas passadas e o corpo antigo (com as capturas) morre no worker. Aceita `void(GpuThread&)` e `void()`, inclusive `void(*)()`. Não capture o próprio `ref_ptr` no corpo (ciclo).
 - Último `ref_ptr` solto no próprio worker (num `done` ou no corpo): `RefCounted` chama `T::destroy(p)` se existir; o do `GpuThread` entrega a destruição a uma thread que faz o join (sem isso: `std::system_error: Resource deadlock avoided`, provado).
 
+## Shaders e pipelines (vkc, vkshd, vkpipe)
+
+- Fonte de shader é arquivo do vkc (`blur.comp.glsl`: o estágio vai no nome); `vkshd::shader<Stage>::compile` lembra o fonte para o hot reload.
+- Nenhum layout à mão: `vkshd::Layout` sai da reflexão. Recurso novo no shader = só o `bind("nome", ...)` novo.
+- Gravar sempre por `vkpipe::use(cmd, prog)...dispatch/draw` e checar o `Result`: ele aloca os sets, segura pool e programa no `keep` e recusa binding esquecido.
+- Shader object e pipeline têm a mesma interface de gravação; o estado de raster do shader object vem do `DrawState` e é todo setado no bind.
+- Objeto que segura `vk::ShaderModule`/pipeline segura também o `GpuContext` (senão morre depois do device).
+
 ## Ferramentas
 
 - `build.py`: clang mais novo por padrão (`--gcc` para GCC), `compile_commands.json` linkado na raiz, `--emit ast,ir,asm` (refaz o comando exato de cada .cpp, sem unity, `-g0`), `--tidy` (configure próprio sem PCH: .pch de um clang não abre em outro clang-tidy), `--setup-vcpkg` + `vcpkg.json` (reflect-cpp, só para o exemplo).

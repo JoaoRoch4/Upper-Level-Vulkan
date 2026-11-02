@@ -21,6 +21,7 @@ namespace vke
         DebugUtils,
         LayerSettings,
         ValidationFeatures,
+        ShaderObject,   ///< VK_EXT_shader_object: draw and dispatch with shaders bound as state, no pipeline
     };
 
     enum class Layer : std::uint8_t
@@ -110,6 +111,7 @@ namespace vkl
             // We keep it on purpose, only as the fallback for older validation layers,
             // so the literal is spelled here instead of silencing the warning everywhere
             case vke::Ext::ValidationFeatures: return "VK_EXT_validation_features";
+            case vke::Ext::ShaderObject:       return vk::EXTShaderObjectExtensionName;
         }
         std::unreachable();
     }

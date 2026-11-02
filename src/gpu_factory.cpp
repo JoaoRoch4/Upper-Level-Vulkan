@@ -130,7 +130,7 @@ namespace vkl
 {
     GpuContext::GpuContext(Key, vk::UniqueInstance instance, vk::UniqueDebugUtilsMessengerEXT messenger,
                            vk::PhysicalDevice gpu, vk::UniqueDevice device,
-                           vke::Api api, vke::Vendor vendor, std::uint32_t queue_family) noexcept
+                           vke::Api api, vke::Vendor vendor, std::uint32_t queue_family, bool shader_objects) noexcept
         : instance_{ std::move(instance) }
         , messenger_{ std::move(messenger) }
         , gpu_{ gpu }
@@ -141,6 +141,7 @@ namespace vkl
         , api_{ api }
         , vendor_{ vendor }
         , queue_family_{ queue_family }
+        , shader_objects_{ shader_objects }
     {
     }
 
@@ -278,11 +279,24 @@ namespace vkl
         features13.dynamicRendering = vk::True;   // render without VkRenderPass objects
         features13.synchronization2 = vk::True;   // saner barrier API
 
+        // Shader objects when the GPU has them (lavapipe, NVIDIA, AMD and Intel on Mesa): vkshd::Objects needs them,
+        // nothing else does, so a GPU without them still gets a device
+        const auto [ext_result, device_exts] = best->gpu.enumerateDeviceExtensionProperties();
+        const bool shader_objects = best->api >= vke::Api::v1_3 && ext_result == vk::Result::eSuccess
+                                 && contains(device_exts, Ext::ShaderObject);
+        vk::PhysicalDeviceShaderObjectFeaturesEXT shader_object_features{};
+        shader_object_features.shaderObject = vk::True;
+        if (shader_objects) features12.pNext = &shader_object_features;
+
+        std::vector<const char*> device_extensions;
+        if (present_) device_extensions.push_back(name(Ext::Swapchain));
+        if (shader_objects) device_extensions.push_back(name(Ext::ShaderObject));
+
         vk::DeviceCreateInfo device_info{ {}, queue_info };
         // Only chain what the GPU knows; 1.2 is the floor (to_api rejects older)
         if (best->api >= vke::Api::v1_3) device_info.setPNext(&features13);
         else device_info.setPNext(&features12);
-        if (present_) device_info.setPEnabledExtensionNames(ext_names<Ext::Swapchain>);
+        device_info.setPEnabledExtensionNames(device_extensions);
 
         auto [dev_result, device] = best->gpu.createDeviceUnique(device_info);
         if (dev_result != vk::Result::eSuccess)
@@ -295,10 +309,10 @@ namespace vkl
         const auto props = best->gpu.getProperties();
         debug::name(*device, device->getQueue(best->queue, 0), "queue (family {})", best->queue);
         debug::name(*device, *device, "device: {}", std::string_view{ props.deviceName.data() });
-        APP_LOG("[gpu] {} | Vulkan {} | queue {}", std::string_view{ props.deviceName.data() },
-                version(best->api), best->queue);
+        APP_LOG("[gpu] {} | Vulkan {} | queue {}{}", std::string_view{ props.deviceName.data() },
+                version(best->api), best->queue, shader_objects ? " | shader objects" : "");
 
         return make_ref<GpuContext>(GpuContext::Key{}, std::move(instance), std::move(messenger), best->gpu,
-                                    std::move(device), best->api, to_vendor(props.vendorID), best->queue);
+                                    std::move(device), best->api, to_vendor(props.vendorID), best->queue, shader_objects);
     }
 }

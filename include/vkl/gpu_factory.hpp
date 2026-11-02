@@ -81,7 +81,7 @@ namespace vkl
 
         GpuContext(Key, vk::UniqueInstance instance, vk::UniqueDebugUtilsMessengerEXT messenger,
                    vk::PhysicalDevice gpu, vk::UniqueDevice device,
-                   vke::Api api, vke::Vendor vendor, std::uint32_t queue_family) noexcept;
+                   vke::Api api, vke::Vendor vendor, std::uint32_t queue_family, bool shader_objects) noexcept;
 
         [[nodiscard]] auto instance() const noexcept -> vk::Instance { return instance_.get(); }
         [[nodiscard]] auto gpu() const noexcept -> vk::PhysicalDevice { return gpu_; }
@@ -89,6 +89,8 @@ namespace vkl
         [[nodiscard]] auto api() const noexcept -> vke::Api { return api_; }
         [[nodiscard]] auto vendor() const noexcept -> vke::Vendor { return vendor_; }
         [[nodiscard]] auto queue_family() const noexcept -> std::uint32_t { return queue_family_; }
+        /** VK_EXT_shader_object is on: vkshd::Objects can bind shaders without pipelines. */
+        [[nodiscard]] auto shader_objects() const noexcept -> bool { return shader_objects_; }
         [[nodiscard]] auto deletion() noexcept -> DeletionQueue& { return deletion_; }
         [[nodiscard]] auto queue() noexcept -> GpuQueue& { return queue_; }
         [[nodiscard]] auto cmd_cache() noexcept -> CmdCache& { return cmd_cache_; }
@@ -107,6 +109,7 @@ namespace vkl
         vke::Api           api_;
         vke::Vendor        vendor_;
         std::uint32_t      queue_family_;
+        bool               shader_objects_;
     };
 
     class GpuFactory
