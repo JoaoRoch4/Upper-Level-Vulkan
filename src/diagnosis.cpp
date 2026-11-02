@@ -9,7 +9,8 @@
 #include <format>
 #include <fstream>
 #include <string>
-#include <unistd.h>   // isatty
+#include <vkl/os_console.hpp>
+#include <vkl/os_thread.hpp>
 #if defined(__cpp_lib_stacktrace)
     #include <stacktrace>
 #endif
@@ -116,19 +117,35 @@ namespace
         }
     };
 
-    /** The editor URL for a file position: $VKL_EDITOR_URL with {file} {line} {column}, VS Code by default. */
-    auto editor_url(std::string_view file, std::uint32_t line, std::uint32_t column) -> std::string
+    /**
+     * True for a path the editor can open: POSIX "/..." or Windows "C:\\..." /
+     * "C:/...". Relative ones (and the "??" of frames without debug info) aren't.
+     */
+    constexpr auto absolute_path(std::string_view file) noexcept -> bool
     {
-        const char* custom  = std::getenv("VKL_EDITOR_URL");   // NOLINT: read once per report, not shared state
-        std::string pattern = custom != nullptr ? custom : "vscode://file{file}:{line}:{column}"   /* absolute {file} starts with / */;
-        const auto  put     = [&pattern](std::string_view key, const std::string& value) {
-            for (auto at = pattern.find(key); at != std::string::npos; at = pattern.find(key, at + value.size()))
-                pattern.replace(at, key.size(), value);
-        };
-        put("{file}", std::string{ file });
-        put("{line}", std::to_string(line));
-        put("{column}", std::to_string(std::max<std::uint32_t>(column, 1)));
-        return pattern;
+        if (file.starts_with('/')) return true;
+        const auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+        return file.size() > 2 && letter(file[0]) && file[1] == ':' && (file[2] == '\\' || file[2] == '/');
+    }
+    static_assert(absolute_path("/home/a.cpp") && absolute_path("C:\\src\\a.cpp") && absolute_path("d:/a.cpp"));
+    static_assert(!absolute_path("a.cpp") && !absolute_path("??") && !absolute_path(""));
+
+    /** A file path as a URL path: forward slashes, "/C:/..." for drives, unsafe bytes as %XX. */
+    auto url_path(std::string_view file) -> std::string
+    {
+        std::string out;
+        out.reserve(file.size() + 8);
+        if (!file.starts_with('/') && !file.starts_with('\\')) out += '/';   // vscode://file + /C:/x
+        for (const char c : file)
+        {
+            const auto byte = static_cast<unsigned char>(c);
+            // RFC 3986 unreserved + path separators stay; ':' too (drive letter). UTF-8 bytes get escaped.
+            const bool keep = std::isalnum(byte) != 0 || std::string_view{ "-._~/:" }.find(c) != std::string_view::npos;
+            if (c == '\\') out += '/';
+            else if (keep) out += c;
+            else out += std::format("%{:02X}", byte);
+        }
+        return out;
     }
 
     /** OSC 8 hyperlink: terminals that support it (VS Code's, Konsole, kitty, WezTerm) make it clickable. */
@@ -137,6 +154,8 @@ namespace
         if (!style.on) return std::string{ text };
         return std::format("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", url, text);
     }
+
+    using vkl::detail::editor_url;
 
     /** A tiny C++ highlighter for one line: comments, strings, numbers, keywords, calls, namespaces. */
     auto highlight(const Style& style, std::string_view line) -> std::string
@@ -303,6 +322,20 @@ namespace vkl
 
     namespace detail
     {
+        auto editor_url(std::string_view file, std::uint32_t line, std::uint32_t column) -> std::string
+        {
+            const char* custom  = std::getenv("VKL_EDITOR_URL");   // NOLINT: read once per report, not shared state
+            std::string pattern = custom != nullptr ? custom : "vscode://file{file}:{line}:{column}";
+            const auto  put     = [&pattern](std::string_view key, const std::string& value) {
+                for (auto at = pattern.find(key); at != std::string::npos; at = pattern.find(key, at + value.size()))
+                    pattern.replace(at, key.size(), value);
+            };
+            put("{file}", url_path(file));
+            put("{line}", std::to_string(line));
+            put("{column}", std::to_string(std::max<std::uint32_t>(column, 1)));
+            return pattern;
+        }
+
         auto fail(vk::Result code, std::string_view command, std::source_location where) -> std::unexpected<vk::Result>
         {
             t_failure = Failure{ code, command, where };
@@ -327,24 +360,27 @@ namespace vkl
             for (const std::stacktrace_entry& e : std::stacktrace::current(2))   // skip make_exception + or_throw
             {
                 // Only frames with real source: libc's start-up frames say nothing about the error
-                if (!e.source_file().starts_with('/')) continue;
+                if (!absolute_path(e.source_file())) continue;
                 stack.push_back({ e.description(), e.source_file(), static_cast<std::uint32_t>(e.source_line()) });
                 if (stack.size() == 16) break;
             }
 #endif
-            return exception{ diagnose(code, inside ? inside->command : std::string_view{}), call, inside,
+            // Read now, on the throwing thread: by the time someone prints the report it may be another
+            ThreadInfo thread{ os::current_thread_name(), os::current_thread_id() };
+            return exception{ diagnose(code, inside ? inside->command : std::string_view{}), call, inside, std::move(thread),
                               debug::take_recent(), is_memory_error(code) ? heap_lines() : std::vector<std::string>{},
                               std::move(stack) };
         }
     }
 
-    exception::exception(Diagnosis diagnosis, std::source_location call, std::optional<Failure> inside,
+    exception::exception(Diagnosis diagnosis, std::source_location call, std::optional<Failure> inside, ThreadInfo thread,
                          std::vector<std::string> validation, std::vector<std::string> heap, std::vector<Frame> stack)
         : std::runtime_error{ std::format("{} ({}) at {}:{}", diagnosis.name.empty() ? vk::to_string(diagnosis.code) : std::string{ diagnosis.name },
                                           vke::to_string(diagnosis.severity), call.file_name(), call.line()) }
         , diagnosis_{ diagnosis }
         , call_{ call }
         , inside_{ std::move(inside) }
+        , thread_{ std::move(thread) }
         , validation_{ std::move(validation) }
         , heap_{ std::move(heap) }
         , stack_{ std::move(stack) }
@@ -389,6 +425,11 @@ namespace vkl
                                   : std::format("{} does NOT list this code (vk.xml): a bug or a driver problem", d.command));
         }
         row("do", d.action);
+        // vkl's own threads stand out (cyan): a failure on a worker is a different bug than one on main
+        const bool ours = thread_.name.starts_with(os::thread_prefix);
+        row("thread", thread_.name.empty() ? std::format("id {}", thread_.id)
+                                           : std::format("{}  {}", ours ? s.wrap("36", thread_.name) : thread_.name,
+                                                         s.wrap("90", std::format("id {}", thread_.id))));
 
         place("your code", call_.file_name(), call_.line(), call_.column(), call_.function_name());
         if (inside_) place("inside vkl", inside_->where.file_name(), inside_->where.line(), inside_->where.column(),
@@ -422,8 +463,9 @@ namespace vkl
     {
         const char* force   = std::getenv("VKL_COLOR");    // NOLINT: read once per print
         const bool  no_color = std::getenv("NO_COLOR") != nullptr;   // NOLINT: https://no-color.org
-        const bool  styled   = (force != nullptr && std::string_view{ force } == "always")
-                         || (!no_color && isatty(fileno(stream)) != 0);
-        std::fputs(report(styled).c_str(), stream);
+        const bool  wanted   = (force != nullptr && std::string_view{ force } == "always")
+                           || (!no_color && os::is_terminal(stream));
+        // enable_ansi only when styling: it switches a Windows console into VT mode
+        os::write_text(stream, report(wanted && os::enable_ansi(stream)));
     }
 }

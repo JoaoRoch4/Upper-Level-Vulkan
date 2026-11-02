@@ -57,7 +57,8 @@ set(VKL_WARNINGS
 set(VKL_API_SOURCES
     src/loader.cpp src/debug.cpp src/deletion_queue.cpp src/image_state.cpp src/blit.cpp src/frame.cpp
     src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp src/command_pool.cpp src/texture_factory.cpp
-    src/swapchain.cpp src/gpu_queue.cpp src/gpu_thread.cpp src/cmd.cpp src/presenter.cpp src/diagnosis.cpp src/os_thread.cpp)
+    src/swapchain.cpp src/gpu_queue.cpp src/gpu_thread.cpp src/cmd.cpp src/presenter.cpp src/diagnosis.cpp src/os_thread.cpp
+    src/os_console.cpp)
 
 # Third-party implementations compiled into the same .a, so a consumer links one file:
 # - volk.c: the Vulkan loader (no libvulkan link; it's dlopen'ed at runtime)
@@ -96,6 +97,9 @@ set_source_files_properties(${VKL_THIRD_PARTY_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-w"
     SKIP_PRECOMPILE_HEADERS ON
     SKIP_UNITY_BUILD_INCLUSION ON)
+
+# Per-OS files include <windows.h> on Windows: its macros (min, max, near) stay in their own unit
+set_source_files_properties(src/os_thread.cpp src/os_console.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
 if(VKL_PCH)
     # C++ only: volk.c is C and must not receive a C++ precompiled header

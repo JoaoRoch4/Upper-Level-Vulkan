@@ -6,6 +6,9 @@
 
 #if defined(_WIN32)
     #define WIN32_LEAN_AND_MEAN
+    #ifndef NOMINMAX   // MinGW's libstdc++ already defines it
+        #define NOMINMAX
+    #endif
     #include <windows.h>   // SetThreadDescription (Windows 10 1607+), GetCurrentThreadId
 #else
     #include <pthread.h>   // pthread_setname_np
@@ -47,6 +50,32 @@ namespace vkl::os
 #else
         const std::string name{ full_name.substr(0, max_thread_name) };   // longer fails with ERANGE
         static_cast<void>(pthread_setname_np(pthread_self(), name.c_str()));
+#endif
+    }
+
+    auto current_thread_name() -> std::string
+    {
+#if defined(_WIN32)
+        // Same reason as SetThreadDescription above: not in MinGW's headers, absent before Windows 10 1607
+        using GetDescription                 = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+        static const auto get_description = [] {
+            const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+            return kernel != nullptr ? std::bit_cast<GetDescription>(GetProcAddress(kernel, "GetThreadDescription")) : nullptr;
+        }();
+        if (get_description == nullptr) return {};
+        PWSTR wide = nullptr;
+        if (FAILED(get_description(GetCurrentThread(), &wide)) || wide == nullptr) return {};
+        // UTF-16 -> UTF-8: ask for the size, then convert (the size includes the NUL)
+        const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+        std::string name(static_cast<std::size_t>(std::max(bytes, 0)), '\0');
+        if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, wide, -1, name.data(), bytes, nullptr, nullptr);
+        if (!name.empty()) name.pop_back();   // the converted NUL
+        LocalFree(wide);   // the API allocated it with LocalAlloc
+        return name;
+#else
+        std::array<char, max_thread_name + 1> buffer{};   // the kernel's 16 bytes, NUL included
+        if (pthread_getname_np(pthread_self(), buffer.data(), buffer.size()) != 0) return {};
+        return std::string{ buffer.data() };
 #endif
     }
 

@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <deque>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <span>
 #include <string_view>
@@ -18,9 +18,64 @@ namespace
     std::atomic<std::uint32_t> g_errors{ 0 };
     std::atomic<std::uint32_t> g_warnings{ 0 };
 
-    // Per thread: a failure is explained by the messages of the thread that failed
-    constexpr std::size_t recent_limit = 4;
-    thread_local std::deque<std::string> t_recent;   // NOLINT: deliberately per-thread state
+    /**
+     * The last few validation messages of one thread, in fixed storage.
+     *
+     * Trivially destructible on purpose: a thread_local with a destructor
+     * crashes at thread exit with MinGW's static libstdc++ (GCC 13: the
+     * destructor runs after emutls freed the block; reproduced with a bare
+     * thread_local std::deque<std::string> under wine). No destructor, nothing
+     * to run late. It also keeps the validation callback allocation-free.
+     */
+    class RecentRing
+    {
+    public:
+        static constexpr std::size_t lines = 4;
+        static constexpr std::size_t width = 400;   // "VUID-...: " + up to 300 chars of message
+
+        void push(std::string_view id, std::string_view text) noexcept
+        {
+            Line& line = lines_[next_];
+            line.size  = 0;
+            for (const std::string_view part : { id, std::string_view{ ": " }, text })
+            {
+                const std::size_t room = std::min(part.size(), width - line.size);
+                std::ranges::copy(part.substr(0, room), line.text.begin() + static_cast<std::ptrdiff_t>(line.size));
+                line.size += room;
+            }
+            next_  = (next_ + 1) % lines;
+            count_ = std::min(count_ + 1, lines);
+        }
+
+        /** Oldest first, then empty. */
+        auto take() -> std::vector<std::string>
+        {
+            std::vector<std::string> out;
+            out.reserve(count_);
+            for (std::size_t i = 0; i < count_; ++i)
+            {
+                const Line& line = lines_[(next_ + lines - count_ + i) % lines];
+                out.emplace_back(line.text.data(), line.size);
+            }
+            count_ = 0;
+            return out;
+        }
+
+    private:
+        struct Line
+        {
+            std::array<char, width> text{};
+            std::size_t             size{ 0 };
+        };
+        std::array<Line, lines> lines_{};
+        std::size_t             next_{ 0 };
+        std::size_t             count_{ 0 };
+    };
+    static_assert(std::is_trivially_destructible_v<RecentRing>, "see RecentRing: no thread_local destructors");
+
+    // Per thread: a failure is explained by the messages of the thread that failed.
+    // constinit: constant-initialized, so no constructor runs at thread start either
+    constinit thread_local RecentRing t_recent;   // NOLINT: deliberately per-thread state
 
     /**
      * Message IDs muted at compile time (VkDebugUtilsMessengerCallbackDataEXT::messageIdNumber).
@@ -63,8 +118,7 @@ namespace
             std::string_view       text = data->pMessage != nullptr ? data->pMessage : "";
             // The layer's text is "header | MessageID = 0x... | the actual message": keep the last part
             if (const auto bar = text.rfind(" | "); bar != std::string_view::npos) text = text.substr(bar + 3);
-            t_recent.push_back(std::string{ id } + ": " + std::string{ text.substr(0, 300) });
-            if (t_recent.size() > recent_limit) t_recent.pop_front();
+            t_recent.push(id, text.substr(0, 300));
         }
         catch (...)   // noexcept callback: losing a diagnostic line beats terminating
         {
@@ -97,9 +151,7 @@ namespace vkl::debug
 
     auto take_recent() -> std::vector<std::string>
     {
-        std::vector<std::string> out{ std::make_move_iterator(t_recent.begin()), std::make_move_iterator(t_recent.end()) };
-        t_recent.clear();
-        return out;
+        return t_recent.take();
     }
 
     auto messenger_info() noexcept -> vk::DebugUtilsMessengerCreateInfoEXT

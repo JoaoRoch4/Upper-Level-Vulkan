@@ -67,8 +67,23 @@ namespace vkl
         std::source_location where;     ///< The line in vkl's source that saw the error
     };
 
+    /** The thread an exception was thrown on: vkl's are "vkl-<name>" (see os_thread.hpp). */
+    struct ThreadInfo
+    {
+        std::string   name;   ///< Empty when the OS can't tell
+        std::uint64_t id;     ///< Kernel id, as debuggers show it
+    };
+
     namespace detail
     {
+        /**
+         * The editor link for a source position: $VKL_EDITOR_URL with {file}
+         * {line} {column}, vscode://file{file}:{line}:{column} by default.
+         * {file} becomes URL-safe: '\\' -> '/', a leading '/' before a drive
+         * letter (C:/...), spaces and other unsafe bytes as %XX.
+         */
+        [[nodiscard]] auto editor_url(std::string_view file, std::uint32_t line, std::uint32_t column) -> std::string;
+
         /**
          * Records a failure for this thread and returns it as std::unexpected:
          *     if (failed(r)) return detail::fail(r, "vkCreateFence");
@@ -101,12 +116,13 @@ namespace vkl
             std::uint32_t  line;
         };
 
-        exception(Diagnosis diagnosis, std::source_location call, std::optional<Failure> inside,
+        exception(Diagnosis diagnosis, std::source_location call, std::optional<Failure> inside, ThreadInfo thread,
                   std::vector<std::string> validation, std::vector<std::string> heap, std::vector<Frame> stack);
 
         [[nodiscard]] auto diagnosis() const noexcept -> const Diagnosis& { return diagnosis_; }
         [[nodiscard]] auto call() const noexcept -> const std::source_location& { return call_; }
         [[nodiscard]] auto inside() const noexcept -> const std::optional<Failure>& { return inside_; }
+        [[nodiscard]] auto thread() const noexcept -> const ThreadInfo& { return thread_; }
         [[nodiscard]] auto validation() const noexcept -> const std::vector<std::string>& { return validation_; }
 
         /**
@@ -116,13 +132,18 @@ namespace vkl
          */
         [[nodiscard]] auto report(bool styled) const -> std::string;
 
-        /** Prints report(); styled when 'stream' is a terminal and NO_COLOR is unset (VKL_COLOR=always forces it). */
+        /**
+         * Prints report(); styled when 'stream' is a terminal and NO_COLOR is
+         * unset (VKL_COLOR=always forces it). On a Windows console it turns on
+         * ANSI escapes and writes UTF-16, so colors and box characters show.
+         */
         void print(std::FILE* stream = stderr) const;
 
     private:
         Diagnosis                diagnosis_;
         std::source_location     call_;
         std::optional<Failure>   inside_;
+        ThreadInfo               thread_;
         std::vector<std::string> validation_;
         std::vector<std::string> heap_;
         std::vector<Frame>       stack_;

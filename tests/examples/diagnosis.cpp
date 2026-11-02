@@ -6,8 +6,10 @@
 #include "../common/validation_gate.hpp"
 #include <vkl/gpu_global.hpp>
 #include <vkl/vk_names.hpp>
+#include <vkl/os_thread.hpp>
 #include <source_location>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -77,6 +79,34 @@ auto main() -> int
     expect(lost.listed == false && lost.severity == vke::Severity::Fatal, "DEVICE_LOST from vkCreateBuffer: NOT listed");
     const auto bare = vkl::diagnose(vk::Result::eTimeout);
     expect(!bare.listed.has_value() && bare.severity == vke::Severity::Status, "no command: the listed check is skipped");
+
+    // ── 4. the thread: a failure on one of vkl's workers names it ──
+    {
+        vkl::ThreadInfo seen{};
+        std::string     report;
+        std::thread     worker{ [&] {
+            vkl::os::name_current_thread(vkl::os::thread_name("diag-worker"));
+            try
+            {
+                [[maybe_unused]] auto buffer = vkl::or_throw(alloc->create_buffer({ .size = 0, .usage = BufferUsage::eTransferDst, .name = "empty" }));
+            }
+            catch (const vkl::exception& e)
+            {
+                seen   = e.thread();
+                report = e.report(false);
+            }
+        } };
+        worker.join();
+        expect(seen.name == vkl::os::thread_name("diag-worker"), "thread: the worker's vkl- name, read from the OS");
+        expect(seen.id != 0 && seen.id != vkl::os::current_thread_id(), "thread: the worker's id, not main's");
+        expect(report.find("thread") != std::string::npos && report.find(seen.name) != std::string::npos,
+               "thread: printed in the report");
+    }
+
+    // ── 5. editor links: Windows paths become URL paths ──
+    expect(vkl::detail::editor_url("/home/joao/a.cpp", 7, 3) == "vscode://file/home/joao/a.cpp:7:3", "link: POSIX path as is");
+    expect(vkl::detail::editor_url("C:\\src\\my file.cpp", 3, 0) == "vscode://file/C:/src/my%20file.cpp:3:1",
+           "link: C:\\ path -> /C:/ with forward slashes, space as %20, column at least 1");
 
     vkl::global::shutdown();
     vkl::println("\n{} failure(s)", failures);

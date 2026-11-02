@@ -32,6 +32,13 @@ namespace vkl::os
     /** Names the calling thread (pthread_setname_np / SetThreadDescription). Best effort, never fails loudly. */
     void name_current_thread(std::string_view full_name) noexcept;
 
+    /**
+     * The calling thread's name as the OS has it (pthread_getname_np /
+     * GetThreadDescription); empty when it has none or the OS can't tell.
+     * Unnamed threads on Linux report the process name, as `top -H` shows.
+     */
+    [[nodiscard]] auto current_thread_name() -> std::string;
+
     /** The kernel's id for the calling thread, as debuggers show it (gettid / GetCurrentThreadId). */
     [[nodiscard]] auto current_thread_id() noexcept -> std::uint64_t;
 }
