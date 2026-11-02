@@ -41,6 +41,7 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
   - `eAll` no fim do Present → `SYNC-HAZARD-PRESENT-AFTER-WRITE`.
 - Windows por MinGW-w64 13 + wine 9 (`build.py --mingw --test`): 4/4 no ctest, sobre o lavapipe do host via winevulkan; headless com 2 `[SKIP]` (sem camada de validação no wine) e 0 falhas; nomes de thread no Windows conferidos por `GetThreadDescription` (`vkl-main`, nome longo sem corte). Zero warnings no MinGW.
 - Relatório de erro: linha `thread` (nome do SO + id; ciano para as `vkl-`), links com caminhos do Windows, console do Windows por `os_console` (VT + `WriteConsoleW`). Achado no caminho: `thread_local` com destrutor derruba threads com o libstdc++ estático do MinGW; `t_recent` virou anel fixo (`RecentRing`), 8/8 execuções limpas no wine.
+- Arquivos de crash (`crash.hpp`): `.txt` (relatório, log, memória, threads da GPU, structs pelo meta), `.vram.json`, `.core`/`.dmp`; o anterior é apagado. Core conferido no gdb (thread parada no `or_throw`); minidump de ~1 MB no wine, que leva 3–11 s por dump. Histórico do `APP_LOG` num `TextRing` global (64 linhas), sem destrutor.
 
 ## Medições de build (Debug, 2 núcleos, 12 fontes da API)
 

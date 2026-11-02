@@ -1,5 +1,10 @@
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
+#include <vkl/mutex.hpp>
+#include <vkl/os_thread.hpp>
+#include "text_ring.hpp"
+#include <chrono>
+#include <format>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -18,64 +23,14 @@ namespace
     std::atomic<std::uint32_t> g_errors{ 0 };
     std::atomic<std::uint32_t> g_warnings{ 0 };
 
-    /**
-     * The last few validation messages of one thread, in fixed storage.
-     *
-     * Trivially destructible on purpose: a thread_local with a destructor
-     * crashes at thread exit with MinGW's static libstdc++ (GCC 13: the
-     * destructor runs after emutls freed the block; reproduced with a bare
-     * thread_local std::deque<std::string> under wine). No destructor, nothing
-     * to run late. It also keeps the validation callback allocation-free.
-     */
-    class RecentRing
-    {
-    public:
-        static constexpr std::size_t lines = 4;
-        static constexpr std::size_t width = 400;   // "VUID-...: " + up to 300 chars of message
+    // Every APP_LOG line of every thread, for the crash report: what happened just before
+    vkl::Mutex                                       g_log_mutex;
+    constinit vkl::detail::TextRing<64, 240>         g_log VKL_GUARDED_BY(g_log_mutex);
+    const std::chrono::steady_clock::time_point      g_start = std::chrono::steady_clock::now();
 
-        void push(std::string_view id, std::string_view text) noexcept
-        {
-            Line& line = lines_[next_];
-            line.size  = 0;
-            for (const std::string_view part : { id, std::string_view{ ": " }, text })
-            {
-                const std::size_t room = std::min(part.size(), width - line.size);
-                std::ranges::copy(part.substr(0, room), line.text.begin() + static_cast<std::ptrdiff_t>(line.size));
-                line.size += room;
-            }
-            next_  = (next_ + 1) % lines;
-            count_ = std::min(count_ + 1, lines);
-        }
 
-        /** Oldest first, then empty. */
-        auto take() -> std::vector<std::string>
-        {
-            std::vector<std::string> out;
-            out.reserve(count_);
-            for (std::size_t i = 0; i < count_; ++i)
-            {
-                const Line& line = lines_[(next_ + lines - count_ + i) % lines];
-                out.emplace_back(line.text.data(), line.size);
-            }
-            count_ = 0;
-            return out;
-        }
-
-    private:
-        struct Line
-        {
-            std::array<char, width> text{};
-            std::size_t             size{ 0 };
-        };
-        std::array<Line, lines> lines_{};
-        std::size_t             next_{ 0 };
-        std::size_t             count_{ 0 };
-    };
-    static_assert(std::is_trivially_destructible_v<RecentRing>, "see RecentRing: no thread_local destructors");
-
-    // Per thread: a failure is explained by the messages of the thread that failed.
-    // constinit: constant-initialized, so no constructor runs at thread start either
-    constinit thread_local RecentRing t_recent;   // NOLINT: deliberately per-thread state
+    // Per thread: a failure is explained by the messages of that thread. TextRing: see why there
+    constinit thread_local vkl::detail::TextRing<4, 400> t_recent;   // "VUID-...: " + 300 chars of message   // NOLINT: deliberately per-thread state
 
     /**
      * Message IDs muted at compile time (VkDebugUtilsMessengerCallbackDataEXT::messageIdNumber).
@@ -118,7 +73,7 @@ namespace
             std::string_view       text = data->pMessage != nullptr ? data->pMessage : "";
             // The layer's text is "header | MessageID = 0x... | the actual message": keep the last part
             if (const auto bar = text.rfind(" | "); bar != std::string_view::npos) text = text.substr(bar + 3);
-            t_recent.push(id, text.substr(0, 300));
+            t_recent.push({ id, ": ", text.substr(0, 300) });
         }
         catch (...)   // noexcept callback: losing a diagnostic line beats terminating
         {
@@ -151,7 +106,15 @@ namespace vkl::debug
 
     auto take_recent() -> std::vector<std::string>
     {
-        return t_recent.take();
+        auto lines = t_recent.copy();
+        t_recent.clear();
+        return lines;
+    }
+
+    auto recent_log() -> std::vector<std::string>
+    {
+        const Lock lock{ g_log_mutex };
+        return g_log.copy();
     }
 
     auto messenger_info() noexcept -> vk::DebugUtilsMessengerCreateInfoEXT
@@ -160,5 +123,23 @@ namespace vkl::debug
             .setMessageSeverity(severities)
             .setMessageType(types)
             .setPfnUserCallback(&on_message);
+    }
+}
+
+namespace vkl::detail
+{
+    /** "  12.345s tid 4321 | [gpu] ...": seconds since start, so the lines line up with the report's time. */
+    void remember_log(std::string_view line) noexcept
+    {
+        try
+        {
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
+            const std::string head = std::format("{:9.3f}s tid {:<6} | ", seconds, os::current_thread_id());
+            const Lock lock{ g_log_mutex };
+            g_log.push({ head, line });
+        }
+        catch (...)   // std::format can throw; a lost history line is better than terminate()
+        {
+        }
     }
 }

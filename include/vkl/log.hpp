@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <format>
 #include <string>
+#include <string_view>
 #include <utility>
 #if __has_include(<print>)
     #include <print>
@@ -48,6 +49,9 @@ namespace vkl
 
 namespace vkl::detail
 {
+    /** Keeps a log line for debug::recent_log() (debug.cpp). */
+    void remember_log(std::string_view line) noexcept;
+
     /*
      * std::println, minus the exceptions. It can throw (formatting, a closed
      * stream), and APP_LOG runs inside noexcept functions (destructors, the
@@ -64,7 +68,10 @@ namespace vkl::detail
     {
         try
         {
-            vkl::println(stdout, fmt, std::forward<Args>(args)...);
+            // Formatted once: printed, and remembered for the crash report
+            const std::string line = std::format(fmt, std::forward<Args>(args)...);
+            vkl::println(stdout, "{}", line);
+            remember_log(line);
         }
         catch (...)   // a lost log line is better than a dead process
         {
@@ -76,7 +83,9 @@ namespace vkl::detail
     {
         try
         {
-            vkl::println(stream, fmt, std::forward<Args>(args)...);
+            const std::string line = std::format(fmt, std::forward<Args>(args)...);
+            vkl::println(stream, "{}", line);
+            remember_log(line);
         }
         catch (...)
         {

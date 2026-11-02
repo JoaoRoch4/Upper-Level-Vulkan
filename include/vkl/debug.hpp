@@ -32,6 +32,13 @@ namespace vkl::debug
      */
     [[nodiscard]] auto take_recent() -> std::vector<std::string>;
 
+    /**
+     * The last 64 APP_LOG lines of every thread (oldest first), with seconds
+     * since start and the thread id. Kept even when nothing is printed; empty
+     * in Release, where APP_LOG compiles to nothing. Feeds the crash report.
+     */
+    [[nodiscard]] auto recent_log() -> std::vector<std::string>;
+
     /** Create info pointing at our callback; also chained into vkCreateInstance's pNext. */
     [[nodiscard]] auto messenger_info() noexcept -> vk::DebugUtilsMessengerCreateInfoEXT;
 

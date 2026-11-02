@@ -6,10 +6,16 @@
 #include "../common/validation_gate.hpp"
 #include <vkl/gpu_global.hpp>
 #include <vkl/vk_names.hpp>
+#include <vkl/build.hpp>
+#include <vkl/crash.hpp>
 #include <vkl/os_thread.hpp>
 #include <source_location>
 #include <string>
 #include <thread>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
 
 namespace
 {
@@ -64,11 +70,11 @@ auto main() -> int
         expect(d.severity == vke::Severity::Recoverable && !d.action.empty(), "severity and action from vkl's table");
         expect(d.listed == true, "vk.xml lists it for vkAllocateMemory (VMA wraps it)");
         expect(e.report(false).find("gpu heaps") != std::string::npos, "memory error: heaps printed");
-        if (vkl::test::validation_checks())
+        if (vkl::build::debug && vkl::test::validation_checks())   // Release has no validation layer, by design
             expect(!e.validation().empty() && e.validation().front().find("VUID-VkBufferCreateInfo") != std::string::npos,
                    "the validation message that came just before is attached");
         else
-            vkl::println("[SKIP] the validation message that came just before is attached (no validation layer under wine)");
+            vkl::println("[SKIP] the validation message that came just before is attached (no validation layer: Release or wine)");
     }
 
     // ── 3. the registry alone: listed or not, per command ──
@@ -84,6 +90,7 @@ auto main() -> int
     {
         vkl::ThreadInfo seen{};
         std::string     report;
+        vkl::CrashFiles files{};
         std::thread     worker{ [&] {
             vkl::os::name_current_thread(vkl::os::thread_name("diag-worker"));
             try
@@ -94,6 +101,8 @@ auto main() -> int
             {
                 seen   = e.thread();
                 report = e.report(false);
+                files  = e.files();
+                e.print();   // the crash files section: the paths and why a dump is missing
             }
         } };
         worker.join();
@@ -101,6 +110,31 @@ auto main() -> int
         expect(seen.id != 0 && seen.id != vkl::os::current_thread_id(), "thread: the worker's id, not main's");
         expect(report.find("thread") != std::string::npos && report.find(seen.name) != std::string::npos,
                "thread: printed in the report");
+
+        // ── crash files: written by the throw, the previous sets deleted ──
+        if (!vkl::crash::enabled())   // Release without VKL_CRASH_DIR, or VKL_CRASH=0
+            vkl::println("[SKIP] crash files: off (Release without VKL_CRASH_DIR, or VKL_CRASH=0)");
+        else
+        {
+            std::ifstream     text_file{ files.text };
+            const std::string text{ std::istreambuf_iterator<char>{ text_file }, {} };
+            expect(!text.empty(), "crash: .txt written");
+            for (const std::string_view part : { "== log", "== memory", "vkl::Diagnosis", "vkl::ThreadInfo", "vkl-diag-worker",
+                                                 "// Kernel id" })
+                expect(text.find(part) != std::string::npos, std::format("crash .txt has: {}", part));
+            if constexpr (vkl::build::debug)   // APP_LOG exists only in Debug/RelWithDebInfo
+                expect(text.find("[alloc] buffer of 0 bytes failed") != std::string::npos, "crash .txt has the log line before the failure");
+            expect(std::filesystem::exists(files.vram), "crash: .vram.json written");
+            expect(!files.process.empty() ? std::filesystem::exists(files.process) : !files.process_error.empty(),
+                   std::format("crash: process dump written, or the reason why not ({})",
+                               files.process.empty() ? files.process_error : files.process.filename().string()));
+            std::size_t     ours = 0;
+            std::error_code no_throw;   // an unwritten .txt leaves an empty path: count nothing, the checks above failed already
+            for (const auto& entry : std::filesystem::directory_iterator{ files.text.parent_path(), no_throw })
+                ours += entry.path().filename().string().starts_with("vkl-crash-") ? 1U : 0U;
+            const std::size_t expected = 2U + (files.process.empty() ? 0U : 1U);
+            expect(ours == expected, std::format("crash: only the last failure's files ({} of {}): earlier ones deleted", ours, expected));
+        }
     }
 
     // ── 5. editor links: Windows paths become URL paths ──

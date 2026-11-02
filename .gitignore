@@ -3,3 +3,4 @@ deps/
 compile_commands.json
 vcpkg_installed/
 .cache/
+vkl-crash/

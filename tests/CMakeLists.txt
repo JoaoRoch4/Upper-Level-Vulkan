@@ -21,7 +21,9 @@ add_executable(vkl_example_diagnosis examples/diagnosis.cpp)
 target_compile_options(vkl_example_diagnosis PRIVATE ${VKL_WARNINGS})
 target_link_libraries(vkl_example_diagnosis PRIVATE vkl::vkl)
 add_test(NAME example_diagnosis COMMAND vkl_example_diagnosis)
-set_tests_properties(example_diagnosis PROPERTIES TIMEOUT 30)
+set_tests_properties(example_diagnosis PROPERTIES TIMEOUT 60
+    # Crash files in the build tree; the process dump is on: this test is the one that checks it
+    ENVIRONMENT "VKL_CRASH_DIR=${CMAKE_CURRENT_BINARY_DIR}/vkl-crash")
 
 # AST-generated descriptions (tools/vkl_meta.py): mostly static_asserts, so building is the test
 add_executable(vkl_meta_test meta/meta.cpp)
@@ -33,7 +35,9 @@ add_test(NAME meta COMMAND vkl_meta_test)
 # wine has no Windows validation layer, so the deliberate-mistake checks skip.
 # See tests/common/validation_gate.hpp.
 if(CMAKE_CROSSCOMPILING)
-    set_tests_properties(headless example_diagnosis PROPERTIES ENVIRONMENT "VKL_ALLOW_NO_VALIDATION=1")
+    set_property(TEST headless example_diagnosis APPEND PROPERTY ENVIRONMENT "VKL_ALLOW_NO_VALIDATION=1")
+    # wine's dbghelp takes 3-11 s per MiniDumpWriteDump (measured; real Windows: under a second)
+    set_tests_properties(example_diagnosis PROPERTIES TIMEOUT 120)
 endif()
 
 # reflect-cpp (vcpkg): prints vkl's plain structs as JSON, field names included, no hand-written printers

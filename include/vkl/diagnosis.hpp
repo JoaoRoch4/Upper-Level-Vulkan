@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <expected>
+#include <filesystem>
 #include <optional>
 #include <source_location>
 #include <stdexcept>
@@ -68,14 +69,34 @@ namespace vkl
     };
 
     /** The thread an exception was thrown on: vkl's are "vkl-<name>" (see os_thread.hpp). */
-    struct ThreadInfo
+    struct VKL_REFLECT ThreadInfo
     {
         std::string   name;   ///< Empty when the OS can't tell
         std::uint64_t id;     ///< Kernel id, as debuggers show it
     };
 
+    /** Files a failure left on disk (crash.hpp); an empty path was not written. */
+    struct CrashFiles
+    {
+        std::filesystem::path text;            ///< Report + log + memory + described structs
+        std::filesystem::path vram;            ///< VMA's JSON dump (GpuMemDumpVis)
+        std::filesystem::path process;         ///< .core (Linux) / .dmp (Windows)
+        std::string           process_error;   ///< Why there is no process dump, when there isn't
+    };
+
+    class exception;
+
     namespace detail
     {
+        /**
+         * Gathers everything into an exception, and drops the crash files
+         * (crash.hpp); out of line so or_throw stays small.
+         */
+        [[nodiscard]] auto make_exception(vk::Result code, std::source_location call) -> exception;
+
+        /** One line per GPU heap: used / budget, allocations. Empty before global::alloc exists. */
+        [[nodiscard]] auto heap_lines() -> std::vector<std::string>;
+
         /**
          * The editor link for a source position: $VKL_EDITOR_URL with {file}
          * {line} {column}, vscode://file{file}:{line}:{column} by default.
@@ -123,6 +144,7 @@ namespace vkl
         [[nodiscard]] auto call() const noexcept -> const std::source_location& { return call_; }
         [[nodiscard]] auto inside() const noexcept -> const std::optional<Failure>& { return inside_; }
         [[nodiscard]] auto thread() const noexcept -> const ThreadInfo& { return thread_; }
+        [[nodiscard]] auto files() const noexcept -> const CrashFiles& { return files_; }
         [[nodiscard]] auto validation() const noexcept -> const std::vector<std::string>& { return validation_; }
 
         /**
@@ -140,6 +162,8 @@ namespace vkl
         void print(std::FILE* stream = stderr) const;
 
     private:
+        friend auto detail::make_exception(vk::Result code, std::source_location call) -> exception;   // sets files_
+
         Diagnosis                diagnosis_;
         std::source_location     call_;
         std::optional<Failure>   inside_;
@@ -147,13 +171,9 @@ namespace vkl
         std::vector<std::string> validation_;
         std::vector<std::string> heap_;
         std::vector<Frame>       stack_;
+        CrashFiles               files_;
     };
 
-    namespace detail
-    {
-        /** Gathers everything into an exception; out of line so or_throw stays small. */
-        [[nodiscard]] auto make_exception(vk::Result code, std::source_location call) -> exception;
-    }
 
     /**
      * Unwraps a vkl result or throws vkl::exception. The default argument

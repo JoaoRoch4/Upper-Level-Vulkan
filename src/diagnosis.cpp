@@ -1,4 +1,5 @@
 #include <vkl/diagnosis.hpp>
+#include <vkl/crash.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/vk_results_generated.hpp>
@@ -253,23 +254,6 @@ namespace
         return out;
     }
 
-    auto heap_lines() -> std::vector<std::string>
-    {
-        std::vector<std::string> out;
-        if (!vkl::global::alloc) return out;
-        std::array<VmaBudget, vk::MaxMemoryHeaps> budgets{};
-        vmaGetHeapBudgets(vkl::global::alloc->handle(), budgets.data());
-        constexpr double mib = 1024.0 * 1024.0;
-        for (std::size_t h = 0; h < budgets.size(); ++h)
-        {
-            const VmaBudget& b = budgets[h];
-            if (b.budget == 0) continue;   // heap doesn't exist on this GPU
-            out.push_back(std::format("heap {}: {:.0f} / {:.0f} MiB used, {} allocations", h,
-                                      static_cast<double>(b.usage) / mib, static_cast<double>(b.budget) / mib,
-                                      b.statistics.allocationCount));
-        }
-        return out;
-    }
 
     constexpr auto is_memory_error(R code) noexcept -> bool
     {
@@ -322,6 +306,24 @@ namespace vkl
 
     namespace detail
     {
+        auto heap_lines() -> std::vector<std::string>
+        {
+            std::vector<std::string> out;
+            if (!global::alloc) return out;
+            std::array<VmaBudget, vk::MaxMemoryHeaps> budgets{};
+            vmaGetHeapBudgets(global::alloc->handle(), budgets.data());
+            constexpr double mib = 1024.0 * 1024.0;
+            for (std::size_t h = 0; h < budgets.size(); ++h)
+            {
+                const VmaBudget& b = budgets[h];
+                if (b.budget == 0) continue;   // heap doesn't exist on this GPU
+                out.push_back(std::format("heap {}: {:.0f} / {:.0f} MiB used, {} allocations", h,
+                                          static_cast<double>(b.usage) / mib, static_cast<double>(b.budget) / mib,
+                                          b.statistics.allocationCount));
+            }
+            return out;
+        }
+
         auto editor_url(std::string_view file, std::uint32_t line, std::uint32_t column) -> std::string
         {
             const char* custom  = std::getenv("VKL_EDITOR_URL");   // NOLINT: read once per report, not shared state
@@ -367,9 +369,12 @@ namespace vkl
 #endif
             // Read now, on the throwing thread: by the time someone prints the report it may be another
             ThreadInfo thread{ os::current_thread_name(), os::current_thread_id() };
-            return exception{ diagnose(code, inside ? inside->command : std::string_view{}), call, inside, std::move(thread),
-                              debug::take_recent(), is_memory_error(code) ? heap_lines() : std::vector<std::string>{},
+            exception  error{ diagnose(code, inside ? inside->command : std::string_view{}), call, inside, std::move(thread),
+                              debug::take_recent(), is_memory_error(code) ? detail::heap_lines() : std::vector<std::string>{},
                               std::move(stack) };
+            // Written here, on the failing thread, before unwinding: the process dump shows this exact state
+            if (crash::enabled()) error.files_ = crash::write(error);
+            return error;
         }
     }
 
@@ -444,6 +449,13 @@ namespace vkl
         {
             out += std::format("\n  {}\n", s.wrap("1", "validation, just before"));
             for (const auto& v : validation_) out += "    " + s.wrap("33", v) + '\n';
+        }
+        if (!files_.text.empty() || !files_.process_error.empty())
+        {
+            out += std::format("\n  {}\n", s.wrap("1", "crash files (the previous ones were deleted)"));
+            for (const auto& path : { files_.text, files_.vram, files_.process })
+                if (!path.empty()) out += "    " + link(s, "file://" + url_path(path.generic_string()), path.string()) + '\n';
+            if (!files_.process_error.empty()) out += "    " + s.wrap("90", "no process dump: " + files_.process_error) + '\n';
         }
         if (!stack_.empty())
         {

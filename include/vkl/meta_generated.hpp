@@ -296,6 +296,15 @@ namespace vkl::meta
     };
 
     template <>
+    inline constexpr auto struct_info<vkl::ThreadInfo> = StructInfo{
+        "vkl::ThreadInfo", "The thread an exception was thrown on: vkl's are \"vkl-<name>\" (see os_thread.hpp).",
+        std::tuple{
+            Field{ "name", &vkl::ThreadInfo::name, "std::string", "", "Empty when the OS can't tell" },
+            Field{ "id", &vkl::ThreadInfo::id, "std::uint64_t", "", "Kernel id, as debuggers show it" },
+        },
+    };
+
+    template <>
     inline constexpr auto struct_info<vkl::Ticket> = StructInfo{
         "vkl::Ticket", "A job's place on the thread's timeline semaphore. The GPU signals this value when the job's commands finish, so any thread can wait for it, and another submission can wait for it on the GPU (timeline() + value, no CPU round trip).",
         std::tuple{
