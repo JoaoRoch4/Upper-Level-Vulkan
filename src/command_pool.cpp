@@ -98,6 +98,7 @@ namespace vkl
     {
         const vk::Device device = ctx_->device();
 
+        finish_writes(*immediate_);
         if (const vk::Result r = immediate_->end(); failed(r)) return std::unexpected{ r };
 
         const vk::CommandBufferSubmitInfo cmd_info{ *immediate_ };
@@ -227,6 +228,7 @@ namespace vkl
                                 std::span<const vk::SemaphoreSubmitInfo> signals) -> std::expected<void, vk::Result>
     {
         FrameSlot& f = frames_.at(index_);
+        finish_writes(*f.cmd);   // after the Present barrier: memory the frame wrote may be reused later
         if (const vk::Result r = f.cmd->end(); failed(r)) return std::unexpected{ r };
 
         const vk::CommandBufferSubmitInfo cmd_info{ *f.cmd };

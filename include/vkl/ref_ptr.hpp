@@ -97,6 +97,9 @@ namespace vkl
             return self;
         }
 
+        /** Diagnostics only (unique_ref checks it in debug): stale the moment it returns. */
+        [[nodiscard]] auto ref_count() const noexcept -> std::uint32_t { return refs_.load(std::memory_order_relaxed); }
+
     protected:
         RefCounted() noexcept : refs_{ 1 } {}
         ~RefCounted() = default;

@@ -166,6 +166,13 @@ namespace vkl
             if (keep_ != nullptr) keep_->add(std::move(ref));
         }
 
+        /** A unique owner gives its object up to the buffer: it dies right after the GPU is done. */
+        template <Intrusive T>
+        void keep(unique_ref<T> owner) const
+        {
+            keep(std::move(owner).share());
+        }
+
         [[nodiscard]] auto can_keep() const noexcept -> bool { return keep_ != nullptr; }
 
     private:
@@ -179,6 +186,17 @@ namespace vkl
     // A Cmd must convert like the handle it is: c(cmd) -> VkCommandBuffer, never the struct path
     static_assert(Handle<Cmd> && !NativeStruct<Cmd>);
     static_assert(std::is_same_v<decltype(c(Cmd{})), VkCommandBuffer>);
+
+    /**
+     * Full memory barrier, recorded last in every vkl submission (frames,
+     * GpuThread jobs, CmdBuffer). Memory freed after one submission can be
+     * reused by any other on the queue; a barrier's second scope reaches
+     * everything later in submission order, so the next user of that memory
+     * is ordered after these writes. Sync validation caught the bare case:
+     * a GpuThread job's fillBuffer, then a CmdBuffer filling a new buffer at
+     * the same address: WRITE_AFTER_WRITE. Cost: one barrier per submit.
+     */
+    void finish_writes(vk::CommandBuffer cmd);
 
     /** A recycled one-shot pool + buffer + fence; lives in GpuContext's CmdCache. */
     struct CmdSlot

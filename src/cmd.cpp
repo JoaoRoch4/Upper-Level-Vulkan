@@ -114,6 +114,13 @@ namespace vkl
         return {};
     }
 
+    void finish_writes(vk::CommandBuffer cmd)
+    {
+        const vk::MemoryBarrier2 all{ Stage::eAll, Access::type::eMemoryWrite, Stage::eAll,
+                                      Access::type::eMemoryRead | Access::type::eMemoryWrite };
+        cmd.pipelineBarrier2(vk::DependencyInfo{}.setMemoryBarriers(all));
+    }
+
     // ───────────── CmdCache ─────────────
 
     CmdCache::CmdCache() noexcept : mutex_{}, free_{} {}
@@ -201,6 +208,7 @@ namespace vkl
     {
         if (status_ != vk::Result::eSuccess || !slot_) return Pending{ ctx_, nullptr, status_ };
 
+        finish_writes(*slot_->cmd);   // see finish_writes: memory may be reused by any later submission
         vk::Result r = slot_->cmd->end();
         if (r == vk::Result::eSuccess)
         {

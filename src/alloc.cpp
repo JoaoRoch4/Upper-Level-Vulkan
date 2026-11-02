@@ -1,4 +1,5 @@
 #include <vkl/alloc.hpp>
+#include <array>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
 #include <vkl/vk_names.hpp>
@@ -142,6 +143,30 @@ namespace vkl
      * Creates a buffer and its memory in one step.
      * The memory intent enum decides where it lives and whether it's mapped.
      */
+    auto Allocator::create_buffer_unique(const BufferDesc& desc) -> std::expected<vram_unique_ptr<GpuBuffer>, vk::Result>
+    {
+        auto shared = create_buffer(desc);
+        if (!shared) return std::unexpected{ shared.error() };
+        return vram_unique_ptr<GpuBuffer>::adopt(std::move(*shared));   // fresh object: this is its only reference
+    }
+
+    auto Allocator::create_image_unique(const ImageDesc& desc) -> std::expected<vram_unique_ptr<GpuImage>, vk::Result>
+    {
+        auto shared = create_image(desc);
+        if (!shared) return std::unexpected{ shared.error() };
+        return vram_unique_ptr<GpuImage>::adopt(std::move(*shared));
+    }
+
+    /** Sums VMA's per-heap statistics; cheap enough for a test or a debug panel, not for every frame. */
+    auto Allocator::allocation_count() const -> std::uint32_t
+    {
+        std::array<VmaBudget, vk::MaxMemoryHeaps> budgets{};
+        vmaGetHeapBudgets(allocator_, budgets.data());
+        std::uint32_t total = 0;
+        for (const VmaBudget& b : budgets) total += b.statistics.allocationCount;   // unused heaps report 0
+        return total;
+    }
+
     auto Allocator::stats_json(bool detailed) const -> std::string
     {
         char* raw = nullptr;

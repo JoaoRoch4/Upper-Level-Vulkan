@@ -292,6 +292,75 @@ namespace
         check.expect(errors() == before, "cmd api: zero validation errors");
     }
 
+    /** vram_unique_ptr and unique_thread_ptr: one owner, gone at the end of its scope. */
+    auto run_unique(Checker& check) -> void
+    {
+        using namespace std::chrono_literals;
+        const std::uint32_t before = errors();
+        vkl::Allocator&     alloc  = *vkl::global::alloc;
+        const std::uint32_t base   = alloc.allocation_count();   // VMA's own count: the GPU heap tracker
+
+        // ── vram_unique_ptr: scope = lifetime, moves don't touch the counter ──
+        {
+            auto buffer = alloc.create_buffer_unique({ .size = 4096, .usage = BufferUsage::eTransferDst,
+                                                       .memory = vke::Memory::GpuOnly, .name = "unique vram" });
+            check.expect(buffer.has_value() && alloc.allocation_count() == base + 1, "create_buffer_unique: one VMA allocation");
+            if (!buffer) return;
+            vkl::vram_unique_ptr<vkl::GpuBuffer> moved = std::move(*buffer);
+            check.expect(!*buffer && moved && moved->ref_count() == 1, "move: old owner empty, still exactly one reference");
+        }
+        check.expect(alloc.allocation_count() == base, "end of scope: VMA allocation freed");
+
+        // keep(unique): ownership goes to the command buffer, dies after the GPU is done
+        {
+            auto buffer = alloc.create_buffer_unique({ .size = 256, .usage = BufferUsage::eTransferDst,
+                                                       .memory = vke::Memory::GpuOnly, .name = "unique kept" });
+            if (!buffer) return;
+            vkl::CmdBuffer cmd;
+            cmd.fill(**buffer, 3U);
+            cmd.keep(std::move(*buffer));
+            auto pending = std::move(cmd).submit();
+            check.expect(alloc.allocation_count() == base + 1, "keep(unique): alive while submitted");
+            check.expect(pending.wait().has_value() && alloc.allocation_count() == base, "keep(unique): freed after wait()");
+        }
+
+        // share(): explicit hand-over to ref counting
+        {
+            auto image = alloc.create_image_unique({ .extent = { 8, 8 }, .format = vk::Format::eR8G8B8A8Unorm,
+                                                     .usage = ImageUsage::eSampled, .name = "unique image" });
+            if (!image) return;
+            vkl::ref_ptr<vkl::GpuImage> shared = std::move(*image).share();
+            vkl::ref_ptr<vkl::GpuImage> copy   = shared;
+            check.expect(!*image && shared->ref_count() == 2, "share(): ref_ptr owners from here on");
+        }
+        check.expect(alloc.allocation_count() == base, "shared image freed with its last ref_ptr");
+
+        // ── unique_thread_ptr: observed by the registry, owned by one variable ──
+        auto named = [](std::string_view n) {
+            return std::ranges::any_of(vkl::gpu_threads(), [n](const vkl::GpuThreadInfo& t) { return t.name == n; });
+        };
+        {
+            auto thread = vkl::GpuThread::create_unique(vkl::global::gpu, { .name = "unique-thread" });
+            check.expect(thread.has_value() && named("unique-thread"), "unique_thread_ptr: listed by the registry");
+            if (!thread) return;
+            check.expect((*thread)->ref_count() == 1, "registry observes: it holds no reference");
+            auto ticket = (*thread)->submit([](vkl::Cmd) {});
+            check.expect(ticket && (*thread)->wait(*ticket, 2s).has_value(), "runs jobs like any GpuThread");
+        }   // stop + join here, like std::jthread
+        check.expect(!named("unique-thread"), "end of scope: stopped, joined, gone from the registry");
+
+        // The owner reset from the thread's own body: no self-join, the reaper does it
+        {
+            auto thread = vkl::GpuThread::create_unique(vkl::global::gpu, { .name = "self-reset" });
+            if (!thread) return;
+            vkl::unique_thread_ptr owner = std::move(*thread);
+            vkl::GpuThread*        raw   = owner.get();
+            raw->assign([&owner](vkl::GpuThread&) { owner.reset(); }, 1ms);   // only the body touches 'owner' now
+            check.expect(eventually([&] { return !named("self-reset"); }), "reset from its own body: destroyed, no deadlock");
+        }
+        check.expect(errors() == before, "unique owners: zero validation errors");
+    }
+
     auto run(Checker& check) -> void
     {
         auto ctx = vkl::global::init(vkl::GpuFactory{}.app_name("vkl headless"));
@@ -487,6 +556,7 @@ namespace
 
         run_gpu_thread(check);
         run_cmd_api(check);
+        run_unique(check);
 
         // Last references go: the device is destroyed now, with the messenger still alive.
         // Anything that leaked would be reported by vkDestroyDevice as a validation error.

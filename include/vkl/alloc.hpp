@@ -2,6 +2,7 @@
 #include "gpu_factory.hpp"
 #include "image_state.hpp"
 #include "ref_ptr.hpp"
+#include "unique_ref.hpp"
 #include "vk_types.hpp"
 #include <expected>
 #include <span>
@@ -16,6 +17,7 @@ namespace vkl
     {
     public:
         class Key { Key() = default; friend class Allocator; };   // only the allocator creates buffers
+        using vram_tag = void;                                       // may live in a vram_unique_ptr
 
         GpuBuffer(Key, ref_ptr<Allocator> owner, vk::Buffer buffer, vk::DeviceSize size, VmaAllocation allocation,
                   const VmaAllocationInfo& info) noexcept;
@@ -38,6 +40,7 @@ namespace vkl
     {
     public:
         class Key { Key() = default; friend class Allocator; };
+        using vram_tag = void;
 
         GpuImage(Key, ref_ptr<Allocator> owner, ImageState state, VmaAllocation allocation) noexcept;
         ~GpuImage();
@@ -64,6 +67,13 @@ namespace vkl
 
         [[nodiscard]] auto create_buffer(const BufferDesc& desc) -> std::expected<ref_ptr<GpuBuffer>, vk::Result>;
         [[nodiscard]] auto create_image(const ImageDesc& desc) -> std::expected<ref_ptr<GpuImage>, vk::Result>;
+
+        /** Same objects, owned by one vram_unique_ptr: no ref counting, freed at the end of the owner's scope. */
+        [[nodiscard]] auto create_buffer_unique(const BufferDesc& desc) -> std::expected<vram_unique_ptr<GpuBuffer>, vk::Result>;
+        [[nodiscard]] auto create_image_unique(const ImageDesc& desc) -> std::expected<vram_unique_ptr<GpuImage>, vk::Result>;
+
+        /** Live VMA allocations, all heaps: a leak or a double free shows up as a wrong number. */
+        [[nodiscard]] auto allocation_count() const -> std::uint32_t;
 
         [[nodiscard]] auto handle() const noexcept -> VmaAllocator { return allocator_; }
 

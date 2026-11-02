@@ -133,6 +133,14 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 - `Presenter::create(ctx, { .surface, .extent })` adota a surface; `begin(tamanho_da_janela)` devolve `optional<Frame>` (nada se minimizado ou reconstruindo); compara com o tamanho pedido, não com o da swapchain (o driver pode limitar). `present(std::move(f))` marca stale se suboptimal/out-of-date.
 - `concept Handle` aceita derivados (`objectType` + `CType`): `c(cmd)` devolve `VkCommandBuffer` (sem isso caía na sobrecarga de struct e devolvia referência a temporário).
 
+## Donos únicos
+
+- `unique_ref<T>`: segura a única referência de um `RefCounted`; só move (sem atômico); `reset()` solta (o objeto morre: buffer retira a memória, thread faz stop + join); `std::move(u).share()` vira `ref_ptr`; `adopt(ref_ptr&&)` só para objeto recém-criado. Em debug, `reset` avisa se `ref_count() != 1`.
+- `vram_unique_ptr<T>` exige `VramObject` (`using vram_tag = void;` em GpuBuffer, GpuImage, GpuTexture). `create_buffer_unique` / `create_image_unique`; textura: `vram_unique_ptr<GpuTexture>::adopt(std::move(*tex))`.
+- `unique_thread_ptr` (`GpuThread::create_unique`): o registro `gpu_threads()` observa por ponteiro cru e o `heartbeat` alimenta um watchdog de fora; nenhum dos dois é dono. Soltar o dono dentro do próprio corpo da thread funciona (hook `destroy`).
+- `cmd.keep(std::move(unique))`: o command buffer vira o dono até a GPU terminar.
+- Teste de vazamento com o próprio rastreador da VMA: `alloc.allocation_count()` antes/depois do escopo.
+
 ## Dono global e corpo da thread
 
 - `RefSlot<T>`: `get()` (cópia forte sob mutex), `exchange(novo)` (devolve o dono antigo), `take()`; o antigo é solto fora do lock. `global::worker` é um `RefSlot<GpuThread>`; `global::submit(record)` devolve `JobHandle { thread, ticket }` (segura a thread, então `wait` vale mesmo se o worker foi trocado).

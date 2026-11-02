@@ -26,10 +26,11 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 | Janelas | `a833f09` | N janelas ImGui num processo: `BenchWindow`, `DeletionQueue` conta rings, flush com lock da fila |
 
 | API v2 | `67d0dcb` | `Cmd`, `CmdBuffer`/`Pending`, `keep()`, `Presenter`, `RefSlot` + `global::worker`, `GpuThread::assign`; clang padrão, `--emit`, `--tidy`, vcpkg + reflect-cpp, `stats_json` |
+| Donos únicos | (este) | `unique_ref`, `vram_unique_ptr`, `unique_thread_ptr`, `allocation_count()`, `finish_writes`, `tests/bench_headless.sh` |
 
 ## Verificado
 
-- Headless: 66 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
+- Headless: 79 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
 - Bench: `--frames 60` no Weston headless com 1, 2 e 3 janelas, 0 erros e 0 avisos (inclui o worker da GPU de cada janela ligado e derrubado com jobs na fila).
 - Builds: Debug e Release (GCC 14), clang 20 + libc++ (caminho do Termux), zero warnings com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow`.
 - Provas por remoção (tirar o mecanismo, ver o erro, restaurar):

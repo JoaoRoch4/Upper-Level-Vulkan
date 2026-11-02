@@ -41,6 +41,7 @@ namespace vkl
     {
     public:
         class Key { Key() = default; friend class TextureFactory; };
+        using vram_tag = void;   // vram_unique_ptr<GpuTexture>::adopt(std::move(*factory.load(...)))
 
         GpuTexture(Key, ref_ptr<GpuImage> image, vk::ImageView view) noexcept;
         ~GpuTexture();

@@ -13,6 +13,7 @@ namespace
 {
     using vkl::CmdUsage;
     using vkl::PoolFlag;
+    using vkl::Access;
     using vkl::Stage;
     using namespace std::chrono_literals;
     using Clock = std::chrono::steady_clock;
@@ -158,6 +159,14 @@ namespace vkl
 
         return make_ref<GpuThread>(Key{}, std::move(ctx), std::move(desc), std::move(pool),
                                    std::move(cmds), std::move(timeline));
+    }
+
+    auto GpuThread::create_unique(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
+        -> std::expected<unique_ref<GpuThread>, vk::Result>
+    {
+        auto shared = create(std::move(ctx), std::move(desc));
+        if (!shared) return std::unexpected{ shared.error() };
+        return unique_thread_ptr::adopt(std::move(*shared));   // the registry holds a plain pointer: not a reference
     }
 
     /**
@@ -421,6 +430,7 @@ namespace vkl
             APP_LOG("[gpu-thread] {}: record threw an unknown exception", name_);
             ok = false;
         }
+        if (ok) finish_writes(cmd);   // memory this job wrote may be reused by any later submission
         ok = ok && !failed(cmd.end());
         if (!ok) slot.keep.clear();   // nothing of this job reaches the GPU: release now
         return ok;

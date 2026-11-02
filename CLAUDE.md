@@ -31,7 +31,7 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 
 - `include/vkl/`: API pública. `vk_config.hpp` sempre primeiro (volk + Vulkan-Hpp sem exceções, dispatcher dinâmico).
 - `src/`: implementação; `pch.hpp`; `vma_impl.cpp` e `stb_impl.cpp` têm as metades de implementação (fora do unity e do PCH).
-- `tests/headless/`: 66 verificações sem janela (ctest `headless`).
+- `tests/headless/`: 79 verificações sem janela (ctest `headless`).
 - `tests/examples/`: um programa por recurso (`vkl_example_gpu_thread`), também roda no ctest.
 - `tests/bench/`: SDL3 + ImGui em Wayland, N janelas num processo (`--windows N`, padrão 2); `vkl_bench --frames N` sai sozinho, código 2 se a validação reclamou.
 - A biblioteca nunca vê SDL nem ImGui.
@@ -45,6 +45,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - `Cmd`: herda de `vk::CommandBuffer` (tudo do Vulkan-Hpp com ponto) + `use`, `fill`, `copy`, `upload`, `to_host`, `render` (RAII), `label`, `keep(ref)` (vive até a GPU terminar). `fill/copy/upload` terminam com barreira no destino.
 - `CmdBuffer cmd;` sem argumentos (device global, cache de pool+buffer+fence no `GpuContext`); `std::move(cmd).submit()` → `Pending` (destrutor espera), `.run()` = submit + wait.
 - `Presenter`: surface (adotada) + swapchain + pool + ring; `begin(tamanho)` resolve resize, out-of-date, 0x0 e troca de modo; `present(std::move(f))`.
+- `unique_ref<T>`: dono único de um objeto `RefCounted` (só move; morre no fim do escopo; `std::move(u).share()` passa para `ref_ptr`; em debug avisa se alguém pegou `get_strong` por fora). `vram_unique_ptr<T>` = só para `GpuBuffer`/`GpuImage`/`GpuTexture` (marcados com `vram_tag`); `alloc->create_buffer_unique/create_image_unique`. `unique_thread_ptr` = `GpuThread::create_unique`: o registro observa (ponteiro cru), não é dono; stop + join no fim do escopo, como `std::jthread`. `cmd.keep(std::move(unique))` entrega o dono ao command buffer.
+- `finish_writes(cmd)`: toda submissão da vkl (frame, job, CmdBuffer, submit_now) termina com uma barreira de memória total.
 - `RefSlot<T>`: dono global realocável e thread-safe (`get`, `exchange`, `take`); `global::worker` + `start_worker()` + `global::submit()` → `JobHandle`.
 - `GpuThread`: `ref_ptr`; `assign(lambda ou void(*)(), período)` troca o corpo da thread sem recriá-la (o antigo morre no worker); o último `ref_ptr` solto no próprio worker é destruído por uma thread "ceifadora" (`destroy` do `RefCounted`).
 - `GpuThread`: worker com pool próprio, `submit(record, done) -> Ticket` (valor de timeline), jobs em ordem e cada um vê as escritas do anterior; `done` roda quando a GPU terminou (solte recursos ali). GPU travada é reportada (`Hung`), nunca reiniciada; device lost falha tudo. `gpu_threads()` para o painel.
@@ -54,7 +56,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 ## Testar
 
 - Sem GPU: lavapipe + `VK_LAYER_KHRONOS_validation` (com sincronização). Qualquer mensagem de validação reprova.
-- Bench sem monitor: Weston headless `--renderer=pixman` + `weston-screenshooter`. **Weston novo por sessão** e conferido antes com `weston-simple-shm` (precisa responder frame callbacks): um Weston que parou de redesenhar trava o present em FIFO para qualquer cliente (provado com `WAYLAND_DEBUG=client`: 0 `done`).
+- Bench sem monitor: `tests/bench_headless.sh build/clang-debug 60 2` (Weston próprio, conferido com `weston-simple-shm`, derrubado no fim). Processo deixado em segundo plano entre turnos é encerrado pelo ambiente: nunca reaproveitar um Weston de outro comando.
+- Weston headless `--renderer=pixman` + `weston-screenshooter`. **Weston novo por sessão** e conferido antes com `weston-simple-shm` (precisa responder frame callbacks): um Weston que parou de redesenhar trava o present em FIFO para qualquer cliente (provado com `WAYLAND_DEBUG=client`: 0 `done`).
 - Introspecção: `vkl_example_reflect` (reflect-cpp) imprime structs, threads e o heap da VMA em JSON; `Allocator::stats_json()` alimenta `deps/VulkanMemoryAllocator/tools/GpuMemDumpVis`.
 - Adreno 610 expõe só Vulkan 1.1; a vkl pede 1.3, então no celular o headless pode falhar em "no suitable GPU" mesmo compilando.
 
@@ -68,6 +71,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - Jobs seguidos na mesma fila não têm dependência de memória: o `GpuThread` espera o ticket anterior com `eAll` (sem isso, `SYNC-HAZARD-WRITE-AFTER-WRITE`).
 - Várias janelas: cada uma com contexto ImGui próprio (backend e descriptor pool próprios); ação do `defer` que solta um set volta ao contexto dono; `ImGui_ImplVulkan_Shutdown` faz `vkDeviceWaitIdle` cru, então vai sob `queue().lock()`.
 - `DeletionQueue` conta FrameRings: fechar uma janela não volta ao modo imediato enquanto outra tem quadros em voo.
+- Memória solta depois de uma submissão e reaproveitada por outra (job do GpuThread → CmdBuffer no mesmo endereço): `SYNC-HAZARD-WRITE-AFTER-WRITE`; por isso `finish_writes` no fim de toda submissão.
+- `unique_ref`/`RefSlot` sem concept no parâmetro: a classe se nomeia no próprio corpo (tipo incompleto) e o concept falharia (e ficaria em cache); o `static_assert` fica no `reset`.
 - `APP_LOG` em função `noexcept`: `std::println` pode lançar; o macro passa por `log_quietly` (clang-tidy `bugprone-exception-escape`).
 - `std::visit` lança `bad_variant_access`: no `DeletionQueue::destroy` (noexcept) vira `get_if` por alternativa.
 - `Cmd` derivado de handle: o trait `isVulkanHandleType` não o reconhece; o concept `Handle` aceita `objectType` + `CType`, senão `c(cmd)` devolvia referência a temporário.

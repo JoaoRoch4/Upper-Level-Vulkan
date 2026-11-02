@@ -162,6 +162,15 @@ namespace vkl
             -> std::expected<ref_ptr<GpuThread>, vk::Result>;
 
         /**
+         * The jthread way: one owner, and the thread stops and joins when that
+         * owner leaves its scope. gpu_threads() still lists it (the registry
+         * observes, never owns), and a heartbeat hook still feeds an outside
+         * watchdog; neither keeps it alive.
+         */
+        [[nodiscard]] static auto create_unique(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
+            -> std::expected<unique_ref<GpuThread>, vk::Result>;
+
+        /**
          * Gives the thread a new block of code to run on every pass of its loop,
          * at most once per 'period', and drops the old one. The swap happens on
          * the worker between two passes: the old body is never cut in the middle,
@@ -273,6 +282,9 @@ namespace vkl
 
         std::jthread thread_;   // last: starts once everything above exists
     };
+
+    /** Sole owner of a GpuThread: stop + join at the end of its scope, like std::jthread. */
+    using unique_thread_ptr = unique_ref<GpuThread>;
 
     /**
      * A ticket plus the thread whose timeline it belongs to. Holding the thread
