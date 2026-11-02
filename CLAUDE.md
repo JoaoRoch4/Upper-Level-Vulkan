@@ -16,6 +16,7 @@ python build.py --install ~/.local
 python build.py --emit ast,ir,asm    # build/<b>/emit: AST (decls *vkl*), IR .ll, asm Intel, sem debug info
 python build.py --tidy               # build/tidy/tidy.txt (.clang-tidy); sem PCH, sem unity
 python build.py --gcc                # GCC em vez do clang (padrão: o clang mais novo >= 18)
+python build.py --meta               # regenera include/vkl/meta_generated.hpp do AST (--meta-check: falha se velho)
 python build.py --setup-vcpkg        # vcpkg em ~/.local/share/vcpkg; builds com reflect-cpp em build/<b>-vcpkg
 ```
 
@@ -46,6 +47,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - `CmdBuffer cmd;` sem argumentos (device global, cache de pool+buffer+fence no `GpuContext`); `std::move(cmd).submit()` → `Pending` (destrutor espera), `.run()` = submit + wait.
 - `Presenter`: surface (adotada) + swapchain + pool + ring; `begin(tamanho)` resolve resize, out-of-date, 0x0 e troca de modo; `present(std::move(f))`.
 - `unique_ref<T>`: dono único de um objeto `RefCounted` (só move; morre no fim do escopo; `std::move(u).share()` passa para `ref_ptr`; em debug avisa se alguém pegou `get_strong` por fora). `vram_unique_ptr<T>` = só para `GpuBuffer`/`GpuImage`/`GpuTexture` (marcados com `vram_tag`); `alloc->create_buffer_unique/create_image_unique`. `unique_thread_ptr` = `GpuThread::create_unique`: o registro observa (ponteiro cru), não é dono; stop + join no fim do escopo, como `std::jthread`. `cmd.keep(std::move(unique))` entrega o dono ao command buffer.
+- Thread safety: mutex é `vkl::Mutex` com `Lock`/`UniqueLock` (`mutex.hpp`); membro protegido leva `VKL_GUARDED_BY(m)`; com clang, acesso sem lock é erro de build (`-Werror=thread-safety`). Atributo de função com retorno à direita vai na frente: `VKL_REQUIRES(m) auto f() -> T`. Lambda chamada com o lock (predicado de condition variable): `[this]() VKL_REQUIRES(mutex_) { ... }`.
+- Meta: struct marcada `VKL_REFLECT` e enums de `vke` viram `meta::struct_info<T>` / `meta::enum_info<E>` (`name`, `doc`, `from_name`, `for_each_field`); docs `///<` e valores padrão vêm do AST. Mudou um header descrito: `python build.py --meta` e commit do gerado.
 - `finish_writes(cmd)`: toda submissão da vkl (frame, job, CmdBuffer, submit_now) termina com uma barreira de memória total.
 - `RefSlot<T>`: dono global realocável e thread-safe (`get`, `exchange`, `take`); `global::worker` + `start_worker()` + `global::submit()` → `JobHandle`.
 - `GpuThread`: `ref_ptr`; `assign(lambda ou void(*)(), período)` troca o corpo da thread sem recriá-la (o antigo morre no worker); o último `ref_ptr` solto no próprio worker é destruído por uma thread "ceifadora" (`destroy` do `RefCounted`).

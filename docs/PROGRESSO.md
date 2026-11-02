@@ -27,12 +27,13 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 
 | API v2 | `67d0dcb` | `Cmd`, `CmdBuffer`/`Pending`, `keep()`, `Presenter`, `RefSlot` + `global::worker`, `GpuThread::assign`; clang padrão, `--emit`, `--tidy`, vcpkg + reflect-cpp, `stats_json` |
 | Donos únicos | `5be6afe` | `unique_ref`, `vram_unique_ptr`, `unique_thread_ptr`, `allocation_count()`, `finish_writes`, `tests/bench_headless.sh` |
+| Thread safety + meta | `526a4e7` | `-Werror=thread-safety` com `Mutex`/`Lock` anotados (achou `next_` lido sem lock); `tools/vkl_meta.py` gera `meta_generated.hpp` do AST (enums, structs `VKL_REFLECT`, docs, padrões) |
 
 ## Verificado
 
 - Headless: 79 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
 - Bench: `--frames 60` no Weston headless com 1, 2 e 3 janelas, 0 erros e 0 avisos (inclui o worker da GPU de cada janela ligado e derrubado com jobs na fila).
-- Builds: Debug e Release (GCC 14), clang 20 + libc++ (caminho do Termux), zero warnings com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow`.
+- Builds (526a4e7): clang 20 Debug e Release, GCC 14, clang 20 + libc++ (caminho do Termux); bench 2 janelas com `tests/bench_headless.sh`, 0 erros, zero warnings com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow`.
 - Provas por remoção (tirar o mecanismo, ver o erro, restaurar):
   - lock do `GpuQueue` → `UNASSIGNED-Threading-MultipleThreads-Write`;
   - espera do ticket anterior → `SYNC-HAZARD-WRITE-AFTER-WRITE`;
