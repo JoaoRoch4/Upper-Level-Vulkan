@@ -22,7 +22,7 @@ python build.py --setup-vcpkg        # vcpkg em ~/.local/share/vcpkg; builds com
 ```
 
 - Pastas: `build/clang-<tipo>`, `build/gcc-<tipo>`, `build/mingw-<tipo>`, `build/<...>-vcpkg` no PC, `build/termux-<tipo>` no Termux; saída em `lib/` e `bin/`.
-- Compilador: clang ≥ 18 no PC (o mais novo), g++ ≥ 14 com `--gcc`; clang + libc++ no Termux.
+- Compilador: clang ≥ 18 no PC (o mais novo), g++ ≥ 14 com `--gcc`; clang + libc++ no Termux. Conferido em Ubuntu 24.04 e Fedora 42 (base do Nobara: clang 20, GCC 15, MinGW 14).
 - `compile_commands.json` na raiz é um link para o último build (clangd).
 - Dependências por FetchContent em commits fixos (`CMakeLists.txt`). Offline: checkouts em `deps/` (gitignored, usado automaticamente) ou `--deps <pasta>`.
 - O `build.py` passa todas as opções a cada configure: o cache nunca guarda valor velho (o `VKL_UNITY_BATCH` já ficou preso em 0 assim).
@@ -88,6 +88,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - `thread_local` com destrutor + libstdc++ estático do MinGW (GCC 13): crash intermitente no fim da thread (o destrutor roda depois do emutls soltar o bloco; reproduzido com um `thread_local std::deque<std::string>` puro). Na vkl, todo `thread_local` é trivialmente destrutível (`RecentRing` no `debug.cpp`, com `static_assert`). Para achar: `winedbg` + `x86_64-w64-mingw32-addr2line -f -C -e x.exe <endereço>`. Crash no wine sai com código 5 (o ctest pega).
 - gcore precisa de ptrace: sob Yama (ptrace_scope 1, padrão no Fedora e no Arch) o filho não pode anexar ao pai; `os_process.cpp` faz `prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)` só durante o dump. Conferir o core: `gdb -batch -ex 'thread apply all bt 6' <exe> <core>` mostra a thread parada em `crash::write → make_exception → or_throw`.
 - `MiniDumpWriteDump` no wine leva 3–11 s (até num programa vazio, qualquer tipo de dump): o teste do diagnóstico tem timeout 120 no cross-compile.
+- `libstdc++exp` (para `std::stacktrace`) muda de pasta por distro (`x86_64-linux-gnu/14` no Ubuntu, `x86_64-redhat-linux/15` no Fedora/Nobara): o CMake pergunta ao compilador (`-print-file-name=libstdc++exp.a`); sem ela, `VKL_NO_STACKTRACE` e o relatório sai sem pilha (antes: erro de link no Fedora).
+- Mensagens `General` do debug messenger são do loader e dos drivers, não da validação: não contam como erro. No Fedora/Nobara o `mesa-vulkan-drivers` instala ICDs (PowerVR...) que reportam ERROR sem o hardware; contadas, reprovavam todo teste de "zero erros".
 - Wine só liga o Vulkan pelo driver de vídeo dele: sem display, `vkEnumerateInstanceVersion` dá 1.0 ("loader older than requested"). O `build.py` põe o ctest no `xvfb-run`. Não há camada de validação do Windows no wine: as checagens de erro proposital viram `[SKIP]` só com `VKL_ALLOW_NO_VALIDATION` (o CMake põe só no cross-compile; no Linux, camada faltando reprova).
 - Unity build: nada de função livre com o mesmo nome em dois `.cpp` (`failed()` foi para `vk_meta.hpp`).
 - Destruição: `deletion().flush_all()` antes do `ImGui_ImplVulkan_Shutdown`; `Allocator` faz `flush_all` antes de `vmaDestroyAllocator`.

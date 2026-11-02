@@ -59,11 +59,22 @@ namespace
      * Returns False: the Vulkan call that triggered the message must not be aborted.
      */
     VKAPI_ATTR auto VKAPI_CALL on_message(Severity                          severity,
-                                          vk::DebugUtilsMessageTypeFlagsEXT /*types*/,
+                                          vk::DebugUtilsMessageTypeFlagsEXT types,
                                           const CallbackData*               data,
                                           void* /*user_data*/) noexcept -> vk::Bool32
     {
         if (std::ranges::contains(muted_ids, data->messageIdNumber)) return vk::False;
+
+        // Only the validation layer's findings count. "General" is the loader and the drivers talking:
+        // on Fedora/Nobara, mesa-vulkan-drivers installs ICDs (PowerVR...) that report an ERROR when
+        // their hardware isn't there. Found in a Fedora 42 container: it failed every "zero errors" check.
+        using Type             = vk::DebugUtilsMessageTypeFlagBitsEXT;
+        const bool from_layer  = static_cast<bool>(types & (Type::eValidation | Type::ePerformance));
+        if (!from_layer)
+        {
+            APP_LOG(stderr, "[vk loader {}] {}", tag(severity), data->pMessage != nullptr ? data->pMessage : "");
+            return vk::False;
+        }
 
         if (severity == Severity::eError) g_errors.fetch_add(1, std::memory_order_relaxed);
         try

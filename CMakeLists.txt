@@ -81,13 +81,19 @@ target_include_directories(vkl SYSTEM PRIVATE ${stb_SOURCE_DIR})   # stb never s
 target_compile_definitions(vkl PUBLIC $<$<CONFIG:Debug,RelWithDebInfo>:APP_LOGGING>)
 target_compile_options(vkl PRIVATE ${VKL_WARNINGS})
 find_package(Threads REQUIRED)
-# std::stacktrace for vkl::exception: libstdc++ keeps it in libstdc++exp (GCC 14, or clang on libstdc++);
-# libc++ (Termux) has none, and the report simply leaves the stack out
+# std::stacktrace for vkl::exception: libstdc++ keeps it in libstdc++exp (GCC 14+, or clang on libstdc++);
+# libc++ (Termux) has none, and the report simply leaves the stack out.
+# The compiler says where it is: the folder differs per distro (x86_64-linux-gnu/14 on Ubuntu,
+# x86_64-redhat-linux/15 on Fedora and Nobara). It prints the bare name when it has none.
 if(NOT ANDROID AND NOT CMAKE_CXX_FLAGS MATCHES "stdlib=libc\\+\\+")
-    find_library(VKL_STDCXX_EXP stdc++exp PATHS /usr/lib/gcc/x86_64-linux-gnu/14 /usr/lib/gcc/x86_64-linux-gnu/15)
-endif()
-if(VKL_STDCXX_EXP)
-    target_link_libraries(vkl PUBLIC ${VKL_STDCXX_EXP})
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libstdc++exp.a
+                    OUTPUT_VARIABLE VKL_STDCXX_EXP OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(IS_ABSOLUTE "${VKL_STDCXX_EXP}" AND EXISTS "${VKL_STDCXX_EXP}")
+        target_link_libraries(vkl PUBLIC ${VKL_STDCXX_EXP})
+    else()
+        # Headers that declare std::stacktrace without the library to link it: build without the stack
+        target_compile_definitions(vkl PRIVATE VKL_NO_STACKTRACE)
+    endif()
 endif()
 target_link_libraries(vkl PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)   # -ldl: volk dlopens libvulkan.so.1; GpuThread
 

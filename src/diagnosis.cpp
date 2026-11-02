@@ -12,7 +12,7 @@
 #include <string>
 #include <vkl/os_console.hpp>
 #include <vkl/os_thread.hpp>
-#if defined(__cpp_lib_stacktrace)
+#if defined(__cpp_lib_stacktrace) && !defined(VKL_NO_STACKTRACE)   // VKL_NO_STACKTRACE: see CMakeLists.txt
     #include <stacktrace>
 #endif
 
@@ -358,7 +358,7 @@ namespace vkl
             if (inside && inside->code != code) inside.reset();
 
             std::vector<exception::Frame> stack;
-#if defined(__cpp_lib_stacktrace)
+#if defined(__cpp_lib_stacktrace) && !defined(VKL_NO_STACKTRACE)   // VKL_NO_STACKTRACE: see CMakeLists.txt
             for (const std::stacktrace_entry& e : std::stacktrace::current(2))   // skip make_exception + or_throw
             {
                 // Only frames with real source: libc's start-up frames say nothing about the error

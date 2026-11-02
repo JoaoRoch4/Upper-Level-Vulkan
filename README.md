@@ -40,7 +40,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
 
 ## Building
 
-Requirements: CMake ≥ 3.25 and clang ≥ 18 (default) or GCC ≥ 14. Running the bench also needs Wayland. Dependencies are fetched at pinned commits.
+Requirements: CMake ≥ 3.25 and clang ≥ 18 (default) or GCC ≥ 14. Tested on Ubuntu 24.04 and Fedora 42 (Nobara's base). Running the bench also needs Wayland. Dependencies are fetched at pinned commits.
 
 ```sh
 python build.py --doctor             # what's missing and how to install it
@@ -78,7 +78,7 @@ target_link_libraries(my_app PRIVATE vkl::vkl)
 
 `python build.py --mingw` builds `.exe` files from Linux with `x86_64-w64-mingw32-g++-posix` (GCC 13 is enough) through `cmake/mingw64.cmake`. With `--test`, ctest runs them in wine, whose `winevulkan` forwards to the host's Vulkan driver. wine needs a display for that; without one, `build.py` uses `xvfb-run`. wine has no Windows validation layer, so the deliberate-mistake checks are reported as `[SKIP]` there, and only there.
 
-Packages (Debian/Ubuntu): `g++-mingw-w64-x86-64-posix wine64 xvfb`.
+Packages: `g++-mingw-w64-x86-64-posix wine64 xvfb` (Debian/Ubuntu), `mingw64-gcc-c++ mingw64-winpthreads-static wine xorg-x11-server-Xvfb` (Fedora/Nobara), `mingw-w64-gcc wine xorg-server-xvfb` (Arch/CachyOS). `python build.py --doctor` prints them for your system.
 
 ### Termux (Android)
 

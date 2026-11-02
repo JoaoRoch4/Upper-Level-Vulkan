@@ -233,8 +233,11 @@ def pick_toolchain(opts: Options) -> Toolchain:
     @return C and C++ compilers.
     """
     if opts.mingw:
-        # Posix threads: std::jthread and std::mutex need them in MinGW's libstdc++
-        return Toolchain(cc="x86_64-w64-mingw32-gcc-posix", cxx="x86_64-w64-mingw32-g++-posix")
+        # Posix threads (std::jthread, std::mutex): "-posix" on Debian/Ubuntu, the only flavor elsewhere.
+        # Only for the log line: cmake/mingw64.cmake picks the compiler with the same search
+        posix: bool = shutil.which("x86_64-w64-mingw32-g++-posix") is not None
+        suffix: str = "-posix" if posix else ""
+        return Toolchain(cc=f"x86_64-w64-mingw32-gcc{suffix}", cxx=f"x86_64-w64-mingw32-g++{suffix}")
     if opts.cxx is not None:
         cc: str = opts.cxx.replace("clang++", "clang").replace("g++", "gcc")
         return Toolchain(cc=cc, cxx=opts.cxx)
@@ -559,7 +562,7 @@ def doctor(opts: Options) -> None:
     @brief Checks what the build needs and prints the install command for this system.
 
     Termux uses pkg; on the desktop the distro family comes from /etc/os-release
-    (CachyOS reports ID_LIKE=arch, Fedora ID=fedora).
+    (CachyOS reports ID_LIKE=arch; Fedora ID=fedora; Nobara ID=nobara with fedora in ID_LIKE).
     @param opts Parsed options (platform).
     """
     tools: dict[str, bool] = {name: shutil.which(name) is not None for name in ("cmake", "ninja", "git")}
@@ -584,16 +587,22 @@ def doctor(opts: Options) -> None:
         return
     os_release: str = Path("/etc/os-release").read_text() if Path("/etc/os-release").is_file() else ""
     family: str = "arch" if re.search(r"^(ID|ID_LIKE)=.*arch", os_release, re.M) else (
-        "fedora" if re.search(r"^ID=.*fedora", os_release, re.M) else "debian")
+        "fedora" if re.search(r"^(ID|ID_LIKE)=.*fedora", os_release, re.M) else "debian")
     commands: dict[str, str] = {
-        "fedora": "sudo dnf install -y gcc-c++ cmake ninja-build git wayland-devel wayland-protocols-devel "
+        "fedora": "sudo dnf install -y clang gcc-c++ gdb cmake ninja-build git wayland-devel wayland-protocols-devel "
                   "libxkbcommon-devel libdecor-devel mesa-libEGL-devel vulkan-loader vulkan-validation-layers",
-        "arch": "sudo pacman -S --needed gcc cmake ninja git wayland wayland-protocols libxkbcommon libdecor "
+        "arch": "sudo pacman -S --needed clang gcc gdb cmake ninja git wayland wayland-protocols libxkbcommon libdecor "
                 "vulkan-icd-loader vulkan-validation-layers",
-        "debian": "sudo apt install g++-14 cmake ninja-build git libwayland-dev wayland-protocols "
+        "debian": "sudo apt install clang g++-14 gdb cmake ninja-build git libwayland-dev wayland-protocols "
                   "libxkbcommon-dev libdecor-0-dev libegl-dev libvulkan1 vulkan-validationlayers",
     }
     print(f"  {commands[family]}")
+    windows: dict[str, str] = {   # optional: python build.py --mingw --test
+        "fedora": "sudo dnf install -y mingw64-gcc-c++ mingw64-winpthreads-static wine xorg-x11-server-Xvfb",
+        "arch": "sudo pacman -S --needed mingw-w64-gcc wine xorg-server-xvfb",
+        "debian": "sudo apt install g++-mingw-w64-x86-64-posix wine64 xvfb",
+    }
+    print(f"\nWindows builds (--mingw), optional:\n  {windows[family]}")
 
 
 def main() -> None:
