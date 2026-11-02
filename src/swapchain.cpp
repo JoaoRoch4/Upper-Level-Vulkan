@@ -1,4 +1,5 @@
 #include <vkl/swapchain.hpp>
+#include <vkl/diagnosis.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
 #include <vkl/vk_names.hpp>
@@ -128,7 +129,7 @@ namespace vkl
         -> std::expected<ref_ptr<Swapchain>, vk::Result>
     {
         const auto [support_result, supported] = ctx->gpu().getSurfaceSupportKHR(ctx->queue_family(), desc.surface);
-        if (failed(support_result)) return std::unexpected{ support_result };
+        if (failed(support_result)) return detail::fail(support_result, "vkGetPhysicalDeviceSurfaceSupportKHR");
         if (supported == vk::False) return std::unexpected{ vk::Result::eErrorIncompatibleDisplayKHR };
 
         auto swapchain = make_ref<Swapchain>(Key{}, std::move(ctx), desc);
@@ -139,7 +140,7 @@ namespace vkl
     /** Simple and safe: nothing in flight may still use the old images or semaphores. */
     auto Swapchain::recreate(vk::Extent2D extent) -> std::expected<void, vk::Result>
     {
-        if (const vk::Result r = ctx_->wait_idle(); failed(r)) return std::unexpected{ r };
+        if (const vk::Result r = ctx_->wait_idle(); failed(r)) return detail::fail(r, "vkDeviceWaitIdle");
         return build(extent);
     }
 
@@ -160,14 +161,14 @@ namespace vkl
         const vk::Device         device = ctx_->device();
 
         auto [caps_result, caps] = gpu.getSurfaceCapabilitiesKHR(surface_);
-        if (failed(caps_result)) return std::unexpected{ caps_result };
+        if (failed(caps_result)) return detail::fail(caps_result, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
 
         auto [fmt_result, formats] = gpu.getSurfaceFormatsKHR(surface_);
-        if (failed(fmt_result)) return std::unexpected{ fmt_result };
+        if (failed(fmt_result)) return detail::fail(fmt_result, "vkGetPhysicalDeviceSurfaceFormatsKHR");
         if (formats.empty()) return std::unexpected{ vk::Result::eErrorFormatNotSupported };
 
         auto [mode_result, modes] = gpu.getSurfacePresentModesKHR(surface_);
-        if (failed(mode_result)) return std::unexpected{ mode_result };
+        if (failed(mode_result)) return detail::fail(mode_result, "vkGetPhysicalDeviceSurfacePresentModesKHR");
 
         const vk::SurfaceFormatKHR format = pick_format(formats);
         const vk::PresentModeKHR   mode   = pick_mode(modes, mode_);
@@ -192,7 +193,7 @@ namespace vkl
                               .setOldSwapchain(swapchain_.get());                      // driver can reuse memory on resize
 
         auto [sc_result, new_swapchain] = device.createSwapchainKHRUnique(info);
-        if (failed(sc_result)) return std::unexpected{ sc_result };
+        if (failed(sc_result)) return detail::fail(sc_result, "vkCreateSwapchainKHR");
 
         // Old views and semaphores belong to the old images: drop them before the old swapchain dies
         present_ready_.clear();
@@ -201,7 +202,7 @@ namespace vkl
         debug::name(device, *swapchain_, "swapchain {}x{}", extent.width, extent.height);
 
         auto [img_result, images] = device.getSwapchainImagesKHR(*swapchain_);
-        if (failed(img_result)) return std::unexpected{ img_result };
+        if (failed(img_result)) return detail::fail(img_result, "vkGetSwapchainImagesKHR");
         states_.clear();
         states_.reserve(images.size());
         views_.reserve(images.size());
@@ -216,10 +217,10 @@ namespace vkl
                                        .setFormat(format.format)
                                        .setSubresourceRange(vkl::color_range);
             auto [view_result, view] = device.createImageViewUnique(view_info);
-            if (failed(view_result)) return std::unexpected{ view_result };
+            if (failed(view_result)) return detail::fail(view_result, "vkCreateImageView");
 
             auto [sem_result, semaphore] = device.createSemaphoreUnique({});
-            if (failed(sem_result)) return std::unexpected{ sem_result };
+            if (failed(sem_result)) return detail::fail(sem_result, "vkCreateSemaphore");
 
             debug::name(device, image, "swapchain image {}", i);
             debug::name(device, *view, "swapchain view {}", i);

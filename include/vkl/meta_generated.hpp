@@ -6,6 +6,7 @@
 #include "cmd.hpp"
 #include "command_pool.hpp"
 #include "debug.hpp"
+#include "diagnosis.hpp"
 #include "gpu_factory.hpp"
 #include "gpu_thread.hpp"
 #include "presenter.hpp"
@@ -123,6 +124,17 @@ namespace vkl::meta
     };
 
     template <>
+    inline constexpr auto enum_info<vke::Severity> = EnumInfo<vke::Severity, 4>{
+        "vke::Severity", "How bad a VkResult is, from the caller's point of view.",
+        { {
+            { vke::Severity::Success, "Success", "VK_SUCCESS" },
+            { vke::Severity::Status, "Status", "Not an error: timeout, not ready, suboptimal, incomplete" },
+            { vke::Severity::Recoverable, "Recoverable", "An error the program can handle (out of memory, out of date)" },
+            { vke::Severity::Fatal, "Fatal", "Nothing to retry: device lost, missing driver or extension" },
+        } },
+    };
+
+    template <>
     inline constexpr auto enum_info<vke::SwapStatus> = EnumInfo<vke::SwapStatus, 4>{
         "vke::SwapStatus", "",
         { {
@@ -181,6 +193,21 @@ namespace vkl::meta
             Field{ "usage", &vkl::BufferDesc::usage, "vk::BufferUsageFlags", "{}", "Every way the buffer will be used (copy, storage...)" },
             Field{ "memory", &vkl::BufferDesc::memory, "vke::Memory", "{ vke::Memory::GpuOnly }", "Who touches the memory: picks heap and mapping" },
             Field{ "name", &vkl::BufferDesc::name, "std::string_view", "{}", "Debug name (validation messages, RenderDoc); ignored in Release" },
+        },
+    };
+
+    template <>
+    inline constexpr auto struct_info<vkl::Diagnosis> = StructInfo{
+        "vkl::Diagnosis", "Everything known about one VkResult: what Vulkan's registry says it means, whether the command is documented to return it, and what to do about it. Fields that aren't known stay empty; reports skip them.",
+        std::tuple{
+            Field{ "code", &vkl::Diagnosis::code, "vk::Result", "", "The result itself" },
+            Field{ "name", &vkl::Diagnosis::name, "std::string_view", "", "C name, \"VK_ERROR_OUT_OF_DATE_KHR\"" },
+            Field{ "meaning", &vkl::Diagnosis::meaning, "std::string_view", "", "vk.xml's own comment for the code (some codes have none)" },
+            Field{ "explanation", &vkl::Diagnosis::explanation, "std::string_view", "", "vkl's plain-language explanation, when vk.xml says nothing" },
+            Field{ "command", &vkl::Diagnosis::command, "std::string_view", "", "The Vulkan (or VMA) call that returned it, when known" },
+            Field{ "listed", &vkl::Diagnosis::listed, "std::optional<bool>", "", "Is the code in that command's successcodes/errorcodes in vk.xml?" },
+            Field{ "severity", &vkl::Diagnosis::severity, "vke::Severity", "", "Success, status, recoverable or fatal" },
+            Field{ "action", &vkl::Diagnosis::action, "std::string_view", "", "What to do about it (hand-written; can't come from the registry)" },
         },
     };
 

@@ -1,4 +1,5 @@
 #include <vkl/cmd.hpp>
+#include <vkl/diagnosis.hpp>
 #include <vkl/blit.hpp>
 #include <vkl/build.hpp>
 #include <vkl/debug.hpp>
@@ -141,11 +142,11 @@ namespace vkl
 
         // Transient: the buffer lives for one submission. Reset per pool (cheapest) on reuse
         auto [pool_result, pool] = device.createCommandPoolUnique({ PoolFlag::eTransient, family });
-        if (failed(pool_result)) return std::unexpected{ pool_result };
+        if (failed(pool_result)) return detail::fail(pool_result, "vkCreateCommandPool");
         auto [cmd_result, cmds] = device.allocateCommandBuffersUnique({ *pool, vk::CommandBufferLevel::ePrimary, 1 });
-        if (failed(cmd_result)) return std::unexpected{ cmd_result };
+        if (failed(cmd_result)) return detail::fail(cmd_result, "vkAllocateCommandBuffers");
         auto [fence_result, fence] = device.createFenceUnique({});
-        if (failed(fence_result)) return std::unexpected{ fence_result };
+        if (failed(fence_result)) return detail::fail(fence_result, "vkCreateFence");
 
         debug::name(device, *pool, "CmdBuffer pool");
         debug::name(device, *cmds.front(), "CmdBuffer");
@@ -254,7 +255,7 @@ namespace vkl
             return {};
         }
         const vk::Result r = ctx_->device().waitForFences(*slot_->done, vk::True, timeout_ns);
-        if (r == vk::Result::eTimeout) return std::unexpected{ r };   // still running: keep the slot
+        if (r == vk::Result::eTimeout) return detail::fail(r, "vkWaitForFences");   // still running: keep the slot
         if (r != vk::Result::eSuccess) status_ = r;
         recycle();
         if (status_ != vk::Result::eSuccess) return std::unexpected{ status_ };

@@ -1,4 +1,5 @@
 #include <vkl/command_pool.hpp>
+#include <vkl/diagnosis.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
 #include <vkl/vk_names.hpp>
@@ -61,13 +62,13 @@ namespace vkl
         const std::uint32_t family = ctx->queue_family();
 
         auto [pool_result, pool] = device.createCommandPoolUnique({ to_flags(usage), family });
-        if (failed(pool_result)) return std::unexpected{ pool_result };
+        if (failed(pool_result)) return detail::fail(pool_result, "vkCreateCommandPool");
 
         auto [cmd_result, cmds] = device.allocateCommandBuffersUnique({ *pool, vk::CommandBufferLevel::ePrimary, 1 });
-        if (failed(cmd_result)) return std::unexpected{ cmd_result };
+        if (failed(cmd_result)) return detail::fail(cmd_result, "vkAllocateCommandBuffers");
 
         auto [fence_result, fence] = device.createFenceUnique({});
-        if (failed(fence_result)) return std::unexpected{ fence_result };
+        if (failed(fence_result)) return detail::fail(fence_result, "vkCreateFence");
 
         debug::name(device, *pool, "{} pool", vke::to_string(usage));
         debug::name(device, *cmds.front(), "{} immediate cmd", vke::to_string(usage));
@@ -80,16 +81,16 @@ namespace vkl
     {
         auto [result, buffers] = ctx_->device().allocateCommandBuffersUnique(
             { *pool_, vk::CommandBufferLevel::ePrimary, count });
-        if (failed(result)) return std::unexpected{ result };
+        if (failed(result)) return detail::fail(result, "vkAllocateCommandBuffers");
         return std::move(buffers);   // structured bindings are never implicitly moved on return
     }
 
     /** Recycles the internal buffer and opens it for a single submission. */
     auto CommandPool::begin_immediate() -> std::expected<void, vk::Result>
     {
-        if (const vk::Result r = immediate_->reset(); failed(r)) return std::unexpected{ r };
+        if (const vk::Result r = immediate_->reset(); failed(r)) return detail::fail(r, "vkResetCommandBuffer");
         if (const vk::Result r = immediate_->begin(one_time); failed(r))
-            return std::unexpected{ r };
+            return detail::fail(r, "vkBeginCommandBuffer");
         return {};
     }
 
@@ -99,16 +100,16 @@ namespace vkl
         const vk::Device device = ctx_->device();
 
         finish_writes(*immediate_);
-        if (const vk::Result r = immediate_->end(); failed(r)) return std::unexpected{ r };
+        if (const vk::Result r = immediate_->end(); failed(r)) return detail::fail(r, "vkEndCommandBuffer");
 
         const vk::CommandBufferSubmitInfo cmd_info{ *immediate_ };
         if (const vk::Result r = ctx_->queue().submit(vk::SubmitInfo2{}.setCommandBufferInfos(cmd_info), *immediate_done_);
             failed(r))
-            return std::unexpected{ r };
+            return detail::fail(r, "vkQueueSubmit2");
 
         if (const vk::Result r = device.waitForFences(*immediate_done_, vk::True, no_timeout); failed(r))
-            return std::unexpected{ r };
-        if (const vk::Result r = device.resetFences(*immediate_done_); failed(r)) return std::unexpected{ r };
+            return detail::fail(r, "vkWaitForFences");
+        if (const vk::Result r = device.resetFences(*immediate_done_); failed(r)) return detail::fail(r, "vkResetFences");
         immediate_keep_.clear();   // GPU done: what the recording kept can go
         return {};
     }
@@ -139,11 +140,11 @@ namespace vkl
         for (std::uint32_t i = 0; auto& cmd : *cmds)
         {
             auto [sem_result, semaphore] = device.createSemaphoreUnique({});
-            if (failed(sem_result)) return std::unexpected{ sem_result };
+            if (failed(sem_result)) return detail::fail(sem_result, "vkCreateSemaphore");
 
             // Signaled at birth: the first wait() on this slot returns at once
             auto [fence_result, fence] = device.createFenceUnique({ vk::FenceCreateFlagBits::eSignaled });
-            if (failed(fence_result)) return std::unexpected{ fence_result };
+            if (failed(fence_result)) return detail::fail(fence_result, "vkCreateFence");
 
             debug::name(device, *semaphore, "frame {} image_ready", i);
             debug::name(device, *fence, "frame {} done", i);
@@ -172,7 +173,7 @@ namespace vkl
     {
         FrameSlot& f = frames_.at(index_);
         if (const vk::Result r = pool_->device().waitForFences(*f.done, vk::True, no_timeout); failed(r))
-            return std::unexpected{ r };
+            return detail::fail(r, "vkWaitForFences");
 
         f.keep.clear();   // this slot's previous frame is done on the GPU
         if (f.submitted)   // empty for a slot that was never submitted (first lap)
@@ -193,10 +194,10 @@ namespace vkl
     auto FrameRing::begin() -> std::expected<Cmd, vk::Result>
     {
         FrameSlot& f = frames_.at(index_);
-        if (const vk::Result r = pool_->device().resetFences(*f.done); failed(r)) return std::unexpected{ r };
-        if (const vk::Result r = f.cmd->reset(); failed(r)) return std::unexpected{ r };
+        if (const vk::Result r = pool_->device().resetFences(*f.done); failed(r)) return detail::fail(r, "vkResetFences");
+        if (const vk::Result r = f.cmd->reset(); failed(r)) return detail::fail(r, "vkResetCommandBuffer");
         if (const vk::Result r = f.cmd->begin(one_time); failed(r))
-            return std::unexpected{ r };
+            return detail::fail(r, "vkBeginCommandBuffer");
         return Cmd{ f.cmd.get(), &f.keep };
     }
 
@@ -229,7 +230,7 @@ namespace vkl
     {
         FrameSlot& f = frames_.at(index_);
         finish_writes(*f.cmd);   // after the Present barrier: memory the frame wrote may be reused later
-        if (const vk::Result r = f.cmd->end(); failed(r)) return std::unexpected{ r };
+        if (const vk::Result r = f.cmd->end(); failed(r)) return detail::fail(r, "vkEndCommandBuffer");
 
         const vk::CommandBufferSubmitInfo cmd_info{ *f.cmd };
         const vk::Result r = pool_->queue().submit(vk::SubmitInfo2{}
@@ -241,7 +242,7 @@ namespace vkl
         // Always advance the clock, so frame numbers stay unique even after a failed submit
         const std::uint64_t frame = pool_->context()->deletion().close_frame();
         index_ = (index_ + 1U) % static_cast<std::uint32_t>(frames_.size());
-        if (failed(r)) return std::unexpected{ r };
+        if (failed(r)) return detail::fail(r, "vkQueueSubmit2");
 
         f.submitted = frame;   // wait() on this slot will report it complete
         return {};

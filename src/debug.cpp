@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <deque>
+#include <string>
+#include <vector>
 #include <span>
 #include <string_view>
 
@@ -14,6 +17,10 @@ namespace
 
     std::atomic<std::uint32_t> g_errors{ 0 };
     std::atomic<std::uint32_t> g_warnings{ 0 };
+
+    // Per thread: a failure is explained by the messages of the thread that failed
+    constexpr std::size_t recent_limit = 4;
+    thread_local std::deque<std::string> t_recent;   // NOLINT: deliberately per-thread state
 
     /**
      * Message IDs muted at compile time (VkDebugUtilsMessengerCallbackDataEXT::messageIdNumber).
@@ -49,6 +56,19 @@ namespace
         if (std::ranges::contains(muted_ids, data->messageIdNumber)) return vk::False;
 
         if (severity == Severity::eError) g_errors.fetch_add(1, std::memory_order_relaxed);
+        try
+        {
+            // "VUID-...: first line of the message": enough to search the spec, short enough to read
+            const std::string_view id   = data->pMessageIdName != nullptr ? data->pMessageIdName : "";
+            std::string_view       text = data->pMessage != nullptr ? data->pMessage : "";
+            // The layer's text is "header | MessageID = 0x... | the actual message": keep the last part
+            if (const auto bar = text.rfind(" | "); bar != std::string_view::npos) text = text.substr(bar + 3);
+            t_recent.push_back(std::string{ id } + ": " + std::string{ text.substr(0, 300) });
+            if (t_recent.size() > recent_limit) t_recent.pop_front();
+        }
+        catch (...)   // noexcept callback: losing a diagnostic line beats terminating
+        {
+        }
         if (severity == Severity::eWarning) g_warnings.fetch_add(1, std::memory_order_relaxed);
 
         // Outside a template, 'if constexpr' still compiles the discarded branch
@@ -73,6 +93,13 @@ namespace vkl::debug
     auto stats() noexcept -> Stats
     {
         return { g_errors.load(std::memory_order_relaxed), g_warnings.load(std::memory_order_relaxed) };
+    }
+
+    auto take_recent() -> std::vector<std::string>
+    {
+        std::vector<std::string> out{ std::make_move_iterator(t_recent.begin()), std::make_move_iterator(t_recent.end()) };
+        t_recent.clear();
+        return out;
     }
 
     auto messenger_info() noexcept -> vk::DebugUtilsMessengerCreateInfoEXT

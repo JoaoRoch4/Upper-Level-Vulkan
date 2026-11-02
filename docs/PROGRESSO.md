@@ -28,6 +28,7 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 | API v2 | `67d0dcb` | `Cmd`, `CmdBuffer`/`Pending`, `keep()`, `Presenter`, `RefSlot` + `global::worker`, `GpuThread::assign`; clang padrão, `--emit`, `--tidy`, vcpkg + reflect-cpp, `stats_json` |
 | Donos únicos | `5be6afe` | `unique_ref`, `vram_unique_ptr`, `unique_thread_ptr`, `allocation_count()`, `finish_writes`, `tests/bench_headless.sh` |
 | Thread safety + meta | `526a4e7` | `-Werror=thread-safety` com `Mutex`/`Lock` anotados (achou `next_` lido sem lock); `tools/vkl_meta.py` gera `meta_generated.hpp` do AST (enums, structs `VKL_REFLECT`, docs, padrões) |
+| Diagnóstico | (este) | `vkl::exception` + `or_throw` + `diagnose()`; `tools/vkl_results.py` lê o `vk.xml` (50 códigos, 330 comandos); 37 pontos de falha com `detail::fail`; relatório colorido com links (`docs/diagnosis.png`) |
 
 ## Verificado
 

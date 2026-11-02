@@ -17,6 +17,12 @@ target_link_libraries(vkl_example_gpu_thread PRIVATE vkl::vkl)
 add_test(NAME example_gpu_thread COMMAND vkl_example_gpu_thread)
 set_tests_properties(example_gpu_thread PROPERTIES TIMEOUT 30)
 
+add_executable(vkl_example_diagnosis examples/diagnosis.cpp)
+target_compile_options(vkl_example_diagnosis PRIVATE ${VKL_WARNINGS})
+target_link_libraries(vkl_example_diagnosis PRIVATE vkl::vkl)
+add_test(NAME example_diagnosis COMMAND vkl_example_diagnosis)
+set_tests_properties(example_diagnosis PROPERTIES TIMEOUT 30)
+
 # AST-generated descriptions (tools/vkl_meta.py): mostly static_asserts, so building is the test
 add_executable(vkl_meta_test meta/meta.cpp)
 target_compile_options(vkl_meta_test PRIVATE ${VKL_WARNINGS})

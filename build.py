@@ -381,6 +381,25 @@ def configure_and_build(opts: Options, tools: Toolchain, folder: Path) -> None:
     run(["cmake", "--build", str(folder), "--parallel", str(opts.jobs)])
 
 
+def vulkan_headers_dir(folder: Path) -> Path:
+    """
+    @brief The Vulkan-Headers checkout this build uses (it holds registry/vk.xml).
+
+    Taken from the -isystem path in compile_commands.json, so it is whichever
+    copy FetchContent picked: ./deps, --deps or the download in _deps.
+    @param folder Configured build folder.
+    @return Vulkan-Headers root.
+    """
+    text: str = (folder / "compile_commands.json").read_text()
+    match = re.search(r"-isystem (\S+)/include\b", text)
+    while match is not None:
+        root: Path = Path(match.group(1))
+        if (root / "registry" / "vk.xml").is_file():
+            return root
+        match = re.search(r"-isystem (\S+)/include\b", text[match.end():])
+    sys.exit("error: Vulkan-Headers (registry/vk.xml) not found in compile_commands.json")
+
+
 def own_entries(folder: Path) -> list[dict[str, str]]:
     """
     @brief compile_commands.json entries for vkl's own C++ (src/ and tests/), not deps.
@@ -581,8 +600,11 @@ def main() -> None:
         # Generate before building: the tests include the generated header
         run(configure_args(opts, tools, folder, opts.pch, opts.unity))
         link_compile_commands(folder)
-        meta_cmd: list[str] = [sys.executable, str(ROOT / "tools" / "vkl_meta.py"), "--build", str(folder)]
-        run(meta_cmd + (["--check"] if opts.meta == "check" else []))
+        check: list[str] = ["--check"] if opts.meta == "check" else []
+        # vk.xml first: meta_generated.hpp describes headers that include its output
+        headers: Path = vulkan_headers_dir(folder)
+        run([sys.executable, str(ROOT / "tools" / "vkl_results.py"), "--headers", str(headers), *check])
+        run([sys.executable, str(ROOT / "tools" / "vkl_meta.py"), "--build", str(folder), *check])
     configure_and_build(opts, tools, folder)
     if opts.emit:
         emit(opts, tools, folder)

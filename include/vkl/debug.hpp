@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <format>
 #include <string>
+#include <vector>
 
 namespace vkl::debug
 {
@@ -23,6 +24,13 @@ namespace vkl::debug
     };
 
     [[nodiscard]] auto stats() noexcept -> Stats;
+
+    /**
+     * The last validation errors and warnings seen on this thread (oldest
+     * first), and forgets them. The layer reports on the thread that made the
+     * call, so these are the messages that came right before a failure there.
+     */
+    [[nodiscard]] auto take_recent() -> std::vector<std::string>;
 
     /** Create info pointing at our callback; also chained into vkCreateInstance's pNext. */
     [[nodiscard]] auto messenger_info() noexcept -> vk::DebugUtilsMessengerCreateInfoEXT;

@@ -1,4 +1,5 @@
 #include <vkl/gpu_thread.hpp>
+#include <vkl/diagnosis.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
 #include <vkl/vk_names.hpp>
@@ -141,16 +142,16 @@ namespace vkl
         // Transient: buffers live for one job. ResetCommandBuffer: each slot is reset alone
         auto [pool_result, pool] = device.createCommandPoolUnique(
             { PoolFlag::eTransient | PoolFlag::eResetCommandBuffer, ctx->queue_family() });
-        if (failed(pool_result)) return std::unexpected{ pool_result };
+        if (failed(pool_result)) return detail::fail(pool_result, "vkCreateCommandPool");
 
         auto [cmd_result, cmds] = device.allocateCommandBuffersUnique(
             { *pool, vk::CommandBufferLevel::ePrimary, count });
-        if (failed(cmd_result)) return std::unexpected{ cmd_result };
+        if (failed(cmd_result)) return detail::fail(cmd_result, "vkAllocateCommandBuffers");
 
         // Timeline semaphore starting at 0: ticket N is done when the counter reaches N
         vk::SemaphoreTypeCreateInfo type_info{ vk::SemaphoreType::eTimeline, 0 };
         auto [sem_result, timeline] = device.createSemaphoreUnique(vk::SemaphoreCreateInfo{}.setPNext(&type_info));
-        if (failed(sem_result)) return std::unexpected{ sem_result };
+        if (failed(sem_result)) return detail::fail(sem_result, "vkCreateSemaphore");
 
         const std::string_view label = desc.name;
         debug::name(device, *pool, "{} pool", label);

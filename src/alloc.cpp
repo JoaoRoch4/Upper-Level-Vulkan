@@ -1,4 +1,5 @@
 #include <vkl/alloc.hpp>
+#include <vkl/diagnosis.hpp>
 #include <array>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
@@ -126,14 +127,14 @@ namespace vkl
             .vulkanApiVersion = std::to_underlying(ctx->api()),   // enum -> its uint32_t value
         };
         if (const vk::Result r = result(vmaImportVulkanFunctionsFromVolk(&info, &funcs)); r != vk::Result::eSuccess)
-            return std::unexpected{ r };
+            return detail::fail(r, "vmaImportVulkanFunctionsFromVolk");
         info.pVulkanFunctions = &funcs;
 
         VmaAllocator raw{ nullptr };
         if (const vk::Result r = result(vmaCreateAllocator(&info, &raw)); r != vk::Result::eSuccess)
         {
             APP_LOG("[alloc] vmaCreateAllocator failed: {}", vk::to_string(r));
-            return std::unexpected{ r };
+            return detail::fail(r, "vmaCreateAllocator");
         }
         APP_LOG("[alloc] VMA allocator created");
         return make_ref<Allocator>(Key{}, std::move(ctx), raw);
@@ -194,7 +195,7 @@ namespace vkl
         if (r != vk::Result::eSuccess)
         {
             APP_LOG("[alloc] buffer of {} bytes failed: {}", desc.size, vk::to_string(r));
-            return std::unexpected{ r };
+            return detail::fail(r, "vmaCreateBuffer");
         }
 
         debug::name(ctx_->device(), vk::Buffer{ raw }, "{}", desc.name);
@@ -228,7 +229,7 @@ namespace vkl
         if (r != vk::Result::eSuccess)
         {
             APP_LOG("[alloc] image {}x{} failed: {}", desc.extent.width, desc.extent.height, vk::to_string(r));
-            return std::unexpected{ r };
+            return detail::fail(r, "vmaCreateImage");
         }
         debug::name(ctx_->device(), vk::Image{ raw }, "{}", desc.name);
         name_allocation(allocator_, allocation, desc.name);

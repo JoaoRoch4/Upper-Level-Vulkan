@@ -34,6 +34,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
 - **Windows**: `Presenter` bundles surface, swapchain, command pool and frame ring. It handles resize, out-of-date, minimized and present-mode changes; several windows can share one device.
 - **GPU threads**: `GpuThread` is a worker with its own command pool and a timeline semaphore. `submit(record, done)` returns a `Ticket`; jobs run in order and see each other's writes. `assign(lambda or void(*)())` swaps the loop body without restarting the thread. A slow GPU is reported as `Hung`; `gpu_threads()` feeds a debug panel.
 - **Ownership**: `ref_ptr` (like `winrt::com_ptr`), `RefSlot` (a global owner that can be replaced from any thread), `unique_ref` (one owner, destroyed at end of scope).
+- **Diagnostics**: `vkl::or_throw(call)` turns a failed result into `vkl::exception`. The report covers the code and its meaning from `vk.xml`, and whether the command is documented to return it. It adds what to do, then your line and vkl's line, printed as in the source with colors and clickable editor links. The validation messages that came just before, the GPU heaps for memory errors and the call stack follow. Sections with nothing known are left out. See `docs/diagnosis.png`.
 - **Introspection**: `tools/vkl_meta.py` reads clang's AST and generates `meta_generated.hpp`: every `vke` enum by name with its doc comment, and every `VKL_REFLECT` struct's fields with type, default value and doc. All of it is `constexpr`.
 
 ## Building
