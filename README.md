@@ -1,0 +1,90 @@
+# Upper Level Vulkan massive Template class abstraction library (vkl)
+
+A C++23 layer over **Vulkan-Hpp + VMA + volk** that turns the rules of Vulkan into types, templates and compile-time tables, so the mistakes the validation layer used to catch become build errors or simply can't be written.
+
+It builds into a single static library, `libvkl.a`, with volk, VMA and stb inside. It is the GPU backbone of the desktop build of a media player (Qt Quick on Vulkan). An SDL3 + Dear ImGui test bench drives every part of the library on live frames.
+
+```cpp
+vkl::CmdBuffer cmd;                          // no arguments: global device, already recording
+cmd.upload(pixels, staging_target);          // staging buffer created and kept alive for you
+cmd.use(texture->state(), vke::Use::ShaderRead);   // barrier derived from a constexpr table
+std::move(cmd).submit().wait();              // Pending waits in its destructor anyway
+```
+
+## Why
+
+Raw Vulkan asks the programmer to remember a long list of rules: which layout an image is in, which stage must wait for which, when an object may be destroyed, which thread may touch a queue. vkl moves each rule into the code:
+
+| Rule | Where vkl enforces it |
+|---|---|
+| Image layouts and barriers | `ImageState` tracks the current use; `barrier(from, to)` is a `constexpr` table with `static_assert`s |
+| Don't destroy what the GPU still uses | `DeletionQueue` retires objects by frame fence; `keep(ref)` ties a lifetime to a command buffer |
+| Frame order (wait → acquire → record → present) | `Frame::begin(...)` / `std::move(frame).present()`: the type only allows that order |
+| One thread per command pool, one submitter per queue | `GpuThread` owns its pool; `GpuQueue` locks every submit, present and wait |
+| Every guarded member accessed under its lock | clang `-Werror=thread-safety` with `VKL_GUARDED_BY` |
+| Ownership | intrusive `ref_ptr`, `unique_ref` / `vram_unique_ptr` / `unique_thread_ptr`, passkey constructors |
+| No macros where a template works | `vk_meta.hpp`: `c()`, `result()`, `failed()`, `vke::Ext`, `ext_names<...>`, `is_srgb` |
+
+## Features
+
+- **Device setup**: `GpuFactory` → `GpuContext` (instance, debug messenger, device, queue, deletion queue). Validation, synchronization validation and object naming are on in Debug and RelWithDebInfo, and compiled out in Release.
+- **Memory**: `Allocator` over VMA; `GpuBuffer`, `GpuImage` and `GpuTexture` (PNG via stb). Factories take `Desc` structs with designated initializers. `allocation_count()` and `stats_json()` expose the GPU heap.
+- **Recording**: `vkl::Cmd` *is* a `vk::CommandBuffer`, so every Vulkan-Hpp call still works. It adds `use`, `fill`, `copy`, `upload`, `to_host`, `blit_fit`, `render` (RAII render pass), `label` (debug region) and `keep(ref)`.
+- **One-shot work**: `CmdBuffer` (recycled pool + buffer + fence, any thread) → `Pending`.
+- **Windows**: `Presenter` bundles surface, swapchain, command pool and frame ring. It handles resize, out-of-date, minimized and present-mode changes; several windows can share one device.
+- **GPU threads**: `GpuThread` is a worker with its own command pool and a timeline semaphore. `submit(record, done)` returns a `Ticket`; jobs run in order and see each other's writes. `assign(lambda or void(*)())` swaps the loop body without restarting the thread. A slow GPU is reported as `Hung`; `gpu_threads()` feeds a debug panel.
+- **Ownership**: `ref_ptr` (like `winrt::com_ptr`), `RefSlot` (a global owner that can be replaced from any thread), `unique_ref` (one owner, destroyed at end of scope).
+- **Introspection**: `tools/vkl_meta.py` reads clang's AST and generates `meta_generated.hpp`: every `vke` enum by name with its doc comment, and every `VKL_REFLECT` struct's fields with type, default value and doc. All of it is `constexpr`.
+
+## Building
+
+Requirements: CMake ≥ 3.25 and clang ≥ 18 (default) or GCC ≥ 14. Running the bench also needs Wayland. Dependencies are fetched at pinned commits.
+
+```sh
+python build.py --doctor             # what's missing and how to install it
+python build.py --test               # Debug build + ctest
+python build.py --type release       # no validation, no logs
+python build.py --gcc                # GCC instead of clang
+python build.py --tidy               # clang-tidy report (build/tidy/tidy.txt)
+python build.py --emit ast,ir,asm    # per-source AST, LLVM IR and assembly
+python build.py --meta               # regenerate include/vkl/meta_generated.hpp
+python build.py --install ~/.local   # lib/libvkl.a + headers
+tests/bench_headless.sh build/clang-debug 60 2   # bench, 2 windows, private Weston
+```
+
+`compile_commands.json` is linked at the repository root for clangd.
+
+### Using it from CMake
+
+```cmake
+add_subdirectory(vkl)                        # or FetchContent
+target_link_libraries(my_app PRIVATE vkl::vkl)
+```
+
+### Termux (Android)
+
+vkl compiles in Termux with clang and libc++, and the headless test runs there. Android itself never uses vkl for rendering: the media player uses OpenGL ES on Android. Many phone GPUs expose only Vulkan 1.1, while vkl requires 1.3.
+
+## Layout
+
+```
+include/vkl/   public API (vk_config.hpp first: volk + Vulkan-Hpp without exceptions)
+src/           implementation, PCH, unity batches
+tests/
+  headless/    79 checks without a window; deliberate errors must be caught by name
+  examples/    one program per feature (gpu_thread, reflect)
+  meta/        static_asserts on the AST-generated descriptions
+  bench/       SDL3 + Dear ImGui, N windows, --frames N for unattended runs
+tools/         vkl_meta.py (AST → constexpr metadata)
+docs/          PROGRESSO.md (steps, measurements, next steps)
+```
+
+## Testing
+
+- **Headless**: runs on lavapipe or a real GPU with `VK_LAYER_KHRONOS_validation` and sync validation. Any validation message fails the run. The test also provokes errors on purpose (wrong layout, write-after-write) and checks each one is reported.
+- **Bench**: `vkl_bench --frames 60 --windows 2` exercises textures, blits, deletion, GPU threads and present-mode changes, then exits with code 2 if validation complained.
+- **Proven by removal**: each synchronization mechanism (queue lock, ticket ordering, `finish_writes`, the self-release hook) was switched off once to show the exact error it prevents. The findings are listed in `CLAUDE.md`.
+
+## Status
+
+Personal project, not published as a package. The API is still moving; see `docs/PROGRESSO.md` for what's done and what's next: a separate transfer/compute queue for `GpuThread`, GPU-side waits between threads and frames, and integration with the media player's Qt Quick renderer.
