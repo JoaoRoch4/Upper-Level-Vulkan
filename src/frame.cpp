@@ -4,7 +4,7 @@
 
 namespace vkl
 {
-    Frame::Frame(FrameRing& ring, Swapchain& swap, std::uint32_t index, vk::CommandBuffer cmd) noexcept
+    Frame::Frame(FrameRing& ring, Swapchain& swap, std::uint32_t index, Cmd cmd) noexcept
         : ring_{ ring }
         , swap_{ swap }
         , index_{ index }

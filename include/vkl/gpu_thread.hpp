@@ -1,10 +1,12 @@
 #pragma once
+#include "cmd.hpp"
 #include "function.hpp"
 #include "gpu_factory.hpp"
 #include "ref_ptr.hpp"
 #include <atomic>
 #include <chrono>
 #include <compare>
+#include <concepts>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -109,6 +111,7 @@ namespace vkl
         std::uint32_t        in_flight;     ///< On the GPU right now
         std::chrono::microseconds last_gpu; ///< Submit -> seen complete, last job
         std::chrono::microseconds max_gpu;
+        bool                 has_body;      ///< A loop body is assigned (assign())
     };
 
     /**
@@ -133,11 +136,18 @@ namespace vkl
      * for the whole device. So a slow submission is reported (state Hung, hangs
      * counter) and a lost device fails every pending job; the thread never respawns.
      */
-    class GpuThread
+    class GpuThread;
+
+    /** What assign() accepts: a lambda or function pointer, taking the thread or nothing. */
+    template <typename F>
+    concept ThreadBody = std::invocable<F&, GpuThread&> || std::invocable<F&>;
+
+    class GpuThread final : public RefCounted<GpuThread>
     {
     public:
-        using Record = unique_function<void(vk::CommandBuffer)>;
+        using Record = unique_function<void(Cmd)>;   // a lambda taking vk::CommandBuffer still fits: Cmd is one
         using Done   = unique_function<void(std::expected<void, vke::JobError>)>;
+        using Body   = unique_function<void(GpuThread&)>;
 
         class Key { Key() = default; friend class GpuThread; };
 
@@ -149,7 +159,32 @@ namespace vkl
         auto operator=(const GpuThread&) -> GpuThread& = delete;
 
         [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
-            -> std::expected<std::unique_ptr<GpuThread>, vk::Result>;
+            -> std::expected<ref_ptr<GpuThread>, vk::Result>;
+
+        /**
+         * Gives the thread a new block of code to run on every pass of its loop,
+         * at most once per 'period', and drops the old one. The swap happens on
+         * the worker between two passes: the old body is never cut in the middle,
+         * and it is destroyed on the worker (its captures die there).
+         * Accepts a lambda or a plain function, with a GpuThread& parameter or none:
+         *
+         *     worker->assign([](vkl::GpuThread& self) { self.submit(...); });
+         *     worker->assign(&poll_decoder);              // void poll_decoder()
+         */
+        template <ThreadBody F>
+        void assign(F body, std::chrono::milliseconds period = std::chrono::milliseconds{ 16 })
+        {
+            if constexpr (std::invocable<F&, GpuThread&>) set_body(Body{ std::move(body) }, period);
+            else set_body(Body{ [fn = std::move(body)](GpuThread&) mutable { fn(); } }, period);
+        }
+        void clear_body() { set_body(Body{}, std::chrono::milliseconds{ 0 }); }
+
+        /**
+         * ref_ptr hook: the last reference may drop on the worker itself (a done
+         * callback or the body held it). A thread can't join itself, so then a
+         * short-lived thread does the join + destruction once the worker returns.
+         */
+        static void destroy(const GpuThread* self) noexcept;
 
         /** Queues a job; thread-safe. The buffer is already begun: record commands only. */
         [[nodiscard]] auto submit(Record record, Done done = {}) -> std::expected<Ticket, vke::JobError>;
@@ -181,13 +216,16 @@ namespace vkl
         struct Slot
         {
             vk::UniqueCommandBuffer cmd;
-            std::optional<InFlight> job;   // empty = free
+            std::optional<InFlight> job;    // empty = free
+            KeepList                keep;   // what the job's cmd.keep() holds; cleared when its ticket is reached
         };
 
+        void set_body(Body body, std::chrono::milliseconds period);
+        void tick();
         void run(const std::stop_token& stop);
         [[nodiscard]] auto next_job(const std::stop_token& stop) -> std::optional<Job>;
         void execute(Job job);
-        [[nodiscard]] auto record(vk::CommandBuffer cmd, Record& body) -> bool;
+        [[nodiscard]] auto record(Slot& slot, Record& body) -> bool;
         [[nodiscard]] auto in_order(Ticket ticket) -> vk::SubmitInfo2;
         [[nodiscard]] auto signal_only(Ticket ticket) -> vk::Result;
         void collect();
@@ -209,7 +247,13 @@ namespace vkl
         vk::SemaphoreSubmitInfo   wait_info_;     // worker-only scratch for in_order()
         vk::SemaphoreSubmitInfo   signal_info_;
 
-        mutable std::mutex          mutex_;    // guards queue_, next_, accepting_
+        Body                                  body_;        // worker-only: the running block of code
+        std::chrono::milliseconds             period_;
+        std::chrono::steady_clock::time_point next_tick_;
+
+        mutable std::mutex          mutex_;    // guards queue_, next_, accepting_, new_body_
+        std::optional<Body>         new_body_; // set by assign(), taken by the worker between passes
+        std::chrono::milliseconds   new_period_;
         std::condition_variable_any wake_;     // _any: its wait takes the stop_token
         std::deque<Job>             queue_;
         std::uint64_t               next_;     // last ticket handed out
@@ -224,9 +268,26 @@ namespace vkl
         std::atomic<std::uint32_t>       in_flight_;   // mirror of the busy slots, for info()
         std::atomic<std::int64_t>        last_gpu_us_;
         std::atomic<std::int64_t>        max_gpu_us_;
+        std::atomic<bool>                has_body_;
         bool                             lost_;   // worker-only
 
         std::jthread thread_;   // last: starts once everything above exists
+    };
+
+    /**
+     * A ticket plus the thread whose timeline it belongs to. Holding the thread
+     * keeps it alive: waiting stays valid even if global::worker was replaced.
+     */
+    struct JobHandle
+    {
+        ref_ptr<GpuThread> thread;
+        Ticket             ticket;
+
+        [[nodiscard]] auto wait(std::chrono::nanoseconds timeout) const -> std::expected<void, vke::JobError>
+        {
+            return thread->wait(ticket, timeout);
+        }
+        [[nodiscard]] auto finished() const -> bool { return thread->finished(ticket); }
     };
 
     /**

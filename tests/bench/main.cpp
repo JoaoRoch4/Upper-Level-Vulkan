@@ -1,11 +1,11 @@
 // SDL3 + ImGui bench: N windows (default 2) in one process, one GPU device.
 //
-// Each window owns what can't be shared: SDL window, surface, swapchain,
-// command pool + frame ring, ImGui context and its TestScreen. Shared by all:
-// the GpuContext (device, queue with its lock, deletion queue) and the VMA allocator.
+// Each window owns what can't be shared: SDL window, a vkl::Presenter
+// (surface, swapchain, pool, ring), ImGui context and its TestScreen. Shared by
+// all: the GpuContext (device, queue with its lock, deletion queue) and VMA.
 //
-//   GpuContext ──┬── window 1: surface → swapchain, pool → ring, ImGuiContext → TestScreen
-//                └── window 2: surface → swapchain, pool → ring, ImGuiContext → TestScreen
+//   GpuContext ──┬── window 1: Presenter, ImGuiContext → TestScreen
+//                └── window 2: Presenter, ImGuiContext → TestScreen
 //
 // Windows render one after the other on the main thread (begin -> present,
 // then the next): that's what lets their rings share the deletion queue's clock.
@@ -15,7 +15,7 @@
 #include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/loader.hpp>
-#include <vkl/swapchain.hpp>
+#include <vkl/presenter.hpp>
 #include <vkl/texture_factory.hpp>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -42,18 +42,7 @@ namespace
 {
     using vkl::Layout;
 
-    constexpr std::uint32_t frames_in_flight = 2;
-
     using SdlWindow = std::unique_ptr<SDL_Window, decltype([](SDL_Window* w) { SDL_DestroyWindow(w); })>;
-
-    /** Owns a surface created by SDL; destroyed through volk's vkDestroySurfaceKHR. */
-    struct SurfaceDeleter
-    {
-        VkInstance instance;
-        void operator()(VkSurfaceKHR s) const noexcept { vkDestroySurfaceKHR(instance, s, nullptr); }
-    };
-    // Non-dispatchable handles are opaque pointers on 64-bit, so unique_ptr can own one
-    using UniqueSurface = std::unique_ptr<std::remove_pointer_t<VkSurfaceKHR>, SurfaceDeleter>;
 
     [[noreturn]] void fatal(std::string_view what, std::string_view why)
     {
@@ -144,18 +133,14 @@ namespace
 
     private:
         // Declaration order is destruction order reversed (the body of
-        // ~BenchWindow handles ImGui first): ring, pool, swapchain, surface, window
+        // ~BenchWindow handles ImGui first): presenter, then the window
         vkl::ref_ptr<vkl::GpuContext>    ctx_;
         SdlWindow                        window_;
         SDL_WindowID                     id_;
-        UniqueSurface                    surface_;
-        vkl::ref_ptr<vkl::Swapchain>     swap_;
-        vk::Format                       format_;   // ImGui's pipeline info points at it: must outlive Init
-        vkl::ref_ptr<vkl::CommandPool>   pool_;
-        std::optional<vkl::FrameRing>    ring_;     // optional: FrameRing only comes out of create()
-        ImGuiContext*                    imgui_;    // owned: destroyed in ~BenchWindow
+        vkl::ref_ptr<vkl::Presenter>     presenter_;   // surface + swapchain + pool + ring, resize handled inside
+        vk::Format                       format_;      // ImGui's pipeline info points at it: must outlive Init
+        ImGuiContext*                    imgui_;       // owned: destroyed in ~BenchWindow
         std::unique_ptr<vkl::TestScreen> screen_;
-        bool                             resize_;
         bool                             closed_;
     };
 
@@ -168,14 +153,10 @@ namespace
         , window_{ SDL_CreateWindow(title.c_str(), 1100, 700,
                                     SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY) }
         , id_{ window_ ? SDL_GetWindowID(window_.get()) : 0 }
-        , surface_{}
-        , swap_{}
+        , presenter_{}
         , format_{}
-        , pool_{}
-        , ring_{}
         , imgui_{ nullptr }
         , screen_{}
-        , resize_{ false }
         , closed_{ false }
     {
         if (!window_) fatal("SDL window", SDL_GetError());
@@ -183,16 +164,11 @@ namespace
         const VkInstance instance = vkl::c(ctx_->instance());
         VkSurfaceKHR     raw{};
         if (!SDL_Vulkan_CreateSurface(window_.get(), instance, nullptr, &raw)) fatal("surface", SDL_GetError());
-        surface_ = UniqueSurface{ raw, SurfaceDeleter{ instance } };
 
-        swap_ = must(vkl::Swapchain::create(ctx_, {
-                         .surface = vk::SurfaceKHR{ surface_.get() },
-                         .extent  = pixel_extent(window_.get()),
-                         .mode    = vke::PresentMode::Mailbox,
-                     }), "swapchain");
-        format_ = swap_->format();
-        pool_   = must(vkl::CommandPool::create(ctx_, vke::PoolUsage::PerFrame), "frame pool");
-        ring_.emplace(must(vkl::FrameRing::create(pool_, frames_in_flight), "frame ring"));
+        // The presenter adopts the surface: one object per window instead of four
+        presenter_ = must(vkl::Presenter::create(ctx_, { .surface = vk::SurfaceKHR{ raw },
+                                                         .extent  = pixel_extent(window_.get()) }), "presenter");
+        format_ = presenter_->format();
 
         // ── this window's ImGui: context, then both backends inside it ──
         imgui_ = ImGui::CreateContext();
@@ -209,7 +185,7 @@ namespace
         // Each context gets its own backend and descriptor pool; +64 sets for the textures
         info.DescriptorPoolSize  = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE + 64U;
         info.MinImageCount       = 2;
-        info.ImageCount          = swap_->image_count();
+        info.ImageCount          = presenter_->swapchain().image_count();
         info.UseDynamicRendering = true;
         info.PipelineInfoMain.MSAASamples = vkl::c<VkSampleCountFlagBits>(vk::SampleCountFlagBits::e1);
         const auto rendering = vk::PipelineRenderingCreateInfo{}.setColorAttachmentFormats(format_);
@@ -230,7 +206,7 @@ namespace
      *  3. the backends shut down; ImGui's Vulkan shutdown calls
      *     vkDeviceWaitIdle on its own, so it holds the queue lock (other
      *     windows' GpuThreads may be submitting);
-     *  4. members: ring (waits, detaches), pool, swapchain, surface, window.
+     *  4. members: presenter (ring waits and detaches, then swapchain, surface), window.
      */
     BenchWindow::~BenchWindow()
     {
@@ -257,34 +233,19 @@ namespace
             const ContextScope scope{ imgui_ };
             ImGui_ImplSDL3_ProcessEvent(&e);
         }
-        if (window_of(e) != id_) return;
-        if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) resize_ = true;
-        if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) closed_ = true;
+        // Resizes need no handling here: the presenter compares sizes on every begin()
+        if (window_of(e) == id_ && e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) closed_ = true;
     }
 
-    /** One frame of this window; false when nothing was drawn (minimized, resizing). */
+    /** One frame of this window; false when nothing was drawn (minimized, swapchain being rebuilt). */
     auto BenchWindow::frame(std::optional<std::uint64_t> autopilot) -> bool
     {
-        if ((SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_MINIMIZED) != 0U) return false;
-
         const ContextScope scope{ imgui_ };
-        if (const auto mode = screen_->take_mode_change())   // radio button: VSync on/off
-        {
-            resize_ = !swap_->recreate(pixel_extent(window_.get()), *mode).has_value();
-        }
-        if (resize_)
-        {
-            resize_ = !swap_->recreate(pixel_extent(window_.get())).has_value();
-            if (resize_) return false;   // still invalid (e.g. 0x0), try next iteration
-        }
+        if (const auto mode = screen_->take_mode_change()) presenter_->set_mode(*mode);   // applied at begin()
 
-        // wait -> acquire -> begin, in the only order the type allows
-        auto next = vkl::Frame::begin(*ring_, *swap_);
-        if (!next)
-        {
-            resize_ = true;   // out of date: recreate, then try again
-            return false;
-        }
+        // Size, out-of-date, suboptimal and 0x0 are all handled inside begin()
+        auto next = presenter_->begin(pixel_extent(window_.get()));
+        if (!next) return false;
         vkl::Frame& f = *next;
 
         if (autopilot) screen_->autopilot(*autopilot);   // unattended run: scripted clicks
@@ -292,33 +253,22 @@ namespace
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
-        screen_->ui(*swap_);
+        screen_->ui(presenter_->swapchain());
         ImGui::Render();
 
         // Background (clear or blit_fit), then ImGui on top of it
         const vk::AttachmentLoadOp load = screen_->record(f);
-        f.target().use(f.cmd(), vke::Use::ColorTarget);
-
-        const auto color = vk::RenderingAttachmentInfo{}
-                               .setImageView(f.view())
-                               .setImageLayout(Layout::eColor)
-                               .setLoadOp(load)
-                               .setStoreOp(vk::AttachmentStoreOp::eStore)
-                               .setClearValue(vk::ClearColorValue{ 0.07F, 0.07F, 0.07F, 1.0F });
-        f.cmd().beginRendering(vk::RenderingInfo{}
-                                   .setRenderArea({ { 0, 0 }, f.extent() })
-                                   .setLayerCount(1)
-                                   .setColorAttachments(color));
+        f.cmd().use(f.target(), vke::Use::ColorTarget);
         {
+            const auto label = f.cmd().label("imgui");
+            const auto pass  = f.cmd().render(f.render_target(load, vk::ClearColorValue{ 0.07F, 0.07F, 0.07F, 1.0F }));
             // The backend may upload textures here with its own vkQueueSubmit on
             // the raw queue: GpuThreads submit too, so take the queue lock
             const auto lock = ctx_->queue().lock();
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkl::c(f.cmd()));
-        }
-        f.cmd().endRendering();
+        }   // pass ends (endRendering), then the label
 
-        // Barrier to Present + submit + present; the frame is used up
-        if (std::move(f).present() != vke::SwapStatus::Ok) resize_ = true;
+        presenter_->present(std::move(f));   // Present barrier + submit + present; a bad result rebuilds next time
         return true;
     }
 

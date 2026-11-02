@@ -81,8 +81,12 @@ namespace vkl
         void release() const noexcept
         {
             // acq_rel: whoever hits zero must see every write made by the other owners
-            if (refs_.fetch_sub(1, std::memory_order_acq_rel) == 1)
-                std::unique_ptr<const Derived>{ static_cast<const Derived*>(this) };      // adopt and destroy, no raw delete
+            if (refs_.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+            const auto* self = static_cast<const Derived*>(this);
+            // A type that can't always die on the releasing thread (GpuThread: the last
+            // reference may drop on its own worker) supplies 'static void destroy(const T*)'
+            if constexpr (requires { Derived::destroy(self); }) Derived::destroy(self);
+            else std::unique_ptr<const Derived>{ self };   // adopt and destroy, no raw delete
         }
 
         /** Fresh strong reference to this object (winrt get_strong). */

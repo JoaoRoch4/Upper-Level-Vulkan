@@ -76,7 +76,12 @@ namespace vkl
         , timeline_{ std::move(timeline) }
         , wait_info_{}
         , signal_info_{}
+        , body_{}
+        , period_{ 0 }
+        , next_tick_{}
         , mutex_{}
+        , new_body_{}
+        , new_period_{ 0 }
         , wake_{}
         , queue_{}
         , next_{ 0 }
@@ -90,6 +95,7 @@ namespace vkl
         , in_flight_{ 0 }
         , last_gpu_us_{ 0 }
         , max_gpu_us_{ 0 }
+        , has_body_{ false }
         , lost_{ false }
         , thread_{}
     {
@@ -97,7 +103,7 @@ namespace vkl
             APP_LOG("[gpu-thread] name '{}' cut to '{}' (Linux limit)", desc.name, name_);
 
         slots_.reserve(cmds.size());
-        for (auto& cmd : cmds) slots_.push_back(Slot{ std::move(cmd), std::nullopt });
+        for (auto& cmd : cmds) slots_.push_back(Slot{ std::move(cmd), std::nullopt, KeepList{} });
 
         {
             const std::lock_guard lock{ registry().mutex };
@@ -126,7 +132,7 @@ namespace vkl
      * The worker is the only one to touch them afterwards.
      */
     auto GpuThread::create(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
-        -> std::expected<std::unique_ptr<GpuThread>, vk::Result>
+        -> std::expected<ref_ptr<GpuThread>, vk::Result>
     {
         const vk::Device    device = ctx->device();
         const std::uint32_t count  = std::max(desc.in_flight, 1U);   // 0 would never run anything
@@ -150,8 +156,72 @@ namespace vkl
         debug::name(device, *timeline, "{} timeline", label);
         for (std::uint32_t i = 0; const auto& cmd : cmds) debug::name(device, *cmd, "{} cmd {}", label, i++);
 
-        return std::make_unique<GpuThread>(Key{}, std::move(ctx), std::move(desc), std::move(pool),
-                                           std::move(cmds), std::move(timeline));
+        return make_ref<GpuThread>(Key{}, std::move(ctx), std::move(desc), std::move(pool),
+                                   std::move(cmds), std::move(timeline));
+    }
+
+    /**
+     * On any other thread: destroy here (stop, join, drain). On the worker
+     * itself, joining would wait forever for the very call we are in, so a
+     * reaper thread takes the object; the worker sees the stop request when
+     * the current callback returns, drains and exits, and the reaper's join
+     * completes (the destructor requests the stop as usual).
+     */
+    void GpuThread::destroy(const GpuThread* self) noexcept
+    {
+        std::unique_ptr<const GpuThread> owned{ self };
+        if (std::this_thread::get_id() != self->thread_.get_id()) return;   // owned dies here, normally
+
+        std::thread{ [doomed = std::move(owned)]() mutable { doomed.reset(); } }.detach();
+    }
+
+    /** Hands the new body to the worker; it swaps between passes and drops the old one there. */
+    void GpuThread::set_body(Body body, std::chrono::milliseconds period)
+    {
+        const std::lock_guard lock{ mutex_ };
+        new_body_   = std::move(body);
+        new_period_ = period;
+        wake_.notify_one();   // an idle worker may be sleeping half a timeout: start the new body now
+    }
+
+    /**
+     * Worker side, start of every pass: take a newly assigned body (the old one
+     * is destroyed right here, between passes), then run the current one if its
+     * period has elapsed. The body runs without any lock: it may submit() or
+     * assign() on this same thread.
+     */
+    void GpuThread::tick()
+    {
+        std::optional<Body> incoming;
+        {
+            const std::lock_guard lock{ mutex_ };
+            if (new_body_)
+            {
+                incoming = std::exchange(new_body_, std::nullopt);
+                period_  = new_period_;
+            }
+        }
+        if (incoming)
+        {
+            body_      = std::move(*incoming);   // the old block of code is released here
+            next_tick_ = Clock::now();
+            has_body_.store(static_cast<bool>(body_), std::memory_order_relaxed);
+        }
+
+        if (!body_ || Clock::now() < next_tick_) return;
+        next_tick_ = Clock::now() + period_;
+        try
+        {
+            body_(*this);
+        }
+        catch (const std::exception& e)
+        {
+            APP_LOG("[gpu-thread] {}: body threw: {}", name_, e.what());   // one bad pass, keep looping
+        }
+        catch (...)
+        {
+            APP_LOG("[gpu-thread] {}: body threw an unknown exception", name_);
+        }
     }
 
     /**
@@ -211,6 +281,7 @@ namespace vkl
             .in_flight = in_flight_.load(std::memory_order_relaxed),
             .last_gpu  = std::chrono::microseconds{ last_gpu_us_.load(std::memory_order_relaxed) },
             .max_gpu   = std::chrono::microseconds{ max_gpu_us_.load(std::memory_order_relaxed) },
+            .has_body  = has_body_.load(std::memory_order_relaxed),
         };
     }
 
@@ -233,11 +304,14 @@ namespace vkl
             if (heartbeat_) heartbeat_();
             collect();
             if (lost_) break;
+            tick();
 
             if (auto job = next_job(stop)) execute(std::move(*job));
             check_hang();
         }
         drain();
+        body_ = Body{};   // the last body's captures die on the worker, like every replaced one
+        has_body_.store(false, std::memory_order_relaxed);
     }
 
     /**
@@ -262,8 +336,11 @@ namespace vkl
         }
 
         std::unique_lock lock{ mutex_ };
-        const auto sleep = in_flight_.load(std::memory_order_relaxed) > 0 ? std::chrono::milliseconds{ poll } : timeout_ / 2;
-        wake_.wait_for(lock, stop, sleep, [this] { return !queue_.empty(); });
+        auto sleep = std::chrono::duration_cast<Clock::duration>(
+            in_flight_.load(std::memory_order_relaxed) > 0 ? std::chrono::milliseconds{ poll } : timeout_ / 2);
+        if (body_) sleep = std::max(Clock::duration::zero(), std::min(sleep, next_tick_ - Clock::now()));   // wake for the body's next pass
+        // A new body also wakes it: assign() should take effect now, not after half a timeout
+        wake_.wait_for(lock, stop, sleep, [this] { return !queue_.empty() || new_body_.has_value(); });
         if (queue_.empty()) return std::nullopt;   // timed out or stopping
 
         Job job = std::move(queue_.front());
@@ -281,33 +358,43 @@ namespace vkl
         state_.store(vke::GpuThreadState::Busy, std::memory_order_relaxed);
         Slot& slot = *std::ranges::find_if(slots_, [](const Slot& s) { return !s.job; });   // next_job checked one exists
 
-        if (!record(*slot.cmd, job.record))
+        if (!record(slot, job.record))
         {
             if (failed(signal_only(job.ticket))) lose_device();
             finish(job.done, std::unexpected{ vke::JobError::Record });
             return;
         }
 
+        // Counted as in flight BEFORE the submit: the GPU may finish (and a waiter
+        // wake up) before submit() even returns, and info() must never show a
+        // reached ticket that was not counted as submitted (reflect-cpp's dump
+        // of GpuThreadInfo showed exactly that: 4 waited for, 3 submitted)
+        slot.job = InFlight{ job.ticket, Done{}, Clock::now(), false };
+        submitted_.fetch_add(1, std::memory_order_relaxed);
+        in_flight_.fetch_add(1, std::memory_order_relaxed);
+
         const vk::CommandBufferSubmitInfo cmd_info{ *slot.cmd };
         const vk::Result r = ctx_->queue().submit(in_order(job.ticket).setCommandBufferInfos(cmd_info));
+        if (r == vk::Result::eSuccess)
+        {
+            slot.job->done = std::move(job.done);
+            return;
+        }
 
+        // Not on the GPU after all: undo the bookkeeping, release what the job kept
+        slot.job.reset();
+        slot.keep.clear();
+        submitted_.fetch_sub(1, std::memory_order_relaxed);
+        in_flight_.fetch_sub(1, std::memory_order_relaxed);
         if (r == vk::Result::eErrorDeviceLost)
         {
             finish(job.done, std::unexpected{ vke::JobError::DeviceLost });
             lose_device();
             return;
         }
-        if (failed(r))
-        {
-            APP_LOG("[gpu-thread] {}: submit failed: {}", name_, vk::to_string(r));
-            if (failed(signal_only(job.ticket))) lose_device();
-            finish(job.done, std::unexpected{ vke::JobError::Submit });
-            return;
-        }
-
-        slot.job = InFlight{ job.ticket, std::move(job.done), Clock::now(), false };
-        submitted_.fetch_add(1, std::memory_order_relaxed);
-        in_flight_.fetch_add(1, std::memory_order_relaxed);
+        APP_LOG("[gpu-thread] {}: submit failed: {}", name_, vk::to_string(r));
+        if (failed(signal_only(job.ticket))) lose_device();
+        finish(job.done, std::unexpected{ vke::JobError::Submit });
     }
 
     /**
@@ -315,24 +402,28 @@ namespace vkl
      * bad job must not kill the worker, as in ManagedThread. The buffer is
      * reset again on its next use, so a half-recorded one is harmless.
      */
-    auto GpuThread::record(vk::CommandBuffer cmd, Record& body) -> bool
+    auto GpuThread::record(Slot& slot, Record& body) -> bool
     {
+        const vk::CommandBuffer cmd = *slot.cmd;
         if (failed(cmd.reset()) || failed(cmd.begin(one_time))) return false;
+        bool ok = true;
         try
         {
-            body(cmd);
+            body(Cmd{ cmd, &slot.keep });   // cmd.keep() lands in this slot's list
         }
         catch (const std::exception& e)
         {
             APP_LOG("[gpu-thread] {}: record threw: {}", name_, e.what());
-            return false;
+            ok = false;
         }
         catch (...)
         {
             APP_LOG("[gpu-thread] {}: record threw an unknown exception", name_);
-            return false;
+            ok = false;
         }
-        return !failed(cmd.end());
+        ok = ok && !failed(cmd.end());
+        if (!ok) slot.keep.clear();   // nothing of this job reaches the GPU: release now
+        return ok;
     }
 
     /**
@@ -380,6 +471,7 @@ namespace vkl
 
             Done done = std::move(slot.job->done);
             slot.job.reset();   // free before the callback: it may queue the next job
+            slot.keep.clear();  // GPU is past this job: what cmd.keep() held goes now
             in_flight_.fetch_sub(1, std::memory_order_relaxed);
             finish(done, {});
         }
@@ -452,6 +544,7 @@ namespace vkl
             if (!slot.job) continue;
             finish(slot.job->done, std::unexpected{ lost_ ? vke::JobError::DeviceLost : vke::JobError::Timeout });
             slot.job.reset();
+            slot.keep.clear();   // lost device: nothing runs anymore. Timeout: we waited gpu_timeout, give up
             in_flight_.fetch_sub(1, std::memory_order_relaxed);
         }
         if (!lost_) state_.store(vke::GpuThreadState::Stopped, std::memory_order_relaxed);

@@ -25,20 +25,27 @@ namespace vkl
         auto operator=(const Frame&) -> Frame& = delete;
         ~Frame();
 
-        [[nodiscard]] auto cmd() const noexcept -> vk::CommandBuffer { return cmd_; }
+        [[nodiscard]] auto cmd() const noexcept -> const Cmd& { return cmd_; }
         [[nodiscard]] auto target() -> ImageState& { return swap_.state(index_); }
         [[nodiscard]] auto view() const -> vk::ImageView { return swap_.view(index_); }
         [[nodiscard]] auto extent() const noexcept -> vk::Extent2D { return swap_.extent(); }
+        /** The swapchain image as a render target: cmd().render(f.render_target()) draws into it. */
+        [[nodiscard]] auto render_target(vk::AttachmentLoadOp load = vk::AttachmentLoadOp::eClear,
+                                         vk::ClearColorValue clear = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 1.0F }) const
+            -> RenderTarget
+        {
+            return RenderTarget{ view(), extent(), load, clear };
+        }
 
         [[nodiscard]] auto present() && -> vke::SwapStatus;
 
     private:
-        Frame(FrameRing& ring, Swapchain& swap, std::uint32_t index, vk::CommandBuffer cmd) noexcept;
+        Frame(FrameRing& ring, Swapchain& swap, std::uint32_t index, Cmd cmd) noexcept;
 
         FrameRing&        ring_;    // not owned: both outlive every frame
         Swapchain&        swap_;
         std::uint32_t     index_;
-        vk::CommandBuffer cmd_;
+        Cmd               cmd_;
         bool              done_;    // presented, or moved from
     };
 }

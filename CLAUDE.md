@@ -13,10 +13,15 @@ python build.py --type release  # sem validação, sem logs
 python build.py --no-unity      # rebuild mais rápido ao editar um arquivo
 python build.py --doctor        # o que falta e o comando para instalar
 python build.py --install ~/.local
+python build.py --emit ast,ir,asm    # build/<b>/emit: AST (decls *vkl*), IR .ll, asm Intel, sem debug info
+python build.py --tidy               # build/tidy/tidy.txt (.clang-tidy); sem PCH, sem unity
+python build.py --gcc                # GCC em vez do clang (padrão: o clang mais novo >= 18)
+python build.py --setup-vcpkg        # vcpkg em ~/.local/share/vcpkg; builds com reflect-cpp em build/<b>-vcpkg
 ```
 
-- Pastas: `build/<tipo>` no PC, `build/termux-<tipo>` no Termux; saída em `lib/` e `bin/`.
-- Compilador: g++ ≥ 14 no PC (tenta `g++`, `g++-15`, `g++-14`), clang ≥ 18 + libc++ no Termux.
+- Pastas: `build/clang-<tipo>`, `build/gcc-<tipo>`, `build/<...>-vcpkg` no PC, `build/termux-<tipo>` no Termux; saída em `lib/` e `bin/`.
+- Compilador: clang ≥ 18 no PC (o mais novo), g++ ≥ 14 com `--gcc`; clang + libc++ no Termux.
+- `compile_commands.json` na raiz é um link para o último build (clangd).
 - Dependências por FetchContent em commits fixos (`CMakeLists.txt`). Offline: checkouts em `deps/` (gitignored, usado automaticamente) ou `--deps <pasta>`.
 - O `build.py` passa todas as opções a cada configure: o cache nunca guarda valor velho (o `VKL_UNITY_BATCH` já ficou preso em 0 assim).
 
@@ -26,7 +31,7 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 
 - `include/vkl/`: API pública. `vk_config.hpp` sempre primeiro (volk + Vulkan-Hpp sem exceções, dispatcher dinâmico).
 - `src/`: implementação; `pch.hpp`; `vma_impl.cpp` e `stb_impl.cpp` têm as metades de implementação (fora do unity e do PCH).
-- `tests/headless/`: 45 verificações sem janela (ctest `headless`).
+- `tests/headless/`: 66 verificações sem janela (ctest `headless`).
 - `tests/examples/`: um programa por recurso (`vkl_example_gpu_thread`), também roda no ctest.
 - `tests/bench/`: SDL3 + ImGui em Wayland, N janelas num processo (`--windows N`, padrão 2); `vkl_bench --frames N` sai sozinho, código 2 se a validação reclamou.
 - A biblioteca nunca vê SDL nem ImGui.
@@ -37,6 +42,11 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - `Allocator`/`GpuBuffer`/`GpuImage` (VMA), `GpuTexture` (PNG por stb), `Swapchain`, `FrameRing`/`Frame` (`Frame::begin` → `present() &&`).
 - Barreiras: `vke::Use` + `barrier(from, to)` constexpr; `ImageState::use(cmd, next)` rastreia o layout.
 - `GpuQueue` (`ctx->queue()`): toda submissão/present/waitIdle passa pelo mutex dele; código de terceiros que usa o handle cru (ImGui) segura `queue().lock()`.
+- `Cmd`: herda de `vk::CommandBuffer` (tudo do Vulkan-Hpp com ponto) + `use`, `fill`, `copy`, `upload`, `to_host`, `render` (RAII), `label`, `keep(ref)` (vive até a GPU terminar). `fill/copy/upload` terminam com barreira no destino.
+- `CmdBuffer cmd;` sem argumentos (device global, cache de pool+buffer+fence no `GpuContext`); `std::move(cmd).submit()` → `Pending` (destrutor espera), `.run()` = submit + wait.
+- `Presenter`: surface (adotada) + swapchain + pool + ring; `begin(tamanho)` resolve resize, out-of-date, 0x0 e troca de modo; `present(std::move(f))`.
+- `RefSlot<T>`: dono global realocável e thread-safe (`get`, `exchange`, `take`); `global::worker` + `start_worker()` + `global::submit()` → `JobHandle`.
+- `GpuThread`: `ref_ptr`; `assign(lambda ou void(*)(), período)` troca o corpo da thread sem recriá-la (o antigo morre no worker); o último `ref_ptr` solto no próprio worker é destruído por uma thread "ceifadora" (`destroy` do `RefCounted`).
 - `GpuThread`: worker com pool próprio, `submit(record, done) -> Ticket` (valor de timeline), jobs em ordem e cada um vê as escritas do anterior; `done` roda quando a GPU terminou (solte recursos ali). GPU travada é reportada (`Hung`), nunca reiniciada; device lost falha tudo. `gpu_threads()` para o painel.
 - `blit_fit` (letterbox inteiro), `DeletionQueue::retire/defer` por fence de quadro.
 - Nomes curtos em `vk_names.hpp` (`Stage::eFrag`, `Layout::eShaderRead`...), metaprogramação em `vk_meta.hpp` (`c()`, `result()`, `failed()`, `vke::Ext`).
@@ -44,7 +54,8 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 ## Testar
 
 - Sem GPU: lavapipe + `VK_LAYER_KHRONOS_validation` (com sincronização). Qualquer mensagem de validação reprova.
-- Bench sem monitor: Weston headless `--renderer=pixman` + `weston-screenshooter`.
+- Bench sem monitor: Weston headless `--renderer=pixman` + `weston-screenshooter`. **Weston novo por sessão** e conferido antes com `weston-simple-shm` (precisa responder frame callbacks): um Weston que parou de redesenhar trava o present em FIFO para qualquer cliente (provado com `WAYLAND_DEBUG=client`: 0 `done`).
+- Introspecção: `vkl_example_reflect` (reflect-cpp) imprime structs, threads e o heap da VMA em JSON; `Allocator::stats_json()` alimenta `deps/VulkanMemoryAllocator/tools/GpuMemDumpVis`.
 - Adreno 610 expõe só Vulkan 1.1; a vkl pede 1.3, então no celular o headless pode falhar em "no suitable GPU" mesmo compilando.
 
 ## Armadilhas já pagas
@@ -57,6 +68,10 @@ Opções CMake: `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`
 - Jobs seguidos na mesma fila não têm dependência de memória: o `GpuThread` espera o ticket anterior com `eAll` (sem isso, `SYNC-HAZARD-WRITE-AFTER-WRITE`).
 - Várias janelas: cada uma com contexto ImGui próprio (backend e descriptor pool próprios); ação do `defer` que solta um set volta ao contexto dono; `ImGui_ImplVulkan_Shutdown` faz `vkDeviceWaitIdle` cru, então vai sob `queue().lock()`.
 - `DeletionQueue` conta FrameRings: fechar uma janela não volta ao modo imediato enquanto outra tem quadros em voo.
+- `APP_LOG` em função `noexcept`: `std::println` pode lançar; o macro passa por `log_quietly` (clang-tidy `bugprone-exception-escape`).
+- `std::visit` lança `bad_variant_access`: no `DeletionQueue::destroy` (noexcept) vira `get_if` por alternativa.
+- `Cmd` derivado de handle: o trait `isVulkanHandleType` não o reconhece; o concept `Handle` aceita `objectType` + `CType`, senão `c(cmd)` devolvia referência a temporário.
+- Contadores do `GpuThread` sobem antes do submit (a GPU pode terminar antes do submit retornar).
 - Unity build: nada de função livre com o mesmo nome em dois `.cpp` (`failed()` foi para `vk_meta.hpp`).
 - Destruição: `deletion().flush_all()` antes do `ImGui_ImplVulkan_Shutdown`; `Allocator` faz `flush_all` antes de `vmaDestroyAllocator`.
 

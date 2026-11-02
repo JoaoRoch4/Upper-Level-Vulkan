@@ -8,6 +8,7 @@
 #include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/gpu_thread.hpp>
+#include <vkl/cmd.hpp>
 #include <vkl/texture_factory.hpp>
 #include <vkl/vk_names.hpp>
 #include <algorithm>
@@ -171,6 +172,124 @@ namespace
         check.expect(answered.load() == 64U, "destroyed with 64 queued: 64 callbacks (done or Stopped)");
         check.expect(vkl::gpu_threads().empty(), "registry empty after destruction");
         check.expect(errors() == before, "gpu thread: zero validation errors (threading + sync)");
+    }
+
+    /** Tells the test when the last reference to it is gone. */
+    class Probe final : public vkl::RefCounted<Probe>
+    {
+    public:
+        explicit Probe(std::atomic<bool>& dead) noexcept : dead_{ dead } {}
+        ~Probe() { dead_.store(true); }
+        Probe(const Probe&) = delete;
+        auto operator=(const Probe&) -> Probe& = delete;
+
+    private:
+        std::atomic<bool>& dead_;
+    };
+
+    template <typename Pred>
+    auto eventually(Pred pred) -> bool   // polls up to 2 s: worker-side effects land on its next pass
+    {
+        using namespace std::chrono_literals;
+        for (int i = 0; i < 2000 && !pred(); ++i) std::this_thread::sleep_for(1ms);
+        return pred();
+    }
+
+    std::atomic<int> plain_ticks{ 0 };
+    void plain_body() { plain_ticks.fetch_add(1); }   // a plain function: assign() takes it as void(*)()
+
+    /** Cmd, CmdBuffer, keep(), assign(), RefSlot and the self-release path. */
+    auto run_cmd_api(Checker& check) -> void
+    {
+        using namespace std::chrono_literals;
+        const std::uint32_t before = errors();
+        constexpr std::array<std::uint32_t, 8> data{ 1, 2, 3, 5, 8, 13, 21, 34 };
+
+        auto device = vkl::global::alloc->create_buffer({ .size = sizeof(data),
+            .usage = BufferUsage::eTransferSrc | BufferUsage::eTransferDst, .memory = vke::Memory::GpuOnly, .name = "cmd device" });
+        auto back = vkl::global::alloc->create_buffer({ .size = sizeof(data),
+            .usage = BufferUsage::eTransferDst, .memory = vke::Memory::Readback, .name = "cmd readback" });
+        check.expect(device.has_value() && back.has_value(), "cmd api buffers");
+        if (!device || !back) return;
+
+        // ── CmdBuffer: no arguments, upload creates and keeps its own staging ──
+        std::atomic<bool> probe_dead{ false };
+        {
+            vkl::CmdBuffer cmd;
+            check.expect(cmd.status() == vk::Result::eSuccess, "CmdBuffer cmd; records on the global device");
+            check.expect(cmd.upload(data, *device).has_value(), "cmd.upload(array, buffer)");
+            cmd.copy(**device, **back);
+            cmd.to_host();
+            cmd.keep(vkl::make_ref<Probe>(probe_dead));
+            vkl::Pending pending = std::move(cmd).submit();
+            check.expect(!probe_dead.load(), "keep(): alive while the GPU may run");
+            check.expect(pending.wait().has_value() && probe_dead.load(), "keep(): released after wait()");
+        }
+        std::array<std::uint32_t, 8> got{};
+        std::memcpy(got.data(), (*back)->mapped().data(), sizeof(got));
+        check.expect(got == data, "upload -> copy -> to_host round trip");
+
+        {
+            std::atomic<bool> dead{ false };
+            {
+                vkl::CmdBuffer cmd;
+                cmd.fill(**back, 7U);
+                cmd.keep(vkl::make_ref<Probe>(dead));
+                auto pending = std::move(cmd).submit();
+            }   // ~Pending waits
+            check.expect(dead.load(), "Pending destructor waits and releases");
+        }
+
+        // ── assign(): a lambda, then a plain function; the old body is dropped ──
+        auto worker = vkl::GpuThread::create(vkl::global::gpu, { .name = "body-test" });
+        check.expect(worker.has_value(), "worker for assign()");
+        if (!worker) return;
+        std::atomic<int>  lambda_ticks{ 0 };
+        std::atomic<bool> body_dead{ false };
+        (*worker)->assign([&lambda_ticks, held = vkl::make_ref<Probe>(body_dead)](vkl::GpuThread&) { lambda_ticks.fetch_add(1); },
+                          1ms);
+        check.expect(eventually([&] { return lambda_ticks.load() >= 5; }), "assign(lambda): runs every period");
+        (*worker)->assign(&plain_body, 1ms);
+        check.expect(eventually([&] { return body_dead.load(); }), "assign(fn ptr): old body and its captures dropped");
+        check.expect(eventually([] { return plain_ticks.load() >= 5; }), "assign(void(*)()): the new body runs");
+
+        // A body that submits jobs to its own thread
+        std::atomic<int> from_body{ 0 };
+        const vk::Buffer target = (*back)->buffer();
+        (*worker)->assign([&from_body, target](vkl::GpuThread& self) {
+            static_cast<void>(self.submit([target](vkl::Cmd cmd) { cmd.fillBuffer(target, 0, 4, 9U); },
+                                          [&from_body](auto r) { if (r) from_body.fetch_add(1); }));
+        }, 1ms);
+        check.expect(eventually([&] { return from_body.load() >= 3; }), "body submits to its own thread");
+        (*worker)->clear_body();
+        check.expect(eventually([&] { return !(*worker)->info().has_body; }), "clear_body()");
+
+        // ── last reference dropped on the worker itself (inside a done callback) ──
+        {
+            vkl::ref_ptr<vkl::GpuThread> self_ref = *worker;   // copy for the callback
+            static_cast<void>((*worker)->submit([](vkl::Cmd) {}, [held = std::move(self_ref)](auto) {}));
+        }
+        *worker = nullptr;   // now only the done callback (on the worker) owns it
+        check.expect(eventually([] {
+            const auto all = vkl::gpu_threads();
+            return std::ranges::none_of(all, [](const vkl::GpuThreadInfo& t) { return t.name == "body-test"; });
+        }), "last reference released on its own worker: destroyed, no deadlock");
+
+        // ── global worker: replace while a job handle holds the old one ──
+        auto previous = vkl::global::start_worker({ .name = "global-1" });
+        check.expect(previous.has_value() && !*previous, "start_worker: installed, nothing before it");
+        auto job = vkl::global::submit([target](vkl::Cmd cmd) { cmd.fillBuffer(target, 0, 4, 1U); });
+        check.expect(job.has_value(), "global::submit: no thread argument");
+        auto old = vkl::global::start_worker({ .name = "global-2" });   // old owner handed back
+        check.expect(old.has_value() && *old && (*old)->info().name == "global-1", "exchange hands the old worker back");
+        check.expect(job.has_value() && job->wait(2s).has_value(), "handle still waits on the replaced worker");
+        *old = nullptr;
+        job = std::unexpected{ vke::JobError::Stopped };   // drop the last reference to global-1
+        auto taken = vkl::global::worker.take();
+        check.expect(taken && !vkl::global::worker, "take(): ownership out, slot empty");
+        taken = nullptr;
+        check.expect(vkl::gpu_threads().empty(), "every worker gone");
+        check.expect(errors() == before, "cmd api: zero validation errors");
     }
 
     auto run(Checker& check) -> void
@@ -367,6 +486,7 @@ namespace
         }
 
         run_gpu_thread(check);
+        run_cmd_api(check);
 
         // Last references go: the device is destroyed now, with the messenger still alive.
         // Anything that leaked would be reported by vkDestroyDevice as a validation error.

@@ -4,6 +4,7 @@ project(vkl LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)   # clangd, clang-tidy and build.py --emit read it
 
 # Tests are on when vkl is the top project, off when someone adds it as a subdirectory
 option(VKL_BUILD_TESTS "Build the headless test (no window, runs anywhere vkl compiles)" ${PROJECT_IS_TOP_LEVEL})
@@ -14,6 +15,7 @@ else()
     set(vkl_bench_default ${VKL_BUILD_TESTS})
 endif()
 option(VKL_BUILD_BENCH "Build the SDL3 + ImGui test bench (needs Wayland)" ${vkl_bench_default})
+option(VKL_REFLECT "Readable introspection example with reflect-cpp (from vcpkg)" OFF)
 option(VKL_PCH "Precompiled header for libvkl" ON)
 option(VKL_UNITY "Unity build for libvkl (fewer, bigger translation units)" ON)
 set(VKL_UNITY_BATCH auto CACHE STRING "API sources per unity file: auto (one file per core), 0 (all in one) or N")
@@ -53,7 +55,7 @@ set(VKL_WARNINGS
 set(VKL_API_SOURCES
     src/loader.cpp src/debug.cpp src/deletion_queue.cpp src/image_state.cpp src/blit.cpp src/frame.cpp
     src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp src/command_pool.cpp src/texture_factory.cpp
-    src/swapchain.cpp src/gpu_queue.cpp src/gpu_thread.cpp)
+    src/swapchain.cpp src/gpu_queue.cpp src/gpu_thread.cpp src/cmd.cpp src/presenter.cpp)
 
 # Third-party implementations compiled into the same .a, so a consumer links one file:
 # - volk.c: the Vulkan loader (no libvulkan link; it's dlopen'ed at runtime)

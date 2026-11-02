@@ -9,13 +9,22 @@ Examples:
     python build.py --type release       # optimized, no validation or logs
     python build.py --doctor             # what is missing, and how to install it
     python build.py --install ~/.local   # lib/libvkl.a + every header
+    python build.py --emit ast,ir,asm    # per-source AST (vkl decls), LLVM IR and assembly
+    python build.py --tidy               # clang-tidy over src/ and tests/ (.clang-tidy)
+    python build.py --gcc                # GCC instead of the default clang
+    python build.py --setup-vcpkg        # clone + bootstrap vcpkg, then builds use reflect-cpp
+
+Every configure exports compile_commands.json and links it at the repo root,
+so clangd and clang-tidy see the exact flags of the last build.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,6 +36,8 @@ from typing import Final
 ROOT: Final[Path] = Path(__file__).resolve().parent
 MIN_GCC: Final[int] = 14     # first GCC with <print> and enough C++23
 MIN_CLANG: Final[int] = 18   # first clang whose libc++ has std::ranges::contains
+EMIT_KINDS: Final[frozenset[str]] = frozenset({"ast", "ir", "asm"})
+VCPKG_DEFAULT: Final[Path] = Path.home() / ".local" / "share" / "vcpkg"
 
 
 class Platform(Enum):
@@ -63,6 +74,11 @@ class Options:
     run_bench: bool
     install: Path | None
     doctor: bool
+    gcc: bool
+    emit: frozenset[str]
+    tidy: bool
+    vcpkg: Path | None
+    setup_vcpkg: Path | None
 
 
 @dataclass(frozen=True)
@@ -111,7 +127,17 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--run", action="store_true", help="open the bench after building")
     parser.add_argument("--install", type=Path, metavar="PREFIX")
     parser.add_argument("--doctor", action="store_true", help="check tools and print install commands")
+    parser.add_argument("--gcc", action="store_true", help="GCC instead of clang (desktop)")
+    parser.add_argument("--emit", default="", help="comma list of ast, ir, asm (clang only; turns unity off)")
+    parser.add_argument("--tidy", action="store_true", help="run clang-tidy (configures build/tidy without PCH)")
+    parser.add_argument("--vcpkg", type=Path, help="vcpkg root (default: $VCPKG_ROOT, then ~/.local/share/vcpkg)")
+    parser.add_argument("--setup-vcpkg", nargs="?", const=VCPKG_DEFAULT, type=Path, metavar="DIR",
+                        help="clone + bootstrap vcpkg into DIR (default ~/.local/share/vcpkg)")
     args = parser.parse_args(argv)
+
+    emit: frozenset[str] = frozenset(k for k in str(args.emit).split(",") if k)
+    if not emit <= EMIT_KINDS:
+        parser.error(f"--emit takes {', '.join(sorted(EMIT_KINDS))}")
 
     platform_arg: str = str(args.platform)
     platform: Platform = detect_platform() if platform_arg == "auto" else Platform(platform_arg)
@@ -132,13 +158,21 @@ def parse_options(argv: list[str]) -> Options:
     install: Path | None = Path(str(args.install)).expanduser().resolve() if args.install is not None else None
     cxx: str | None = str(args.cxx) if args.cxx is not None else None
 
+    # vcpkg: explicit path, then $VCPKG_ROOT, then the default install place; only if it's really there
+    candidates: list[Path] = [Path(str(args.vcpkg)).expanduser()] if args.vcpkg is not None else []
+    if "VCPKG_ROOT" in os.environ:
+        candidates.append(Path(os.environ["VCPKG_ROOT"]))
+    candidates.append(VCPKG_DEFAULT)
+    vcpkg: Path | None = next((c.resolve() for c in candidates if (c / "vcpkg").is_file()), None)
+    setup: Path | None = Path(str(args.setup_vcpkg)).expanduser().resolve() if args.setup_vcpkg is not None else None
+
     return Options(
         platform=platform,
         build_type=build_types[str(args.type)],
         tests=tests,
         bench=bench,
         pch=not bool(args.no_pch),
-        unity=not bool(args.no_unity),
+        unity=not bool(args.no_unity) and not emit,   # one output per .cpp, not per unity batch
         batch=str(args.batch),
         jobs=int(args.jobs),
         cxx=cxx,
@@ -148,6 +182,11 @@ def parse_options(argv: list[str]) -> Options:
         run_bench=bool(args.run),
         install=install,
         doctor=bool(args.doctor),
+        gcc=bool(args.gcc),
+        emit=emit,
+        tidy=bool(args.tidy),
+        vcpkg=vcpkg if setup is None else setup,
+        setup_vcpkg=setup,
     )
 
 
@@ -172,8 +211,9 @@ def pick_toolchain(opts: Options) -> Toolchain:
     @brief Chooses the compilers.
 
     Termux: its clang (with libc++, the only C++ library there).
-    Desktop: the first GCC new enough for C++23, trying versioned names
-    because some distros keep the newer GCC as g++-14 next to an older g++.
+    Desktop: the newest clang >= 18 (AST/IR dumps, clang-tidy and clangd all
+    speak its language), trying versioned names first; GCC with --gcc or when
+    no clang is new enough.
     @param opts Parsed options; opts.cxx wins when given.
     @return C and C++ compilers.
     """
@@ -183,13 +223,25 @@ def pick_toolchain(opts: Options) -> Toolchain:
     if opts.platform is Platform.TERMUX:
         return Toolchain(cc="clang", cxx="clang++")
 
-    for suffix in ("", "-15", "-14"):
-        version: int | None = compiler_major(f"g++{suffix}")
-        if version is not None and version >= MIN_GCC:
-            return Toolchain(cc=f"gcc{suffix}", cxx=f"g++{suffix}")
-    clang_version: int | None = compiler_major("clang++")
-    if clang_version is not None and clang_version >= MIN_CLANG:
-        return Toolchain(cc="clang", cxx="clang++")
+    def find_clang() -> Toolchain | None:
+        for suffix in ("-21", "-20", "-19", "-18", ""):
+            version: int | None = compiler_major(f"clang++{suffix}")
+            if version is not None and version >= MIN_CLANG:
+                return Toolchain(cc=f"clang{suffix}", cxx=f"clang++{suffix}")
+        return None
+
+    def find_gcc() -> Toolchain | None:
+        for suffix in ("", "-15", "-14"):
+            version: int | None = compiler_major(f"g++{suffix}")
+            if version is not None and version >= MIN_GCC:
+                return Toolchain(cc=f"gcc{suffix}", cxx=f"g++{suffix}")
+        return None
+
+    order = (find_gcc, find_clang) if opts.gcc else (find_clang, find_gcc)
+    for find in order:
+        found: Toolchain | None = find()
+        if found is not None:
+            return found
     sys.exit(f"error: need g++ >= {MIN_GCC} or clang++ >= {MIN_CLANG} (run: python build.py --doctor)")
 
 
@@ -197,12 +249,19 @@ def build_dir(opts: Options) -> Path:
     """
     @brief One build folder per type and platform, so builds never overwrite each other.
 
-    e.g. build/debug, build/release, build/termux-debug.
+    e.g. build/clang-debug, build/gcc-release, build/clang-debug-vcpkg,
+    build/termux-debug. The compiler is in the name because CMake can't
+    switch compilers in place.
     @param opts Parsed options.
     @return The folder path (not created here).
     """
-    prefix: str = "termux-" if opts.platform is Platform.TERMUX else ""
-    return ROOT / "build" / f"{prefix}{opts.build_type.value.lower()}"
+    if opts.platform is Platform.TERMUX:
+        prefix: str = "termux-"
+    else:
+        prefix = "gcc-" if opts.gcc else "clang-"
+    # A toolchain file only applies on a folder's first configure: vcpkg builds get their own
+    suffix: str = "-vcpkg" if opts.vcpkg is not None else ""
+    return ROOT / "build" / f"{prefix}{opts.build_type.value.lower()}{suffix}"
 
 
 def run(cmd: list[str], env: dict[str, str] | None = None, cwd: Path | None = None) -> None:
@@ -244,6 +303,63 @@ def deps_overrides(deps: Path) -> list[str]:
     ]
 
 
+def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, unity: bool) -> list[str]:
+    """
+    @brief The full cmake configure command, every vkl option spelled out.
+
+    compile_commands.json is always exported (clangd, clang-tidy, --emit).
+    With vcpkg, its toolchain installs vcpkg.json's packages (reflect-cpp)
+    into one shared folder, so build directories don't rebuild them.
+    @param opts Parsed options.
+    @param tools Chosen compilers.
+    @param folder Build folder.
+    @param pch, unity Overrides (tidy needs both off).
+    @return The command line.
+    """
+    def on_off(flag: bool) -> str:
+        return "ON" if flag else "OFF"
+
+    generator: list[str] = ["-G", "Ninja"] if shutil.which("ninja") is not None else []
+    args: list[str] = [
+        "cmake", "-S", str(ROOT), "-B", str(folder), *generator,
+        f"-DCMAKE_BUILD_TYPE={opts.build_type.value}",
+        f"-DCMAKE_C_COMPILER={tools.cc}",
+        f"-DCMAKE_CXX_COMPILER={tools.cxx}",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        f"-DVKL_BUILD_TESTS={on_off(opts.tests)}",
+        f"-DVKL_BUILD_BENCH={on_off(opts.bench)}",
+        f"-DVKL_PCH={on_off(pch)}",
+        f"-DVKL_UNITY={on_off(unity)}",
+        f"-DVKL_UNITY_BATCH={opts.batch}",
+        f"-DVKL_REFLECT={on_off(opts.vcpkg is not None)}",
+    ]
+    if opts.vcpkg is not None:
+        args += [
+            f"-DCMAKE_TOOLCHAIN_FILE={opts.vcpkg / 'scripts' / 'buildsystems' / 'vcpkg.cmake'}",
+            f"-DVCPKG_INSTALLED_DIR={opts.vcpkg / 'installed-vkl'}",
+        ]
+    if opts.deps is not None:
+        args += deps_overrides(opts.deps)
+    return args
+
+
+def link_compile_commands(folder: Path) -> None:
+    """
+    @brief Points ROOT/compile_commands.json at this build's database.
+
+    clangd looks for it at the project root; a symlink follows whichever
+    build ran last without copying anything.
+    @param folder Build folder holding the real file.
+    """
+    target: Path = folder / "compile_commands.json"
+    link: Path = ROOT / "compile_commands.json"
+    if not target.is_file():
+        return
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(target.relative_to(ROOT))
+
+
 def configure_and_build(opts: Options, tools: Toolchain, folder: Path) -> None:
     """
     @brief cmake configure + build, with every vkl option spelled out.
@@ -255,26 +371,123 @@ def configure_and_build(opts: Options, tools: Toolchain, folder: Path) -> None:
     @param tools Chosen compilers.
     @param folder Build folder.
     """
-    def on_off(flag: bool) -> str:
-        return "ON" if flag else "OFF"
-
-    generator: list[str] = ["-G", "Ninja"] if shutil.which("ninja") is not None else []
-    configure: list[str] = [
-        "cmake", "-S", str(ROOT), "-B", str(folder), *generator,
-        f"-DCMAKE_BUILD_TYPE={opts.build_type.value}",
-        f"-DCMAKE_C_COMPILER={tools.cc}",
-        f"-DCMAKE_CXX_COMPILER={tools.cxx}",
-        f"-DVKL_BUILD_TESTS={on_off(opts.tests)}",
-        f"-DVKL_BUILD_BENCH={on_off(opts.bench)}",
-        f"-DVKL_PCH={on_off(opts.pch)}",
-        f"-DVKL_UNITY={on_off(opts.unity)}",
-        f"-DVKL_UNITY_BATCH={opts.batch}",
-    ]
-    if opts.deps is not None:
-        configure += deps_overrides(opts.deps)
-
-    run(configure)
+    run(configure_args(opts, tools, folder, opts.pch, opts.unity))
+    link_compile_commands(folder)
     run(["cmake", "--build", str(folder), "--parallel", str(opts.jobs)])
+
+
+def own_entries(folder: Path) -> list[dict[str, str]]:
+    """
+    @brief compile_commands.json entries for vkl's own C++ (src/ and tests/), not deps.
+    @param folder Build folder with the database.
+    @return Entries with "file", "directory" and "command".
+    """
+    entries: list[dict[str, str]] = json.loads((folder / "compile_commands.json").read_text())
+    roots: tuple[str, ...] = (str(ROOT / "src"), str(ROOT / "tests"))
+    return [e for e in entries if e["file"].startswith(roots) and e["file"].endswith(".cpp")]
+
+
+def emit(opts: Options, tools: Toolchain, folder: Path) -> None:
+    """
+    @brief Re-runs each own source's exact compile command to dump AST, IR or assembly.
+
+    Starting from compile_commands.json keeps every flag (defines, includes,
+    PCH, -std) identical to the real build; only the output part changes:
+      ast -> -fsyntax-only -ast-dump, filtered to declarations named *vkl*
+             (a whole TU with the standard library is hundreds of MB);
+      ir  -> -S -emit-llvm (.ll, readable LLVM IR);
+      asm -> -S -masm=intel (.s).
+    Results go to <build>/emit/<file>.{ast.txt,ll,s}.
+    @param opts Parsed options (emit kinds).
+    @param tools Must be clang: GCC has no AST dump nor LLVM IR.
+    @param folder Build folder.
+    """
+    if "clang" not in tools.cxx:
+        sys.exit("error: --emit needs clang (drop --gcc)")
+    out_dir: Path = folder / "emit"
+    out_dir.mkdir(exist_ok=True)
+
+    for entry in own_entries(folder):
+        args: list[str] = shlex.split(entry["command"])
+        # Drop "-o <object>" and "-c": each kind adds its own output mode
+        cleaned: list[str] = []
+        skip_next: bool = False
+        for arg in args:
+            if skip_next:
+                skip_next = False
+                continue
+            if arg == "-o":
+                skip_next = True
+                continue
+            if arg != "-c":
+                cleaned.append(arg)
+        # Readable output: no debug metadata (it triples IR and assembly) and no
+        # .cfi unwind directives in the assembly; the code itself is unchanged
+        cleaned += ["-g0", "-fno-asynchronous-unwind-tables"]
+        stem: str = Path(entry["file"]).relative_to(ROOT).as_posix().replace("/", "_")
+
+        if "ast" in opts.emit:
+            ast_file: Path = out_dir / f"{stem}.ast.txt"
+            with ast_file.open("w") as sink:
+                subprocess.run([*cleaned, "-fsyntax-only", "-Xclang", "-ast-dump", "-Xclang", "-ast-dump-filter=vkl",
+                                "-fno-color-diagnostics"], cwd=entry["directory"], stdout=sink, check=False)
+        if "ir" in opts.emit:
+            subprocess.run([*cleaned, "-S", "-emit-llvm", "-o", str(out_dir / f"{stem}.ll")],
+                           cwd=entry["directory"], check=False)
+        if "asm" in opts.emit:
+            subprocess.run([*cleaned, "-S", "-masm=intel", "-o", str(out_dir / f"{stem}.s")],
+                           cwd=entry["directory"], check=False)
+        print(f"  emit {stem}")
+    print(f"emit: {out_dir}")
+
+
+def tidy(opts: Options, tools: Toolchain) -> None:
+    """
+    @brief clang-tidy over vkl's own sources, with .clang-tidy at the root.
+
+    Uses its own configure (build/tidy): no PCH, because a .pch written by
+    one clang version can't be read by another clang-tidy; no unity, so each
+    finding points at its real file. Configure only: nothing is compiled.
+    The report goes to build/tidy/tidy.txt.
+    @param opts Parsed options.
+    @param tools Chosen compilers.
+    """
+    tidy_bin: str | None = next((t for t in ("clang-tidy-21", "clang-tidy-20", "clang-tidy-19", "clang-tidy-18",
+                                             "clang-tidy") if shutil.which(t) is not None), None)
+    if tidy_bin is None:
+        sys.exit("error: clang-tidy not found")
+    folder: Path = ROOT / "build" / "tidy"
+    run(configure_args(opts, tools, folder, pch=False, unity=False))
+
+    files: list[str] = [e["file"] for e in own_entries(folder)]
+    report: Path = folder / "tidy.txt"
+    print(f"+ {tidy_bin} -p {folder} <{len(files)} files> > {report}", flush=True)
+    with report.open("w") as sink:
+        subprocess.run([tidy_bin, "-p", str(folder), "--quiet", *files], stdout=sink, stderr=subprocess.DEVNULL,
+                       check=False)
+
+    # One line per finding: "file:line:col: warning: text [check-name]"
+    findings: list[str] = [ln for ln in report.read_text().splitlines() if re.search(r": (warning|error): ", ln)]
+    per_check: dict[str, int] = {}
+    for line in findings:
+        match = re.search(r"\[([\w.,-]+)\]$", line)
+        key: str = match.group(1) if match is not None else "?"
+        per_check[key] = per_check.get(key, 0) + 1
+    for check, count in sorted(per_check.items(), key=lambda kv: -kv[1]):
+        print(f"  {count:4}  {check}")
+    print(f"tidy: {len(findings)} finding(s), details in {report}")
+
+
+def setup_vcpkg(target: Path) -> None:
+    """
+    @brief Clones and bootstraps vcpkg (once); later builds pick it up from here.
+    @param target Folder to clone into.
+    """
+    if not (target / "vcpkg").is_file():
+        if not (target / ".git").is_dir():
+            run(["git", "clone", "--depth", "1", "https://github.com/microsoft/vcpkg.git", str(target)])
+        run([str(target / "bootstrap-vcpkg.sh"), "-disableMetrics"])
+    print(f"vcpkg ready: {target} (export VCPKG_ROOT={target} to use it from other tools)")
 
 
 def run_tests(opts: Options, folder: Path) -> None:
@@ -351,8 +564,17 @@ def main() -> None:
         shutil.rmtree(folder)
 
     tools: Toolchain = pick_toolchain(opts)
-    print(f"vkl: {opts.platform.value}, {opts.build_type.value}, {tools.cxx}, bench={'on' if opts.bench else 'off'}")
+    if opts.setup_vcpkg is not None:
+        setup_vcpkg(opts.setup_vcpkg)
+    if opts.tidy:
+        tidy(opts, tools)
+        return
+
+    print(f"vkl: {opts.platform.value}, {opts.build_type.value}, {tools.cxx}, bench={'on' if opts.bench else 'off'}, "
+          f"reflect={'on' if opts.vcpkg is not None else 'off'}")
     configure_and_build(opts, tools, folder)
+    if opts.emit:
+        emit(opts, tools, folder)
 
     if opts.run_tests and opts.tests:
         run_tests(opts, folder)

@@ -5,6 +5,7 @@
 #include "vk_types.hpp"
 #include <expected>
 #include <span>
+#include <string>
 #include <vk_mem_alloc.h>
 
 namespace vkl
@@ -16,16 +17,19 @@ namespace vkl
     public:
         class Key { Key() = default; friend class Allocator; };   // only the allocator creates buffers
 
-        GpuBuffer(Key, ref_ptr<Allocator> owner, vk::Buffer buffer, VmaAllocation allocation,
+        GpuBuffer(Key, ref_ptr<Allocator> owner, vk::Buffer buffer, vk::DeviceSize size, VmaAllocation allocation,
                   const VmaAllocationInfo& info) noexcept;
         ~GpuBuffer();
 
         [[nodiscard]] auto buffer() const noexcept -> vk::Buffer { return buffer_; }
         [[nodiscard]] auto mapped() const noexcept -> std::span<std::byte> { return mapped_; }   ///< Empty if not mapped
+        [[nodiscard]] auto size() const noexcept -> vk::DeviceSize { return size_; }               ///< As requested (allocation may be bigger)
+        [[nodiscard]] auto owner() const noexcept -> const ref_ptr<Allocator>& { return owner_; }
 
     private:
         ref_ptr<Allocator>   owner_;   // the allocator can't die while this buffer lives
         vk::Buffer           buffer_;
+        vk::DeviceSize       size_;
         VmaAllocation        allocation_;
         std::span<std::byte> mapped_;
     };
@@ -62,6 +66,13 @@ namespace vkl
         [[nodiscard]] auto create_image(const ImageDesc& desc) -> std::expected<ref_ptr<GpuImage>, vk::Result>;
 
         [[nodiscard]] auto handle() const noexcept -> VmaAllocator { return allocator_; }
+
+        /**
+         * GPU heap snapshot as VMA's JSON: every heap, block and allocation
+         * with its name. deps/VulkanMemoryAllocator/tools/GpuMemDumpVis turns
+         * it into a picture of the heaps (fragmentation, who holds what).
+         */
+        [[nodiscard]] auto stats_json(bool detailed = true) const -> std::string;
         [[nodiscard]] auto context() const noexcept -> const ref_ptr<GpuContext>& { return ctx_; }
 
     private:

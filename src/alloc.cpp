@@ -55,10 +55,11 @@ namespace vkl
      * Takes ownership of a buffer and its memory.
      * If VMA mapped the memory, exposes it as a byte span sized to the allocation.
      */
-    GpuBuffer::GpuBuffer(Key, ref_ptr<Allocator> owner, vk::Buffer buffer, VmaAllocation allocation,
+    GpuBuffer::GpuBuffer(Key, ref_ptr<Allocator> owner, vk::Buffer buffer, vk::DeviceSize size, VmaAllocation allocation,
                          const VmaAllocationInfo& info) noexcept
         : owner_{ std::move(owner) }
         , buffer_{ buffer }
+        , size_{ size }
         , allocation_{ allocation }
         , mapped_{ info.pMappedData != nullptr
                        ? std::span{ static_cast<std::byte*>(info.pMappedData), static_cast<std::size_t>(info.size) }
@@ -141,6 +142,16 @@ namespace vkl
      * Creates a buffer and its memory in one step.
      * The memory intent enum decides where it lives and whether it's mapped.
      */
+    auto Allocator::stats_json(bool detailed) const -> std::string
+    {
+        char* raw = nullptr;
+        vmaBuildStatsString(allocator_, &raw, detailed ? VK_TRUE : VK_FALSE);
+        if (raw == nullptr) return {};
+        std::string json{ raw };            // copy, then hand the C string back:
+        vmaFreeStatsString(allocator_, raw);   // VMA allocated it with its own callbacks
+        return json;
+    }
+
     auto Allocator::create_buffer(const BufferDesc& desc) -> std::expected<ref_ptr<GpuBuffer>, vk::Result>
     {
         const vk::BufferCreateInfo buffer_info{ {}, desc.size, desc.usage, vk::SharingMode::eExclusive };
@@ -164,7 +175,7 @@ namespace vkl
         debug::name(ctx_->device(), vk::Buffer{ raw }, "{}", desc.name);
         name_allocation(allocator_, allocation, desc.name);
         APP_LOG("[alloc] buffer '{}' {} bytes, mapped={}", desc.name, desc.size, info.pMappedData != nullptr);
-        return make_ref<GpuBuffer>(GpuBuffer::Key{}, get_strong(), vk::Buffer{ raw }, allocation, info);
+        return make_ref<GpuBuffer>(GpuBuffer::Key{}, get_strong(), vk::Buffer{ raw }, desc.size, allocation, info);
     }
 
     /**

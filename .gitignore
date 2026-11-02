@@ -1,2 +1,5 @@
 build*/
 deps/
+compile_commands.json
+vcpkg_installed/
+.cache/

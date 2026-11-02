@@ -17,6 +17,16 @@ target_link_libraries(vkl_example_gpu_thread PRIVATE vkl::vkl)
 add_test(NAME example_gpu_thread COMMAND vkl_example_gpu_thread)
 set_tests_properties(example_gpu_thread PROPERTIES TIMEOUT 30)
 
+# reflect-cpp (vcpkg): prints vkl's plain structs as JSON, field names included, no hand-written printers
+if(VKL_REFLECT)
+    find_package(reflectcpp CONFIG REQUIRED)
+    add_executable(vkl_example_reflect examples/reflect.cpp)
+    target_compile_options(vkl_example_reflect PRIVATE ${VKL_WARNINGS})
+    target_link_libraries(vkl_example_reflect PRIVATE vkl::vkl reflectcpp::reflectcpp)
+    add_test(NAME example_reflect COMMAND vkl_example_reflect)
+    set_tests_properties(example_reflect PROPERTIES TIMEOUT 30)
+endif()
+
 if(NOT VKL_BUILD_BENCH)
     return()   # everything below needs SDL3 + ImGui
 endif()

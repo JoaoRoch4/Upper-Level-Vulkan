@@ -1,0 +1,8 @@
+{
+  "name": "vkl",
+  "version-string": "0.1.0",
+  "description": "Optional dependencies of vkl's tests (the library itself fetches its own with FetchContent)",
+  "dependencies": [
+    "reflectcpp"
+  ]
+}

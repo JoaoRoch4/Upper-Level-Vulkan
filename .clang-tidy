@@ -1,0 +1,33 @@
+# clang-tidy for vkl: `python build.py --tidy` (report in build/tidy/tidy.txt); clangd reads it too.
+# Picked for what this code does: threads, RAII, Vulkan handles. Off, with the reason:
+#   easily-swappable-parameters: (extent, extent) pairs everywhere in Vulkan, noise
+#   use-trailing-return-type / use-nodiscard: the code already does both by hand
+#   avoid-c-arrays: ImGui and VMA hand us C arrays
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  concurrency-*,
+  performance-*,
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  -modernize-use-nodiscard,
+  -modernize-avoid-c-arrays,
+  cppcoreguidelines-pro-type-reinterpret-cast,
+  cppcoreguidelines-pro-type-cstyle-cast,
+  cppcoreguidelines-pro-type-const-cast,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-virtual-class-destructor,
+  cppcoreguidelines-prefer-member-initializer,
+  cppcoreguidelines-missing-std-forward,
+  cppcoreguidelines-rvalue-reference-param-not-moved,
+  readability-container-size-empty,
+  readability-redundant-*,
+  readability-make-member-function-const,
+  readability-implicit-bool-conversion,
+  misc-unused-*,
+  misc-use-anonymous-namespace
+HeaderFilterRegex: '.*/(include/vkl|src|tests)/.*'
+WarningsAsErrors: ''
+CheckOptions:
+  readability-implicit-bool-conversion.AllowPointerConditions: true

@@ -137,6 +137,7 @@ namespace vkl
         , device_{ std::move(device) }
         , queue_{ device_->getQueue(queue_family, 0), queue_family }
         , deletion_{ device_.get(), queue_ }
+        , cmd_cache_{}
         , api_{ api }
         , vendor_{ vendor }
         , queue_family_{ queue_family }

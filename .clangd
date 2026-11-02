@@ -1,0 +1,13 @@
+# clangd: compile_commands.json at the repo root is a link to the last build (build.py makes it)
+CompileFlags:
+  Remove: [-fno-color-diagnostics]
+Diagnostics:
+  UnusedIncludes: Strict
+  ClangTidy:
+    FastCheckFilter: Loose
+Index:
+  Background: Build
+InlayHints:
+  Enabled: true
+  ParameterNames: true
+  DeducedTypes: true

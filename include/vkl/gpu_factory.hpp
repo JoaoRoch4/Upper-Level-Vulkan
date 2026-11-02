@@ -4,6 +4,8 @@
 #include "ref_ptr.hpp"
 #include "vk_types.hpp"
 #include <expected>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -49,6 +51,29 @@ namespace vke
 
 namespace vkl
 {
+    struct CmdSlot;   // cmd.hpp: needs this header, so only a declaration here
+
+    /**
+     * Free one-shot pool + buffer + fence triples for CmdBuffer. Taking one
+     * is a vector pop under a mutex; a slot is recorded by one CmdBuffer at
+     * a time, which is all a pool's external synchronization asks for.
+     */
+    class CmdCache
+    {
+    public:
+        CmdCache() noexcept;
+        ~CmdCache();   // out of line: CmdSlot is complete only in cmd.cpp
+        CmdCache(const CmdCache&) = delete;
+        auto operator=(const CmdCache&) -> CmdCache& = delete;
+
+        [[nodiscard]] auto take(vk::Device device, std::uint32_t family) -> std::expected<std::unique_ptr<CmdSlot>, vk::Result>;
+        void give(std::unique_ptr<CmdSlot> slot) noexcept;
+
+    private:
+        std::mutex                            mutex_;
+        std::vector<std::unique_ptr<CmdSlot>> free_;
+    };
+
     class GpuContext final : public RefCounted<GpuContext>
     {
     public:
@@ -66,6 +91,7 @@ namespace vkl
         [[nodiscard]] auto queue_family() const noexcept -> std::uint32_t { return queue_family_; }
         [[nodiscard]] auto deletion() noexcept -> DeletionQueue& { return deletion_; }
         [[nodiscard]] auto queue() noexcept -> GpuQueue& { return queue_; }
+        [[nodiscard]] auto cmd_cache() noexcept -> CmdCache& { return cmd_cache_; }
 
         /** vkDeviceWaitIdle also needs every queue externally synchronized: takes the queue lock. */
         [[nodiscard]] auto wait_idle() -> vk::Result;
@@ -77,6 +103,7 @@ namespace vkl
         vk::UniqueDevice                 device_;
         GpuQueue                         queue_;       // after device_: the handle comes from it
         DeletionQueue                    deletion_;    // after queue_: its final flush still locks the queue
+        CmdCache                         cmd_cache_;   // after device_: its pools die before the device
         vke::Api           api_;
         vke::Vendor        vendor_;
         std::uint32_t      queue_family_;

@@ -3,6 +3,8 @@
 #include <vkl/log.hpp>
 #include <algorithm>
 #include <type_traits>
+#include <utility>
+#include <variant>
 
 namespace
 {
@@ -179,20 +181,24 @@ namespace vkl
     /**
      * One handler per kind of object, picked at compile time.
      * If an alternative is added to Retired without a matching handler,
-     * std::visit fails to compile instead of leaking at runtime.
+     * this fails to compile instead of leaking at runtime.
+     *
+     * Not std::visit: it throws bad_variant_access on a valueless variant,
+     * and this function is noexcept (clang-tidy bugprone-exception-escape).
+     * Retired can't be valueless (all alternatives are trivially copyable),
+     * but the noexcept path is simply to never have a throwing call:
+     * one get_if per alternative, expanded by a fold, stops at the active one.
      */
     void DeletionQueue::destroy(const Retired& object) const noexcept
     {
-        std::visit(overloaded{
-                       [](const RetiredBuffer& b) {
-                           vmaDestroyBuffer(b.allocator, vkl::c(b.buffer), b.allocation);
-                       },
-                       [](const RetiredImage& i) {
-                           vmaDestroyImage(i.allocator, vkl::c(i.image), i.allocation);
-                       },
-                       // Any device-owned Vulkan-Hpp handle: Device::destroy is overloaded for all of them
-                       [this]<Handle H>(H handle) { device_.destroy(handle); },
-                   },
-                   object);
+        const overloaded handlers{
+            [](const RetiredBuffer& b) { vmaDestroyBuffer(b.allocator, vkl::c(b.buffer), b.allocation); },
+            [](const RetiredImage& i) { vmaDestroyImage(i.allocator, vkl::c(i.image), i.allocation); },
+            // Any device-owned Vulkan-Hpp handle: Device::destroy is overloaded for all of them
+            [this]<Handle H>(H handle) { device_.destroy(handle); },
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            static_cast<void>(((object.index() == I && (handlers(*std::get_if<I>(&object)), true)) || ...));
+        }(std::make_index_sequence<std::variant_size_v<Retired>>{});
     }
 }

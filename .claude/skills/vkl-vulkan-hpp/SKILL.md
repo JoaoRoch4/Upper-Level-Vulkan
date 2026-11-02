@@ -124,6 +124,27 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 - `condition_variable_any::wait_for(lock, stop_token, ...)`: o `request_stop()` do `jthread` acorda a espera sozinho.
 - Contador lido por outra thread é `std::atomic`; estado só do worker (slots, `lost_`) nunca é lido de fora.
 
+## Gravação: Cmd, CmdBuffer, Presenter
+
+- Toda gravação recebe `vkl::Cmd`: herda de `vk::CommandBuffer` (chamadas do Vulkan-Hpp com ponto, conversão implícita), mais `use`, `blit_fit`, `fill`, `copy`, `upload(range, buf)`, `to_host()`, `render(target)` (RAII de `endRendering`), `label(nome)` (região de debug), `keep(ref)`.
+- `keep(ref)` substitui o par record/done: o `ref_ptr` vai para a `KeepList` do slot (frame, GpuThread, CmdBuffer) e é solto quando a fence/ticket confirma. Lambda de record: `[buf](vkl::Cmd cmd) mutable { cmd.fill(*buf); cmd.keep(std::move(buf)); }`.
+- `fill/copy/upload` terminam com barreira de buffer (transfer write → tudo): o sync validation pegou upload + copy do mesmo buffer sem barreira.
+- `vkl::CmdBuffer cmd;` sem argumentos: device global, slot do `CmdCache` do `GpuContext` (pool transient + buffer + fence reciclados). `std::move(cmd).submit()` → `Pending` (espera no destrutor, como `std::future` do `std::async`); `.run()` espera na hora.
+- `Presenter::create(ctx, { .surface, .extent })` adota a surface; `begin(tamanho_da_janela)` devolve `optional<Frame>` (nada se minimizado ou reconstruindo); compara com o tamanho pedido, não com o da swapchain (o driver pode limitar). `present(std::move(f))` marca stale se suboptimal/out-of-date.
+- `concept Handle` aceita derivados (`objectType` + `CType`): `c(cmd)` devolve `VkCommandBuffer` (sem isso caía na sobrecarga de struct e devolvia referência a temporário).
+
+## Dono global e corpo da thread
+
+- `RefSlot<T>`: `get()` (cópia forte sob mutex), `exchange(novo)` (devolve o dono antigo), `take()`; o antigo é solto fora do lock. `global::worker` é um `RefSlot<GpuThread>`; `global::submit(record)` devolve `JobHandle { thread, ticket }` (segura a thread, então `wait` vale mesmo se o worker foi trocado).
+- `GpuThread::assign(lambda ou função, período)`: troca o bloco de código que a thread roda a cada passada; a troca acontece entre duas passadas e o corpo antigo (com as capturas) morre no worker. Aceita `void(GpuThread&)` e `void()`, inclusive `void(*)()`. Não capture o próprio `ref_ptr` no corpo (ciclo).
+- Último `ref_ptr` solto no próprio worker (num `done` ou no corpo): `RefCounted` chama `T::destroy(p)` se existir; o do `GpuThread` entrega a destruição a uma thread que faz o join (sem isso: `std::system_error: Resource deadlock avoided`, provado).
+
+## Ferramentas
+
+- `build.py`: clang mais novo por padrão (`--gcc` para GCC), `compile_commands.json` linkado na raiz, `--emit ast,ir,asm` (refaz o comando exato de cada .cpp, sem unity, `-g0`), `--tidy` (configure próprio sem PCH: .pch de um clang não abre em outro clang-tidy), `--setup-vcpkg` + `vcpkg.json` (reflect-cpp, só para o exemplo).
+- `APP_LOG` passa por `log_quietly` (noexcept); `noexcept` + `std::visit` = `bugprone-exception-escape` → `get_if` por alternativa.
+- Travou? Evidência antes de hipótese: lldb (`frame variable`, o `expr` do lldb 18 quebra em binário do GCC), `WAYLAND_DEBUG=client` para o protocolo, comparação com um cliente mínimo (`weston-simple-shm`). Weston que parou de mandar frame callbacks trava o present em FIFO de qualquer cliente: Weston novo por sessão.
+
 ## Várias janelas
 
 - Uma `BenchWindow` por janela: SDL window, surface, swapchain, pool + FrameRing, `ImGuiContext` e a `TestScreen`. Compartilhados: `GpuContext` (device, fila com lock, deletion queue) e o allocator.

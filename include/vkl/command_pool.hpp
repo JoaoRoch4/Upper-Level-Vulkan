@@ -1,4 +1,5 @@
 #pragma once
+#include "cmd.hpp"
 #include "gpu_factory.hpp"
 #include "ref_ptr.hpp"
 #include <concepts>
@@ -44,12 +45,12 @@ namespace vkl
             -> std::expected<std::vector<vk::UniqueCommandBuffer>, vk::Result>;
 
         /** Records through 'record', submits and blocks until the GPU is done. */
-        template <std::invocable<vk::CommandBuffer> Record>
+        template <std::invocable<Cmd> Record>
         [[nodiscard]] auto submit_now(Record&& record) -> std::expected<void, vk::Result>
         {
             if (auto begun = begin_immediate(); !begun) return begun;
-            std::invoke(std::forward<Record>(record), immediate_.get());   // caller fills the buffer
-            return finish_immediate();
+            std::invoke(std::forward<Record>(record), Cmd{ immediate_.get(), &immediate_keep_ });   // caller fills it
+            return finish_immediate();   // waits, then releases what cmd.keep() held
         }
 
         [[nodiscard]] auto queue() const noexcept -> GpuQueue& { return ctx_->queue(); }
@@ -64,6 +65,7 @@ namespace vkl
         vk::UniqueCommandPool   pool_;
         vk::UniqueCommandBuffer immediate_;        // after pool_: freed into it before the pool dies
         vk::UniqueFence         immediate_done_;
+        KeepList                immediate_keep_;   // last: released before the handles above
     };
 
     struct FrameSlot
@@ -72,6 +74,7 @@ namespace vkl
         vk::UniqueFence              done;          ///< Signaled when the GPU finishes this slot
         vk::UniqueCommandBuffer      cmd;
         std::optional<std::uint64_t> submitted;     ///< Frame number in flight in this slot, if any
+        KeepList                     keep;          ///< What this frame's cmd.keep() holds until its fence
     };
 
     class FrameRing
@@ -88,7 +91,7 @@ namespace vkl
 
         [[nodiscard]] auto wait() -> std::expected<void, vk::Result>;
         [[nodiscard]] auto image_ready() const noexcept -> vk::Semaphore;
-        [[nodiscard]] auto begin() -> std::expected<vk::CommandBuffer, vk::Result>;
+        [[nodiscard]] auto begin() -> std::expected<Cmd, vk::Result>;
         [[nodiscard]] auto submit(vk::Semaphore present_signal) -> std::expected<void, vk::Result>;   ///< Window frame
         [[nodiscard]] auto submit() -> std::expected<void, vk::Result>;                              ///< Offscreen frame
         [[nodiscard]] auto queue() const noexcept -> GpuQueue& { return pool_->queue(); }

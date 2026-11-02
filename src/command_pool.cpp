@@ -108,6 +108,7 @@ namespace vkl
         if (const vk::Result r = device.waitForFences(*immediate_done_, vk::True, no_timeout); failed(r))
             return std::unexpected{ r };
         if (const vk::Result r = device.resetFences(*immediate_done_); failed(r)) return std::unexpected{ r };
+        immediate_keep_.clear();   // GPU done: what the recording kept can go
         return {};
     }
 
@@ -147,7 +148,7 @@ namespace vkl
             debug::name(device, *fence, "frame {} done", i);
             debug::name(device, *cmd, "frame {} cmd", i);
 
-            frames.push_back(FrameSlot{ std::move(semaphore), std::move(fence), std::move(cmd), std::nullopt });
+            frames.push_back(FrameSlot{ std::move(semaphore), std::move(fence), std::move(cmd), std::nullopt, KeepList{} });
             ++i;
         }
         pool->context()->deletion().attach_ring();   // from now on, objects wait for their frame before dying
@@ -172,6 +173,7 @@ namespace vkl
         if (const vk::Result r = pool_->device().waitForFences(*f.done, vk::True, no_timeout); failed(r))
             return std::unexpected{ r };
 
+        f.keep.clear();   // this slot's previous frame is done on the GPU
         if (f.submitted)   // empty for a slot that was never submitted (first lap)
         {
             pool_->context()->deletion().frame_completed(*f.submitted);
@@ -187,14 +189,14 @@ namespace vkl
      * Call only after a successful acquire: resetting the fence before
      * a failed acquire would make the next wait() block forever.
      */
-    auto FrameRing::begin() -> std::expected<vk::CommandBuffer, vk::Result>
+    auto FrameRing::begin() -> std::expected<Cmd, vk::Result>
     {
         FrameSlot& f = frames_.at(index_);
         if (const vk::Result r = pool_->device().resetFences(*f.done); failed(r)) return std::unexpected{ r };
         if (const vk::Result r = f.cmd->reset(); failed(r)) return std::unexpected{ r };
         if (const vk::Result r = f.cmd->begin(one_time); failed(r))
             return std::unexpected{ r };
-        return f.cmd.get();
+        return Cmd{ f.cmd.get(), &f.keep };
     }
 
     /**

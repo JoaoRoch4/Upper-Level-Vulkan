@@ -1,12 +1,33 @@
 #pragma once
 #include "alloc.hpp"
 #include "gpu_factory.hpp"
+#include "gpu_thread.hpp"
+#include "ref_slot.hpp"
 
 namespace vkl::global
 {
     inline ref_ptr<GpuContext> gpu;     // empty until init()
     inline ref_ptr<Allocator>  alloc;
 
+    /**
+     * The process-wide GPU worker. Empty until start_worker(); replaceable at
+     * any time from any thread (RefSlot), and jobs already handed to the old
+     * worker still finish: it drains before it dies.
+     */
+    inline RefSlot<GpuThread> worker;
+
     [[nodiscard]] auto init(const GpuFactory& factory) -> std::expected<void, vke::GpuError>;
+
+    /**
+     * Creates a worker on global::gpu and installs it. Returns the previous one
+     * (ownership passes to the caller: keep it, hand it on, or let it go).
+     */
+    [[nodiscard]] auto start_worker(GpuThreadDesc desc = {}) -> std::expected<ref_ptr<GpuThread>, vk::Result>;
+
+    /** Queues a job on the global worker, whichever one is installed right now. */
+    [[nodiscard]] auto submit(GpuThread::Record record, GpuThread::Done done = {})
+        -> std::expected<JobHandle, vke::JobError>;
+
+    /** Worker first (it drains), then allocator and device references. */
     void shutdown() noexcept;
 }

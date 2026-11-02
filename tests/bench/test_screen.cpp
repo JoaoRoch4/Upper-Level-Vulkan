@@ -97,7 +97,8 @@ namespace vkl
         , background_{ vke::Background::Clear }
         , break_layout_{ false }
         , worker_buffer_{}
-        , jobs_per_frame_{ 4 }
+        , jobs_per_tick_{ 4 }
+        , heavy_{ false }
         , worker_{}
     {
     }
@@ -134,6 +135,7 @@ namespace vkl
             case 20: selected_ = 0; break;                                     // the gradient, now first
             case 24: background_ = vke::Background::Clear; break;
             case 8:  start_worker(); break;                                    // GPU jobs from another thread
+            case 16: assign_body(true); break;                                 // new block of code, old one dropped
             case 28: worker_ = nullptr; break;                                 // stop with jobs still queued
             case 30: background_ = vke::Background::Blit; break;               // back on: final state shows it
             default: break;
@@ -152,7 +154,6 @@ namespace vkl
         ui_validation();
         ui_threads();
         ImGui::End();
-        feed_worker();
     }
 
     /**
@@ -261,25 +262,31 @@ namespace vkl
         if (!buffer || !worker) return;
         worker_buffer_ = std::move(*buffer);
         worker_        = std::move(*worker);
+        assign_body(false);
     }
 
     /**
-     * Ownership pattern for a GPU job: the record lambda takes the raw handle
-     * (it runs once, before the GPU even starts), and the done lambda holds the
-     * ref_ptr, so the buffer lives until the GPU has finished with it.
+     * The worker feeds itself: its body runs every 16 ms and queues N jobs.
+     * Switching light/heavy hands it a new body; the old one is dropped on
+     * the worker between two passes, its captured buffer reference with it.
+     *
+     * Ownership of a job's buffer: the record lambda moves its reference into
+     * cmd.keep(), so the buffer lives exactly until the GPU has finished.
      */
-    void TestScreen::feed_worker()
+    void TestScreen::assign_body(bool heavy)
     {
         if (!worker_) return;
-        const vk::Buffer target = worker_buffer_->buffer();
-        for (int i = 0; i < jobs_per_frame_; ++i)
-        {
-            static_cast<void>(worker_->submit(
-                [target, i](vk::CommandBuffer cmd) {
-                    cmd.fillBuffer(target, 0, vk::WholeSize, static_cast<std::uint32_t>(i));
-                },
-                [keep = worker_buffer_](std::expected<void, vke::JobError>) {}));   // keep alive until done
-        }
+        heavy_ = heavy;
+        const vk::DeviceSize bytes = heavy ? vk::WholeSize : vk::DeviceSize{ 4096 };   // 16 MiB or 4 KiB per job
+        worker_->assign([buffer = worker_buffer_, jobs = &jobs_per_tick_, bytes](GpuThread& self) {
+            for (int i = 0; i < jobs->load(std::memory_order_relaxed); ++i)
+            {
+                static_cast<void>(self.submit([buffer, bytes, i](Cmd cmd) mutable {
+                    cmd.fillBuffer(buffer->buffer(), 0, bytes, static_cast<std::uint32_t>(i));
+                    cmd.keep(std::move(buffer));   // lives until this job is done on the GPU
+                }));
+            }
+        });
     }
 
     // ───────────── panels ─────────────
@@ -389,16 +396,24 @@ namespace vkl
         {
             worker_ = nullptr;   // queued jobs get JobError::Stopped; their buffers are released
         }
-        ImGui::SameLine();
+        else
+        {
+            ImGui::SameLine();
+            if (ImGui::RadioButton("light (4 KiB)", !heavy_)) assign_body(false);
+            ImGui::SameLine();
+            if (ImGui::RadioButton("heavy (16 MiB)", heavy_)) assign_body(true);
+        }
+        int jobs = jobs_per_tick_.load();
         ImGui::SetNextItemWidth(120.0F);
-        ImGui::SliderInt("jobs / frame", &jobs_per_frame_, 0, 64);
+        if (ImGui::SliderInt("jobs / 16 ms", &jobs, 0, 64)) jobs_per_tick_.store(jobs);
 
         for (const GpuThreadInfo& t : gpu_threads())
         {
             text("{} (tid {}): {}", t.name, t.tid, vke::to_string(t.state));
             text("  {} done | {} failed | {} queued | {} on GPU | {} hangs", t.completed, t.failed, t.queued,
                  t.in_flight, t.hangs);
-            text("  GPU time: last {} us | max {} us", t.last_gpu.count(), t.max_gpu.count());
+            text("  GPU time: last {} us | max {} us | body: {}", t.last_gpu.count(), t.max_gpu.count(),
+                 t.has_body ? "assigned" : "none");
         }
     }
 

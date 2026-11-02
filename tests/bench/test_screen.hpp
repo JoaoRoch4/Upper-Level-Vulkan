@@ -4,6 +4,7 @@
 #include <vkl/gpu_thread.hpp>
 #include <vkl/swapchain.hpp>
 #include <vkl/texture_factory.hpp>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -55,7 +56,7 @@ namespace vkl
         void add_gradient();
         void stress_allocate();
         void start_worker();
-        void feed_worker();
+        void assign_body(bool heavy);
 
         void ui_gpu() const;
         void ui_frame(const Swapchain& swap);
@@ -77,7 +78,8 @@ namespace vkl
         vke::Background                 background_;
         bool                            break_layout_;    // one-shot deliberate validation error
         ref_ptr<GpuBuffer>              worker_buffer_;   // what the worker's jobs fill
-        int                             jobs_per_frame_;  // int: ImGui sliders work on int
-        std::unique_ptr<GpuThread>      worker_;          // last: stopped first, while the rest still exists
+        std::atomic<int>                jobs_per_tick_;   // read by the worker's body, set by the slider
+        bool                            heavy_;           // which body is assigned
+        ref_ptr<GpuThread>              worker_;          // last: stopped first, while the rest still exists
     };
 }

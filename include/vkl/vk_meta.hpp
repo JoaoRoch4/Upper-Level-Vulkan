@@ -33,9 +33,17 @@ namespace vkl
 {
     // ── concepts: what kind of Vulkan-Hpp type is this? ──
 
-    /** Any Vulkan-Hpp handle (Buffer, Image, Device...): the header marks every one. */
+    /**
+     * Any Vulkan-Hpp handle (Buffer, Image, Device...): the header marks every one.
+     * The second half accepts classes derived from a handle (vkl::Cmd is a
+     * vk::CommandBuffer): the trait only knows the exact types, so without it
+     * c(cmd) fell to the struct overload and returned a reference to a temporary.
+     */
     template <typename T>
-    concept Handle = vk::isVulkanHandleType<T>::value;
+    concept Handle = vk::isVulkanHandleType<T>::value || requires {
+        T::objectType;
+        typename T::CType;
+    };
 
     /** Any Vulkan-Hpp struct wrapper: they all name their C struct as NativeType. */
     template <typename T>
