@@ -1,8 +1,21 @@
 {
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "vkl",
-  "version-string": "0.1.0",
-  "description": "Optional dependencies of vkl's tests (the library itself fetches its own with FetchContent)",
-  "dependencies": [
-    "reflectcpp"
-  ]
+  "version": "0.4.0",
+  "description": "Upper Level Vulkan massive Template class abstraction library: C++23 over Vulkan-Hpp, VMA and volk",
+  "homepage": "https://github.com/JoaoRoch4/Upper-Level-Vulkan-massive-Template-class-abstraction-library",
+  "license": null,
+  "supports": "linux",
+  "builtin-baseline": "9a5dfef5d1a0438a7d24856a85bd60f309d355e9",
+  "default-features": [
+    "reflect"
+  ],
+  "features": {
+    "reflect": {
+      "description": "Readable introspection example (tests/examples/reflect.cpp): vkl structs, GPU threads and the VMA heap as JSON",
+      "dependencies": [
+        "reflectcpp"
+      ]
+    }
+  }
 }

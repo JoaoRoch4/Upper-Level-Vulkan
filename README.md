@@ -54,6 +54,16 @@ tests/bench_headless.sh build/clang-debug 60 2   # bench, 2 windows, private Wes
 
 `compile_commands.json` is linked at the repository root for clangd.
 
+### vcpkg (optional)
+
+The library itself fetches its dependencies with CMake's FetchContent. `vcpkg.json` is a manifest for the optional extras, pinned with a `builtin-baseline`:
+
+| Feature | Default | Brings | Used by |
+|---|---|---|---|
+| `reflect` | yes | reflect-cpp | `vkl_example_reflect` |
+
+With `VCPKG_ROOT` set (or vcpkg in `~/.local/share/vcpkg`), `python build.py` installs the manifest through vcpkg's CMake toolchain into `build/<build>-vcpkg`. To skip the default feature: `-DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON -DVKL_REFLECT=OFF`.
+
 ### Using it from CMake
 
 ```cmake
