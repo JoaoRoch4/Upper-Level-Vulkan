@@ -26,7 +26,7 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 | Janelas | `a833f09` | N janelas ImGui num processo: `BenchWindow`, `DeletionQueue` conta rings, flush com lock da fila |
 
 | API v2 | `67d0dcb` | `Cmd`, `CmdBuffer`/`Pending`, `keep()`, `Presenter`, `RefSlot` + `global::worker`, `GpuThread::assign`; clang padrão, `--emit`, `--tidy`, vcpkg + reflect-cpp, `stats_json` |
-| Donos únicos | (este) | `unique_ref`, `vram_unique_ptr`, `unique_thread_ptr`, `allocation_count()`, `finish_writes`, `tests/bench_headless.sh` |
+| Donos únicos | `5be6afe` | `unique_ref`, `vram_unique_ptr`, `unique_thread_ptr`, `allocation_count()`, `finish_writes`, `tests/bench_headless.sh` |
 
 ## Verificado
 
