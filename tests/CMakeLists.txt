@@ -17,6 +17,12 @@ target_link_libraries(vkl_example_gpu_thread PRIVATE vkl::vkl)
 add_test(NAME example_gpu_thread COMMAND vkl_example_gpu_thread)
 set_tests_properties(example_gpu_thread PROPERTIES TIMEOUT 30)
 
+# AST-generated descriptions (tools/vkl_meta.py): mostly static_asserts, so building is the test
+add_executable(vkl_meta_test meta/meta.cpp)
+target_compile_options(vkl_meta_test PRIVATE ${VKL_WARNINGS})
+target_link_libraries(vkl_meta_test PRIVATE vkl::vkl)
+add_test(NAME meta COMMAND vkl_meta_test)
+
 # reflect-cpp (vcpkg): prints vkl's plain structs as JSON, field names included, no hand-written printers
 if(VKL_REFLECT)
     find_package(reflectcpp CONFIG REQUIRED)

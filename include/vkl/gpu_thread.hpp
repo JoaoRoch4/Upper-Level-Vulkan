@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "cmd.hpp"
 #include "function.hpp"
 #include "gpu_factory.hpp"
@@ -78,13 +79,14 @@ namespace vkl
      * thread can wait for it, and another submission can wait for it on
      * the GPU (timeline() + value, no CPU round trip).
      */
-    struct Ticket
+    struct VKL_REFLECT Ticket
     {
-        std::uint64_t value;
+        std::uint64_t value;   ///< Timeline value the GPU signals when the job is done
         auto operator<=>(const Ticket&) const = default;
     };
 
-    struct GpuThreadDesc
+    /** How to build a GpuThread; every field has a usable default. */
+    struct VKL_REFLECT GpuThreadDesc
     {
         std::string_view name = "vkl-gpu";            ///< OS thread name; Linux keeps 15 chars
         std::uint32_t    in_flight = 2;               ///< Jobs on the GPU while the next one is recorded
@@ -98,11 +100,11 @@ namespace vkl
     };
 
     /** Value copy of a thread's counters, safe to read from any thread. */
-    struct GpuThreadInfo
+    struct VKL_REFLECT GpuThreadInfo
     {
-        std::string          name;
-        int                  tid;
-        vke::GpuThreadState  state;
+        std::string          name;          ///< OS thread name (15 chars at most)
+        int                  tid;           ///< Kernel thread id, as top -H and debuggers show it
+        vke::GpuThreadState  state;         ///< What the worker is doing right now
         std::uint64_t        submitted;     ///< Jobs handed to the GPU
         std::uint64_t        completed;     ///< Jobs the GPU finished (done callback ran)
         std::uint64_t        failed;        ///< Jobs whose done callback got an error
@@ -110,7 +112,7 @@ namespace vkl
         std::size_t          queued;        ///< Waiting for a free command buffer
         std::uint32_t        in_flight;     ///< On the GPU right now
         std::chrono::microseconds last_gpu; ///< Submit -> seen complete, last job
-        std::chrono::microseconds max_gpu;
+        std::chrono::microseconds max_gpu;  ///< Longest submit -> complete so far
         bool                 has_body;      ///< A loop body is assigned (assign())
     };
 
@@ -260,13 +262,13 @@ namespace vkl
         std::chrono::milliseconds             period_;
         std::chrono::steady_clock::time_point next_tick_;
 
-        mutable std::mutex          mutex_;    // guards queue_, next_, accepting_, new_body_
-        std::optional<Body>         new_body_; // set by assign(), taken by the worker between passes
-        std::chrono::milliseconds   new_period_;
-        std::condition_variable_any wake_;     // _any: its wait takes the stop_token
-        std::deque<Job>             queue_;
-        std::uint64_t               next_;     // last ticket handed out
-        bool                        accepting_;
+        mutable Mutex               mutex_;
+        std::optional<Body>         new_body_   VKL_GUARDED_BY(mutex_);   // set by assign(), taken between passes
+        std::chrono::milliseconds   new_period_ VKL_GUARDED_BY(mutex_);
+        std::condition_variable_any wake_;     // _any: works with UniqueLock, and its wait takes the stop_token
+        std::deque<Job>             queue_      VKL_GUARDED_BY(mutex_);
+        std::uint64_t               next_       VKL_GUARDED_BY(mutex_);   // last ticket handed out
+        bool                        accepting_  VKL_GUARDED_BY(mutex_);
 
         std::atomic<vke::GpuThreadState> state_;
         std::atomic<int>                 tid_;

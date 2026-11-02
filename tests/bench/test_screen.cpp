@@ -3,6 +3,7 @@
 #include <vkl/build.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
+#include <vkl/meta_generated.hpp>
 #include <vkl/vk_names.hpp>
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
@@ -71,6 +72,15 @@ namespace
             }
         }
         return px;
+    }
+
+    /** A described field's value as text: enums by their source name, the rest through std::format. */
+    template <typename T>
+    auto field_text(const T& value) -> std::string
+    {
+        if constexpr (vkl::meta::DescribedEnum<T>) return std::string{ vkl::meta::name(value) };
+        else if constexpr (std::formattable<T, char>) return std::format("{}", value);
+        else return "-";
     }
 
     /** ImGui draws user textures through a descriptor set; the handle is the texture id. */
@@ -407,13 +417,21 @@ namespace vkl
         ImGui::SetNextItemWidth(120.0F);
         if (ImGui::SliderInt("jobs / 16 ms", &jobs, 0, 64)) jobs_per_tick_.store(jobs);
 
+        // No hand-written list of fields: the table comes from the AST description
+        // (vkl/meta_generated.hpp), so a new GpuThreadInfo field shows up by itself
         for (const GpuThreadInfo& t : gpu_threads())
         {
-            text("{} (tid {}): {}", t.name, t.tid, vke::to_string(t.state));
-            text("  {} done | {} failed | {} queued | {} on GPU | {} hangs", t.completed, t.failed, t.queued,
-                 t.in_flight, t.hangs);
-            text("  GPU time: last {} us | max {} us | body: {}", t.last_gpu.count(), t.max_gpu.count(),
-                 t.has_body ? "assigned" : "none");
+            if (!ImGui::BeginTable(t.name.c_str(), 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) continue;
+            meta::for_each_field(t, [](const auto& field, const auto& value) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(field.name.data(), field.name.data() + field.name.size());
+                if (!field.doc.empty()) ImGui::SetItemTooltip("%.*s", static_cast<int>(field.doc.size()), field.doc.data());
+                ImGui::TableNextColumn();
+                const std::string shown = field_text(value);
+                ImGui::TextUnformatted(shown.c_str());
+            });
+            ImGui::EndTable();
         }
     }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "mutex.hpp"
 #include "vk_config.hpp"
 #include <cstdint>
 #include <mutex>
@@ -31,14 +32,18 @@ namespace vkl
          * (e.g. ImGui's backend uploading its textures): hold this
          * lock around the call.
          */
-        [[nodiscard]] auto lock() -> std::unique_lock<std::mutex> { return std::unique_lock{ mutex_ }; }
+        [[nodiscard]] VKL_NO_TSA auto lock() -> std::unique_lock<Mutex>   // held by the caller, out of the analysis' sight
+        {
+            return std::unique_lock{ mutex_ };
+        }
 
-        [[nodiscard]] auto handle() const noexcept -> vk::Queue { return queue_; }
+        /** The raw handle, unlocked on purpose: for code that locks with lock() itself (ImGui). */
+        [[nodiscard]] VKL_NO_TSA auto handle() const noexcept -> vk::Queue { return queue_; }
         [[nodiscard]] auto family() const noexcept -> std::uint32_t { return family_; }
 
     private:
-        vk::Queue     queue_;
+        Mutex         mutex_;
+        vk::Queue     queue_ VKL_GUARDED_BY(mutex_);   // every call on it must hold the lock
         std::uint32_t family_;
-        std::mutex    mutex_;
     };
 }

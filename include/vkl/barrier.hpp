@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "vk_names.hpp"
 #include <cstdint>
 #include <optional>
@@ -15,28 +16,28 @@ namespace vke
     {
         Undefined,     ///< New image, or contents about to be discarded
         Acquired,      ///< Swapchain image right after acquire
-        CopySrc,
-        CopyDst,
-        BlitSrc,
-        BlitDst,
-        ClearDst,
+        CopySrc,       ///< Read by a copy (image to buffer, image to image)
+        CopyDst,       ///< Written by a copy (uploads)
+        BlitSrc,       ///< Read by a scaled blit
+        BlitDst,       ///< Written by a scaled blit
+        ClearDst,      ///< Cleared by vkCmdClearColorImage
         ShaderRead,    ///< Sampled by fragment shaders (also by ImGui)
         ColorTarget,   ///< Rendered into; loadOp eLoad reads it too
-        Present,
+        Present,       ///< Handed to the presentation engine
     };
 }
 
 namespace vkl
 {
     /** One synchronization2 image barrier: who wrote before (src) and who reads after (dst). */
-    struct Transition
+    struct VKL_REFLECT Transition
     {
-        vk::ImageLayout         from;
-        vk::ImageLayout         to;
-        vk::PipelineStageFlags2 src_stage;
-        vk::AccessFlags2        src_access;
-        vk::PipelineStageFlags2 dst_stage;
-        vk::AccessFlags2        dst_access;
+        vk::ImageLayout         from;         ///< Layout the image is in now
+        vk::ImageLayout         to;           ///< Layout the next use needs
+        vk::PipelineStageFlags2 src_stage;    ///< Stages that must finish first
+        vk::AccessFlags2        src_access;   ///< Writes made available (reads need none)
+        vk::PipelineStageFlags2 dst_stage;    ///< Stages that wait
+        vk::AccessFlags2        dst_access;   ///< Accesses the writes become visible to
         friend constexpr auto operator==(const Transition&, const Transition&) -> bool = default;
     };
 

@@ -1,16 +1,17 @@
 #pragma once
+#include "annotations.hpp"
 #include "image_state.hpp"
 #include <cstdint>
 
 namespace vkl
 {
     /** Where an image lands inside a target, in target pixels. */
-    struct Rect
+    struct VKL_REFLECT Rect
     {
-        std::int32_t  x;
-        std::int32_t  y;
-        std::uint32_t w;
-        std::uint32_t h;
+        std::int32_t  x;   ///< Left edge in the target, texels
+        std::int32_t  y;   ///< Top edge in the target, texels
+        std::uint32_t w;   ///< Width of the fitted image
+        std::uint32_t h;   ///< Height of the fitted image
         friend constexpr auto operator==(const Rect&, const Rect&) -> bool = default;
     };
 

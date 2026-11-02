@@ -49,7 +49,9 @@ FetchContent_MakeAvailable(vulkan_headers vma volk stb)
 # Strict warnings for our C++ only (the genex keeps C++-only flags away from volk.c)
 set(VKL_WARNINGS
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow
-                              -Wno-missing-field-initializers>)   # designated initializers zero the rest on purpose
+                              -Wno-missing-field-initializers>   # designated initializers zero the rest on purpose
+    # clang only: a VKL_GUARDED_BY member touched without its lock is a build error, not a review comment
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:Clang>>:-Wthread-safety -Werror=thread-safety>)
 
 # ── libvkl.a: the API, plus the third-party code it needs, in one archive ──
 set(VKL_API_SOURCES

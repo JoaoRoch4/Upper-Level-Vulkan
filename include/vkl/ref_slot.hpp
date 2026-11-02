@@ -1,4 +1,5 @@
 #pragma once
+#include "mutex.hpp"
 #include "ref_ptr.hpp"
 #include <mutex>
 #include <utility>
@@ -30,13 +31,13 @@ namespace vkl
 
         [[nodiscard]] auto get() const -> ref_ptr<T>
         {
-            const std::lock_guard lock{ mutex_ };
+            const Lock lock{ mutex_ };
             return ptr_;   // add_ref under the lock: the object can't die between read and increment
         }
 
         [[nodiscard]] auto exchange(ref_ptr<T> next) -> ref_ptr<T>
         {
-            const std::lock_guard lock{ mutex_ };
+            const Lock lock{ mutex_ };
             std::swap(ptr_, next);
             return next;   // the previous owner, handed back to the caller
         }
@@ -48,12 +49,12 @@ namespace vkl
 
         explicit operator bool() const
         {
-            const std::lock_guard lock{ mutex_ };
+            const Lock lock{ mutex_ };
             return static_cast<bool>(ptr_);
         }
 
     private:
-        mutable std::mutex mutex_;
-        ref_ptr<T>         ptr_;
+        mutable Mutex mutex_;
+        ref_ptr<T>    ptr_ VKL_GUARDED_BY(mutex_);
     };
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "alloc.hpp"
 #include "barrier.hpp"
 #include "image_state.hpp"
@@ -101,12 +102,13 @@ namespace vkl
         bool              open_;
     };
 
-    struct RenderTarget
+    /** One color attachment for Cmd::render: where to draw and what to start from. */
+    struct VKL_REFLECT RenderTarget
     {
-        vk::ImageView        view;
-        vk::Extent2D         extent;
-        vk::AttachmentLoadOp load  = vk::AttachmentLoadOp::eClear;
-        vk::ClearColorValue  clear = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 1.0F };
+        vk::ImageView        view;                                                  ///< Image to draw into
+        vk::Extent2D         extent;                                                ///< Render area, from (0, 0)
+        vk::AttachmentLoadOp load  = vk::AttachmentLoadOp::eClear;                  ///< eLoad keeps what is there
+        vk::ClearColorValue  clear = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 1.0F };   ///< Used when load is eClear
     };
 
     /**

@@ -70,8 +70,8 @@ namespace vkl
         void give(std::unique_ptr<CmdSlot> slot) noexcept;
 
     private:
-        std::mutex                            mutex_;
-        std::vector<std::unique_ptr<CmdSlot>> free_;
+        Mutex                                 mutex_;
+        std::vector<std::unique_ptr<CmdSlot>> free_ VKL_GUARDED_BY(mutex_);
     };
 
     class GpuContext final : public RefCounted<GpuContext>

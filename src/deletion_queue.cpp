@@ -42,7 +42,7 @@ namespace vkl
      */
     void DeletionQueue::retire(Retired object) noexcept
     {
-        const std::scoped_lock lock{ mutex_ };
+        const Lock lock{ mutex_ };
         if (rings_ == 0)
         {
             destroy(object);
@@ -60,7 +60,7 @@ namespace vkl
     void DeletionQueue::defer(Action action)
     {
         {
-            const std::scoped_lock lock{ mutex_ };
+            const Lock lock{ mutex_ };
             if (rings_ > 0)
             {
                 actions_.push_back(Pending{ recording_, std::move(action) });
@@ -73,7 +73,7 @@ namespace vkl
     /** A FrameRing now exists: from here on, GPU work may still be running when objects die. */
     void DeletionQueue::attach_ring() noexcept
     {
-        const std::scoped_lock lock{ mutex_ };
+        const Lock lock{ mutex_ };
         ++rings_;
         if (rings_ > 1) APP_LOG("[deletion] {} FrameRings: one shared frame clock", rings_);
     }
@@ -86,7 +86,7 @@ namespace vkl
     {
         std::vector<Action> ready;
         {
-            const std::scoped_lock lock{ mutex_ };
+            const Lock lock{ mutex_ };
             if (rings_ > 0) --rings_;
             if (rings_ > 0) return;   // another window still in flight: nothing changes for it
             ready = take_all_locked();   // rings_ is 0 already: what the actions release is destroyed at once
@@ -100,7 +100,7 @@ namespace vkl
      */
     auto DeletionQueue::close_frame() noexcept -> std::uint64_t
     {
-        const std::scoped_lock lock{ mutex_ };
+        const Lock lock{ mutex_ };
         return recording_++;
     }
 
@@ -113,7 +113,7 @@ namespace vkl
     {
         std::vector<Action> ready;
         {
-            const std::scoped_lock lock{ mutex_ };
+            const Lock lock{ mutex_ };
             completed_ = std::max(completed_, frame + 1U);
             while (!entries_.empty() && entries_.front().frame < completed_)
             {
@@ -137,7 +137,7 @@ namespace vkl
     {
         std::vector<Action> ready;
         {
-            const std::scoped_lock lock{ mutex_ };
+            const Lock lock{ mutex_ };
             ready = take_all_locked();
         }
         run(ready);
@@ -145,7 +145,7 @@ namespace vkl
 
     auto DeletionQueue::pending() const noexcept -> std::size_t
     {
-        const std::scoped_lock lock{ mutex_ };
+        const Lock lock{ mutex_ };
         return entries_.size() + actions_.size();
     }
 

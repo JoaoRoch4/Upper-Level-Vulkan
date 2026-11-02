@@ -12,6 +12,7 @@ Examples:
     python build.py --emit ast,ir,asm    # per-source AST (vkl decls), LLVM IR and assembly
     python build.py --tidy               # clang-tidy over src/ and tests/ (.clang-tidy)
     python build.py --gcc                # GCC instead of the default clang
+    python build.py --meta               # regenerate include/vkl/meta_generated.hpp from the AST
     python build.py --setup-vcpkg        # clone + bootstrap vcpkg, then builds use reflect-cpp
 
 Every configure exports compile_commands.json and links it at the repo root,
@@ -77,6 +78,7 @@ class Options:
     gcc: bool
     emit: frozenset[str]
     tidy: bool
+    meta: str | None
     vcpkg: Path | None
     setup_vcpkg: Path | None
 
@@ -129,6 +131,8 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--doctor", action="store_true", help="check tools and print install commands")
     parser.add_argument("--gcc", action="store_true", help="GCC instead of clang (desktop)")
     parser.add_argument("--emit", default="", help="comma list of ast, ir, asm (clang only; turns unity off)")
+    parser.add_argument("--meta", action="store_true", help="regenerate vkl/meta_generated.hpp (clang AST)")
+    parser.add_argument("--meta-check", action="store_true", help="fail if meta_generated.hpp is stale")
     parser.add_argument("--tidy", action="store_true", help="run clang-tidy (configures build/tidy without PCH)")
     parser.add_argument("--vcpkg", type=Path, help="vcpkg root (default: $VCPKG_ROOT, then ~/.local/share/vcpkg)")
     parser.add_argument("--setup-vcpkg", nargs="?", const=VCPKG_DEFAULT, type=Path, metavar="DIR",
@@ -185,6 +189,7 @@ def parse_options(argv: list[str]) -> Options:
         gcc=bool(args.gcc),
         emit=emit,
         tidy=bool(args.tidy),
+        meta="check" if bool(args.meta_check) else ("write" if bool(args.meta) else None),
         vcpkg=vcpkg if setup is None else setup,
         setup_vcpkg=setup,
     )
@@ -572,6 +577,12 @@ def main() -> None:
 
     print(f"vkl: {opts.platform.value}, {opts.build_type.value}, {tools.cxx}, bench={'on' if opts.bench else 'off'}, "
           f"reflect={'on' if opts.vcpkg is not None else 'off'}")
+    if opts.meta is not None:
+        # Generate before building: the tests include the generated header
+        run(configure_args(opts, tools, folder, opts.pch, opts.unity))
+        link_compile_commands(folder)
+        meta_cmd: list[str] = [sys.executable, str(ROOT / "tools" / "vkl_meta.py"), "--build", str(folder)]
+        run(meta_cmd + (["--check"] if opts.meta == "check" else []))
     configure_and_build(opts, tools, folder)
     if opts.emit:
         emit(opts, tools, folder)

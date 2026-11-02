@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "gpu_factory.hpp"
 #include "image_state.hpp"
 #include "ref_ptr.hpp"
@@ -24,11 +25,11 @@ namespace vke
 
 namespace vkl
 {
-    struct SwapchainDesc
+    struct VKL_REFLECT SwapchainDesc
     {
         vk::SurfaceKHR   surface{};                       ///< Not owned (Qt/SDL); must outlive the swapchain
         vk::Extent2D     extent{};                        ///< Window size in physical pixels
-        vke::PresentMode mode{ vke::PresentMode::Fifo };
+        vke::PresentMode mode{ vke::PresentMode::Fifo };   ///< Falls back to Fifo when the surface lacks it
     };
 
     class Swapchain final : public RefCounted<Swapchain>

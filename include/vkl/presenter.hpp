@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "command_pool.hpp"
 #include "frame.hpp"
 #include "swapchain.hpp"
@@ -6,7 +7,8 @@
 
 namespace vkl
 {
-    struct PresenterDesc
+    /** What a window's Presenter needs: its surface and first size. */
+    struct VKL_REFLECT PresenterDesc
     {
         vk::SurfaceKHR   surface{};                        ///< Adopted: the presenter destroys it
         vk::Extent2D     extent{};                         ///< Window size in physical pixels

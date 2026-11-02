@@ -130,7 +130,7 @@ namespace vkl
     auto CmdCache::take(vk::Device device, std::uint32_t family) -> std::expected<std::unique_ptr<CmdSlot>, vk::Result>
     {
         {
-            const std::lock_guard lock{ mutex_ };
+            const Lock lock{ mutex_ };
             if (!free_.empty())
             {
                 auto slot = std::move(free_.back());
@@ -155,7 +155,7 @@ namespace vkl
     void CmdCache::give(std::unique_ptr<CmdSlot> slot) noexcept
     {
         if (!slot) return;
-        const std::lock_guard lock{ mutex_ };
+        const Lock lock{ mutex_ };
         free_.push_back(std::move(slot));
     }
 

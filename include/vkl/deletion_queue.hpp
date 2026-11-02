@@ -87,16 +87,16 @@ namespace vkl
         };
 
         void destroy(const Retired& object) const noexcept;
-        [[nodiscard]] auto take_all_locked() noexcept -> std::vector<Action>;
+        [[nodiscard]] VKL_REQUIRES(mutex_) auto take_all_locked() noexcept -> std::vector<Action>;
         static void run(std::vector<Action>& ready);
 
         vk::Device         device_;
         GpuQueue&          queue_;       // flush waits for the device: takes the queue lock first
-        mutable std::mutex mutex_;       // destructors may run on any thread
-        std::deque<Entry>   entries_;     // tags only grow, so the front is always the oldest
-        std::deque<Pending> actions_;     // same frame tags, run outside the lock
-        std::uint64_t      recording_;   // number of the frame currently being recorded
-        std::uint64_t      completed_;   // every frame below this number has finished on the GPU
-        std::uint32_t      rings_;       // live FrameRings; destruction is deferred while > 0
+        mutable Mutex       mutex_;       // destructors may run on any thread
+        std::deque<Entry>   entries_   VKL_GUARDED_BY(mutex_);   // tags only grow: the front is the oldest
+        std::deque<Pending> actions_   VKL_GUARDED_BY(mutex_);   // same frame tags, run outside the lock
+        std::uint64_t       recording_ VKL_GUARDED_BY(mutex_);   // number of the frame being recorded
+        std::uint64_t       completed_ VKL_GUARDED_BY(mutex_);   // every frame below this one has finished
+        std::uint32_t       rings_     VKL_GUARDED_BY(mutex_);   // live FrameRings; deferred while > 0
     };
 }

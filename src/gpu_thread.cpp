@@ -53,8 +53,8 @@ namespace
     /** Live threads. Plain function static: every GpuThread dies before main returns. */
     struct Registry
     {
-        std::mutex                         mutex;
-        std::vector<const vkl::GpuThread*> live;
+        vkl::Mutex                         mutex;
+        std::vector<const vkl::GpuThread*> live VKL_GUARDED_BY(mutex);
     };
 
     auto registry() -> Registry&
@@ -107,7 +107,7 @@ namespace vkl
         for (auto& cmd : cmds) slots_.push_back(Slot{ std::move(cmd), std::nullopt, KeepList{} });
 
         {
-            const std::lock_guard lock{ registry().mutex };
+            const vkl::Lock lock{ registry().mutex };
             registry().live.push_back(this);
         }
         // Started last, in the body: every member above is ready when run() begins
@@ -123,7 +123,7 @@ namespace vkl
         thread_.request_stop();   // also wakes the condition variable: its wait holds the token
         if (thread_.joinable()) thread_.join();
 
-        const std::lock_guard lock{ registry().mutex };
+        const vkl::Lock lock{ registry().mutex };
         std::erase(registry().live, this);
     }
 
@@ -187,7 +187,7 @@ namespace vkl
     /** Hands the new body to the worker; it swaps between passes and drops the old one there. */
     void GpuThread::set_body(Body body, std::chrono::milliseconds period)
     {
-        const std::lock_guard lock{ mutex_ };
+        const Lock lock{ mutex_ };
         new_body_   = std::move(body);
         new_period_ = period;
         wake_.notify_one();   // an idle worker may be sleeping half a timeout: start the new body now
@@ -203,7 +203,7 @@ namespace vkl
     {
         std::optional<Body> incoming;
         {
-            const std::lock_guard lock{ mutex_ };
+            const Lock lock{ mutex_ };
             if (new_body_)
             {
                 incoming = std::exchange(new_body_, std::nullopt);
@@ -240,7 +240,7 @@ namespace vkl
      */
     auto GpuThread::submit(Record record, Done done) -> std::expected<Ticket, vke::JobError>
     {
-        const std::lock_guard lock{ mutex_ };
+        const Lock lock{ mutex_ };
         if (!accepting_)
         {
             // state_, not lost_: lost_ belongs to the worker thread
@@ -275,7 +275,7 @@ namespace vkl
     {
         std::size_t queued = 0;
         {
-            const std::lock_guard lock{ mutex_ };
+            const Lock lock{ mutex_ };
             queued = queue_.size();
         }
         return GpuThreadInfo{
@@ -344,12 +344,14 @@ namespace vkl
             return std::nullopt;   // collect() on the next pass frees the slot
         }
 
-        std::unique_lock lock{ mutex_ };
+        UniqueLock lock{ mutex_ };
         auto sleep = std::chrono::duration_cast<Clock::duration>(
             in_flight_.load(std::memory_order_relaxed) > 0 ? std::chrono::milliseconds{ poll } : timeout_ / 2);
         if (body_) sleep = std::max(Clock::duration::zero(), std::min(sleep, next_tick_ - Clock::now()));   // wake for the body's next pass
         // A new body also wakes it: assign() should take effect now, not after half a timeout
-        wake_.wait_for(lock, stop, sleep, [this] { return !queue_.empty() || new_body_.has_value(); });
+        // The condition variable calls the predicate with the lock held; the
+        // annotation tells the analysis so (it checks every lambda on its own)
+        wake_.wait_for(lock, stop, sleep, [this]() VKL_REQUIRES(mutex_) { return !queue_.empty() || new_body_.has_value(); });
         if (queue_.empty()) return std::nullopt;   // timed out or stopping
 
         Job job = std::move(queue_.front());
@@ -526,9 +528,11 @@ namespace vkl
     void GpuThread::drain()
     {
         std::deque<Job> queued;
+        std::uint64_t   last_ticket = 0;
         {
-            const std::lock_guard lock{ mutex_ };
-            accepting_ = false;
+            const Lock lock{ mutex_ };
+            accepting_  = false;
+            last_ticket = next_;   // read under the lock: -Wthread-safety refused the bare read below
             queued.swap(queue_);
         }
 
@@ -541,7 +545,7 @@ namespace vkl
         if (!lost_)
         {
             const vk::Semaphore         sem = timeline_.get();
-            const vk::SemaphoreWaitInfo info{ {}, sem, next_ };   // next_ = highest ticket ever handed out
+            const vk::SemaphoreWaitInfo info{ {}, sem, last_ticket };   // highest ticket ever handed out
             const auto wait = std::chrono::nanoseconds{ timeout_ }.count();
             if (const auto r = to_job_result(ctx_->device().waitSemaphores(info, static_cast<std::uint64_t>(wait))); !r)
                 APP_LOG("[gpu-thread] {}: drain: {}", name_, vke::to_string(r.error()));
@@ -568,7 +572,7 @@ namespace vkl
         state_.store(vke::GpuThreadState::DeviceLost, std::memory_order_relaxed);
         std::println(stderr, "[gpu-thread] {}: device lost", name_);
 
-        const std::lock_guard lock{ mutex_ };
+        const Lock lock{ mutex_ };
         accepting_ = false;
     }
 
@@ -589,7 +593,7 @@ namespace vkl
 
     auto gpu_threads() -> std::vector<GpuThreadInfo>
     {
-        const std::lock_guard lock{ registry().mutex };
+        const vkl::Lock lock{ registry().mutex };
         std::vector<GpuThreadInfo> out;
         out.reserve(registry().live.size());
         for (const GpuThread* t : registry().live) out.push_back(t->info());

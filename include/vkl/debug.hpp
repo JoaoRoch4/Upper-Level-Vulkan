@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "build.hpp"
 #include "vk_names.hpp"
 #include <bit>
@@ -15,10 +16,10 @@ namespace vkl::debug
         MsgType::eGeneral | MsgType::eValidation | MsgType::ePerformance;
 
     /** Messages seen so far; lets tests and the UI assert "zero validation errors". */
-    struct Stats
+    struct VKL_REFLECT Stats
     {
-        std::uint32_t errors;
-        std::uint32_t warnings;
+        std::uint32_t errors;     ///< Validation errors since start (the bench exits with 2 if any)
+        std::uint32_t warnings;   ///< Validation and performance warnings
     };
 
     [[nodiscard]] auto stats() noexcept -> Stats;

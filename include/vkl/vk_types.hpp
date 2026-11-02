@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "vk_config.hpp"
 #include <cstdint>
 #include <format>
@@ -60,19 +61,20 @@ namespace vke
 namespace vkl
 {
     /** Buffer request; designated initializers make every call self-documenting. */
-    struct BufferDesc
+    struct VKL_REFLECT BufferDesc
     {
-        vk::DeviceSize       size{};
-        vk::BufferUsageFlags usage{};
-        vke::Memory          memory{ vke::Memory::GpuOnly };
+        vk::DeviceSize       size{};                            ///< Bytes requested (VMA may round the allocation up)
+        vk::BufferUsageFlags usage{};                           ///< Every way the buffer will be used (copy, storage...)
+        vke::Memory          memory{ vke::Memory::GpuOnly };   ///< Who touches the memory: picks heap and mapping
         std::string_view     name{};   ///< Debug name (validation messages, RenderDoc); ignored in Release
     };
 
-    struct ImageDesc
+    /** Image request: 2D, one mip, one layer, device-local. */
+    struct VKL_REFLECT ImageDesc
     {
-        vk::Extent2D        extent{};
-        vk::Format          format{ vk::Format::eR8G8B8A8Srgb };
-        vk::ImageUsageFlags usage{};
-        std::string_view    name{};
+        vk::Extent2D        extent{};                              ///< Width x height in texels, one mip, one layer
+        vk::Format          format{ vk::Format::eR8G8B8A8Srgb };  ///< sRGB by default: textures are color
+        vk::ImageUsageFlags usage{};                              ///< Every way the image will be used
+        std::string_view    name{};                               ///< Debug name; ignored in Release
     };
 }
