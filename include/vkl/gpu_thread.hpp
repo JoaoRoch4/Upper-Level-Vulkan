@@ -88,7 +88,7 @@ namespace vkl
     /** How to build a GpuThread; every field has a usable default. */
     struct VKL_REFLECT GpuThreadDesc
     {
-        std::string_view name = "vkl-gpu";            ///< OS thread name; Linux keeps 15 chars
+        std::string_view name = "gpu";                ///< Becomes "vkl-gpu": vkl prefixes every thread it names (15 chars on Linux)
         std::uint32_t    in_flight = 2;               ///< Jobs on the GPU while the next one is recorded
         std::chrono::milliseconds gpu_timeout{ 2000 };   ///< Longer on the GPU than this = reported as hung
         /**
@@ -102,7 +102,7 @@ namespace vkl
     /** Value copy of a thread's counters, safe to read from any thread. */
     struct VKL_REFLECT GpuThreadInfo
     {
-        std::string          name;          ///< OS thread name (15 chars at most)
+        std::string          name;          ///< OS thread name, "vkl-" prefixed (15 chars at most on Linux)
         int                  tid;           ///< Kernel thread id, as top -H and debuggers show it
         vke::GpuThreadState  state;         ///< What the worker is doing right now
         std::uint64_t        submitted;     ///< Jobs handed to the GPU
@@ -163,6 +163,14 @@ namespace vkl
         [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
             -> std::expected<ref_ptr<GpuThread>, vk::Result>;
 
+        /** Same, with the name as its own argument: GpuThread::create(ctx, "decoder") -> thread "vkl-decoder". */
+        [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx, std::string_view name, GpuThreadDesc desc = {})
+            -> std::expected<ref_ptr<GpuThread>, vk::Result>
+        {
+            desc.name = name;
+            return create(std::move(ctx), std::move(desc));
+        }
+
         /**
          * The jthread way: one owner, and the thread stops and joins when that
          * owner leaves its scope. gpu_threads() still lists it (the registry
@@ -171,6 +179,13 @@ namespace vkl
          */
         [[nodiscard]] static auto create_unique(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
             -> std::expected<unique_ref<GpuThread>, vk::Result>;
+
+        [[nodiscard]] static auto create_unique(ref_ptr<GpuContext> ctx, std::string_view name, GpuThreadDesc desc = {})
+            -> std::expected<unique_ref<GpuThread>, vk::Result>
+        {
+            desc.name = name;
+            return create_unique(std::move(ctx), std::move(desc));
+        }
 
         /**
          * Gives the thread a new block of code to run on every pass of its loop,

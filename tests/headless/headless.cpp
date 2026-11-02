@@ -8,6 +8,7 @@
 #include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/gpu_thread.hpp>
+#include <vkl/os_thread.hpp>
 #include <vkl/cmd.hpp>
 #include <vkl/texture_factory.hpp>
 #include <vkl/vk_names.hpp>
@@ -16,6 +17,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <istream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -101,7 +105,16 @@ namespace
         vkl::GpuThread& gpu = **worker;
 
         const auto names = vkl::gpu_threads();
-        check.expect(names.size() == 1 && names.front().name == "test-gpu-worker", "registry lists it, name cut to 15");
+        check.expect(names.size() == 1 && names.front().name == vkl::os::thread_name("test-gpu-worker-1")
+                         && names.front().name.starts_with("vkl-"), "registry lists it: vkl- prefix, cut to the OS limit");
+
+        // What the OS itself reports (debuggers and top read the same file): Linux only
+        if (const std::filesystem::path comm = std::format("/proc/self/task/{}/comm", names.front().tid); std::filesystem::exists(comm))
+        {
+            std::string os_name;
+            std::getline(std::ifstream{ comm } >> std::ws, os_name);
+            check.expect(os_name == names.front().name, std::format("the kernel sees the thread as '{}'", os_name));
+        }
 
         // Job i writes the value i+1 into word i, then makes the write visible to the host
         const vk::Buffer dst = (*out)->buffer();
@@ -272,16 +285,16 @@ namespace
         *worker = nullptr;   // now only the done callback (on the worker) owns it
         check.expect(eventually([] {
             const auto all = vkl::gpu_threads();
-            return std::ranges::none_of(all, [](const vkl::GpuThreadInfo& t) { return t.name == "body-test"; });
+            return std::ranges::none_of(all, [](const vkl::GpuThreadInfo& t) { return t.name == vkl::os::thread_name("body-test"); });
         }), "last reference released on its own worker: destroyed, no deadlock");
 
         // ── global worker: replace while a job handle holds the old one ──
-        auto previous = vkl::global::start_worker({ .name = "global-1" });
+        auto previous = vkl::global::start_worker("global-1");   // name as its own argument
         check.expect(previous.has_value() && !*previous, "start_worker: installed, nothing before it");
         auto job = vkl::global::submit([target](vkl::Cmd cmd) { cmd.fillBuffer(target, 0, 4, 1U); });
         check.expect(job.has_value(), "global::submit: no thread argument");
         auto old = vkl::global::start_worker({ .name = "global-2" });   // old owner handed back
-        check.expect(old.has_value() && *old && (*old)->info().name == "global-1", "exchange hands the old worker back");
+        check.expect(old.has_value() && *old && (*old)->info().name == "vkl-global-1", "exchange hands the old worker back");
         check.expect(job.has_value() && job->wait(2s).has_value(), "handle still waits on the replaced worker");
         *old = nullptr;
         job = std::unexpected{ vke::JobError::Stopped };   // drop the last reference to global-1
@@ -337,10 +350,10 @@ namespace
 
         // ── unique_thread_ptr: observed by the registry, owned by one variable ──
         auto named = [](std::string_view n) {
-            return std::ranges::any_of(vkl::gpu_threads(), [n](const vkl::GpuThreadInfo& t) { return t.name == n; });
+            return std::ranges::any_of(vkl::gpu_threads(), [n](const vkl::GpuThreadInfo& t) { return t.name == vkl::os::thread_name(n); });
         };
         {
-            auto thread = vkl::GpuThread::create_unique(vkl::global::gpu, { .name = "unique-thread" });
+            auto thread = vkl::GpuThread::create_unique(vkl::global::gpu, "unique-thread");
             check.expect(thread.has_value() && named("unique-thread"), "unique_thread_ptr: listed by the registry");
             if (!thread) return;
             check.expect((*thread)->ref_count() == 1, "registry observes: it holds no reference");

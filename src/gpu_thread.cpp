@@ -1,4 +1,5 @@
 #include <vkl/gpu_thread.hpp>
+#include <vkl/os_thread.hpp>
 #include <vkl/diagnosis.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
@@ -6,9 +7,7 @@
 #include <algorithm>
 #include <exception>
 #include <print>
-#include <pthread.h>
 #include <ranges>
-#include <unistd.h>   // gettid (glibc and Android's bionic)
 
 namespace
 {
@@ -27,7 +26,6 @@ namespace
      */
     constexpr auto poll = 1ms;
 
-    constexpr std::size_t max_thread_name = 15;   // Linux: 16 bytes with the NUL
 
     using vkl::one_time;
 
@@ -70,7 +68,7 @@ namespace vkl
     GpuThread::GpuThread(Key, ref_ptr<GpuContext> ctx, GpuThreadDesc desc, vk::UniqueCommandPool pool,
                          std::vector<vk::UniqueCommandBuffer> cmds, vk::UniqueSemaphore timeline)
         : ctx_{ std::move(ctx) }
-        , name_{ desc.name.substr(0, max_thread_name) }
+        , name_{ os::thread_name(desc.name) }
         , timeout_{ desc.gpu_timeout }
         , heartbeat_{ std::move(desc.heartbeat) }
         , pool_{ std::move(pool) }
@@ -101,8 +99,8 @@ namespace vkl
         , lost_{ false }
         , thread_{}
     {
-        if (desc.name.size() > max_thread_name)
-            APP_LOG("[gpu-thread] name '{}' cut to '{}' (Linux limit)", desc.name, name_);
+        if (name_.size() < os::thread_prefix.size() + desc.name.size() && !desc.name.starts_with(os::thread_prefix))
+            APP_LOG("[gpu-thread] name '{}' cut to '{}' (OS limit {})", desc.name, name_, os::max_thread_name);
 
         slots_.reserve(cmds.size());
         for (auto& cmd : cmds) slots_.push_back(Slot{ std::move(cmd), std::nullopt, KeepList{} });
@@ -182,7 +180,10 @@ namespace vkl
         std::unique_ptr<const GpuThread> owned{ self };
         if (std::this_thread::get_id() != self->thread_.get_id()) return;   // owned dies here, normally
 
-        std::thread{ [doomed = std::move(owned)]() mutable { doomed.reset(); } }.detach();
+        std::thread{ [doomed = std::move(owned)]() mutable {
+            os::name_current_thread(os::thread_name("reaper"));
+            doomed.reset();
+        } }.detach();
     }
 
     /** Hands the new body to the worker; it swaps between passes and drops the old one there. */
@@ -305,8 +306,8 @@ namespace vkl
      */
     void GpuThread::run(const std::stop_token& stop)
     {
-        pthread_setname_np(pthread_self(), name_.c_str());
-        tid_.store(static_cast<int>(::gettid()), std::memory_order_relaxed);
+        os::name_current_thread(name_);   // "vkl-...": all of vkl's threads sort together in a debugger
+        tid_.store(static_cast<int>(os::current_thread_id()), std::memory_order_relaxed);
         state_.store(vke::GpuThreadState::Idle, std::memory_order_relaxed);
 
         while (!stop.stop_requested() && !lost_)
