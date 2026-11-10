@@ -2,11 +2,12 @@
 
 namespace vkl
 {
-    ImageState::ImageState(vk::Image image, vk::Extent2D extent, vk::Format format, vke::Use initial) noexcept
+    ImageState::ImageState(vk::Image image, vk::Extent2D extent, vk::Format format, vke::Use initial, std::uint32_t mips) noexcept
         : image_{ image }
         , extent_{ extent }
         , format_{ format }
         , current_{ initial }
+        , mips_{ mips }
     {
     }
 
@@ -20,7 +21,7 @@ namespace vkl
         const std::optional<Transition> t = barrier(current_, next);
         current_ = next;
         if (!t) return false;
-        transition(cmd, image_, *t);
+        transition(cmd, image_, *t, mips_);
         return true;
     }
 

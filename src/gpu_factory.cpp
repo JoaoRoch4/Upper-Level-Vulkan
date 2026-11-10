@@ -292,7 +292,15 @@ namespace vkl
         if (present_) device_extensions.push_back(name(Ext::Swapchain));
         if (shader_objects) device_extensions.push_back(name(Ext::ShaderObject));
 
+        // Compressed texture families the GPU samples (TextureFactory's KTX2 path): on when present, nothing needs them
+        const vk::PhysicalDeviceFeatures supported = best->gpu.getFeatures();
+        vk::PhysicalDeviceFeatures core{};
+        core.textureCompressionBC       = supported.textureCompressionBC;
+        core.textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR;
+        core.textureCompressionETC2     = supported.textureCompressionETC2;
+
         vk::DeviceCreateInfo device_info{ {}, queue_info };
+        device_info.setPEnabledFeatures(&core);   // allowed next to the Vulkan12/13 structs (not next to Features2)
         // Only chain what the GPU knows; 1.2 is the floor (to_api rejects older)
         if (best->api >= vke::Api::v1_3) device_info.setPNext(&features13);
         else device_info.setPNext(&features12);

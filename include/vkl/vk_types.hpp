@@ -72,9 +72,10 @@ namespace vkl
     /** Image request: 2D, one mip, one layer, device-local. */
     struct VKL_REFLECT ImageDesc
     {
-        vk::Extent2D        extent{};                              ///< Width x height in texels, one mip, one layer
+        vk::Extent2D        extent{};                              ///< Width x height in texels of mip 0, one layer
         vk::Format          format{ vk::Format::eR8G8B8A8Srgb };  ///< sRGB by default: textures are color
         vk::ImageUsageFlags usage{};                              ///< Every way the image will be used
         std::string_view    name{};                               ///< Debug name; ignored in Release
+        std::uint32_t       mips{ 1 };                            ///< Mip levels; they share one tracked Use
     };
 }

@@ -19,6 +19,7 @@ option(VKL_REFLECT "Readable introspection example with reflect-cpp (from vcpkg)
 # Optional libraries, each a feature of vcpkg.json (python build.py --features profile,...).
 # find_package also finds them installed on the system, without vcpkg (CMAKE_PREFIX_PATH)
 option(VKL_PROFILE "Tracy zones: CPU, GPU timelines, frame marks (vkl/profile.hpp)" OFF)
+option(VKL_KTX "KTX2 textures in TextureFactory: mips, BC7/ASTC, Basis transcoding (libktx)" OFF)
 # vkc: shader files and compilers. Heavy to build (SPIRV-Tools), and Android never runs Vulkan here
 if(ANDROID)
     set(vkl_vkc_default OFF)
@@ -138,6 +139,15 @@ if(VKL_PROFILE)
     # PUBLIC: profile.hpp includes Tracy, and every consumer must agree on VKL_PROFILE (the types change size)
     target_link_libraries(vkl PUBLIC Tracy::TracyClient)
     target_compile_definitions(vkl PUBLIC VKL_PROFILE)
+endif()
+
+if(VKL_KTX)
+    find_package(Ktx CONFIG REQUIRED)   # vcpkg port "ktx": KTX::ktx (read, write, Basis transcoder)
+    target_sources(vkl PRIVATE src/texture_ktx.cpp)
+    # Its macros (ktxTexture_Destroy...) stay in that one file; private: no public header sees libktx
+    set_source_files_properties(src/texture_ktx.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+    target_link_libraries(vkl PRIVATE KTX::ktx)
+    target_compile_definitions(vkl PRIVATE VKL_KTX)
 endif()
 
 # Third-party sources: no warnings (not our code), no PCH (its includes would change

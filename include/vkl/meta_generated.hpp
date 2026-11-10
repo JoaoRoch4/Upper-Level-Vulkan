@@ -147,7 +147,7 @@ namespace vkl::meta
     };
 
     template <>
-    inline constexpr auto enum_info<vke::TextureError> = EnumInfo<vke::TextureError, 5>{
+    inline constexpr auto enum_info<vke::TextureError> = EnumInfo<vke::TextureError, 6>{
         "vke::TextureError", "",
         { {
             { vke::TextureError::DecodeFailed, "DecodeFailed", "" },
@@ -155,6 +155,7 @@ namespace vkl::meta
             { vke::TextureError::AllocFailed, "AllocFailed", "" },
             { vke::TextureError::UploadFailed, "UploadFailed", "" },
             { vke::TextureError::ViewFailed, "ViewFailed", "" },
+            { vke::TextureError::Unsupported, "Unsupported", "A KTX2 this build (no \"ktx\" feature) or this GPU can't use" },
         } },
     };
 
@@ -246,10 +247,11 @@ namespace vkl::meta
     inline constexpr auto struct_info<vkl::ImageDesc> = StructInfo{
         "vkl::ImageDesc", "Image request: 2D, one mip, one layer, device-local.",
         std::tuple{
-            Field{ "extent", &vkl::ImageDesc::extent, "vk::Extent2D", "{}", "Width x height in texels, one mip, one layer" },
+            Field{ "extent", &vkl::ImageDesc::extent, "vk::Extent2D", "{}", "Width x height in texels of mip 0, one layer" },
             Field{ "format", &vkl::ImageDesc::format, "vk::Format", "{ vk::Format::eR8G8B8A8Srgb }", "sRGB by default: textures are color" },
             Field{ "usage", &vkl::ImageDesc::usage, "vk::ImageUsageFlags", "{}", "Every way the image will be used" },
             Field{ "name", &vkl::ImageDesc::name, "std::string_view", "{}", "Debug name; ignored in Release" },
+            Field{ "mips", &vkl::ImageDesc::mips, "std::uint32_t", "{ 1 }", "Mip levels; they share one tracked Use" },
         },
     };
 

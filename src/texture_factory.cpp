@@ -6,6 +6,10 @@
 #include <vkl/make.hpp>
 #include <vkl/profile.hpp>
 #include <vkl/vk_names.hpp>
+#if defined(VKL_KTX)
+    #include "texture_ktx.hpp"   // libktx stays out of every public header
+#endif
+#include <algorithm>
 #include <cstring>
 #include <stb_image.h>   // declarations only; the implementation lives in stb_impl.cpp
 
@@ -51,6 +55,7 @@ namespace vkl
         -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
     {
         const profile::Zone zone{ "texture load" };
+        if (path.extension() == ".ktx2") return load_ktx2(path);   // the file names its own format and color space
         int width{ 0 };
         int height{ 0 };
         int channels{ 0 };   // original channel count, ignored since we force RGBA
@@ -84,63 +89,98 @@ namespace vkl
                                    * static_cast<vk::DeviceSize>(extent.height) * 4U;
         if (pixels.size() != bytes) return std::unexpected{ vke::TextureError::BadSize };
 
+        auto staging = stage(std::as_bytes(pixels));
+        if (!staging) return std::unexpected{ staging.error() };
+
+        const vk::Format format = space == vke::ColorSpace::Srgb ? vk::Format::eR8G8B8A8Srgb
+                                                                 : vk::Format::eR8G8B8A8Unorm;
+        const vk::BufferImageCopy region{
+            0, 0, 0,       // buffer offset, row length, height: 0 = tightly packed
+            color_layer,   // mip 0, layer 0, 1 layer
+            { 0, 0, 0 },
+            { extent.width, extent.height, 1 },
+        };
+        return finish(**staging, { .extent = extent, .format = format, .name = label }, std::span{ &region, 1 });
+    }   // staging released here: the fence wait guarantees the GPU is done with it
+
+    /** Host-visible copy source holding exactly these bytes. */
+    auto TextureFactory::stage(std::span<const std::byte> bytes) -> std::expected<ref_ptr<GpuBuffer>, vke::TextureError>
+    {
         auto staging = alloc_->create_buffer({
-            .size   = bytes,
+            .size   = bytes.size(),
             .usage  = BufferUsage::eTransferSrc,
             .memory = vke::Memory::Upload,
             .name   = "texture staging",
         });
         if (!staging) return std::unexpected{ vke::TextureError::AllocFailed };
+        std::ranges::copy(bytes, (*staging)->mapped().begin());
+        return std::move(*staging);
+    }
 
-        // uint8 -> std::byte span: memcpy avoids an element-wise conversion
-        std::memcpy((*staging)->mapped().data(), pixels.data(), pixels.size());
-
-        const vk::Format format = space == vke::ColorSpace::Srgb ? vk::Format::eR8G8B8A8Srgb
-                                                                 : vk::Format::eR8G8B8A8Unorm;
-        auto image = alloc_->create_image({
-            .extent = extent,
-            .format = format,
-            // copied into, sampled, and usable as a blit source (blit_fit)
-            .usage  = ImageUsage::eTransferDst | ImageUsage::eTransferSrc | ImageUsage::eSampled,
-            .name   = label,
-        });
+    /**
+     * The image from desc (usage set here), filled from staging region by
+     * region, resting in ShaderRead, with a view over every mip.
+     */
+    auto TextureFactory::finish(const GpuBuffer& staging, const ImageDesc& desc, std::span<const vk::BufferImageCopy> regions)
+        -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
+    {
+        ImageDesc full = desc;
+        // copied into, sampled, and usable as a blit source (blit_fit)
+        full.usage = ImageUsage::eTransferDst | ImageUsage::eTransferSrc | ImageUsage::eSampled;
+        auto image = alloc_->create_image(full);
         if (!image) return std::unexpected{ vke::TextureError::AllocFailed };
 
-        if (!upload(**staging, **image)) return std::unexpected{ vke::TextureError::UploadFailed };
+        if (!upload(staging, **image, regions)) return std::unexpected{ vke::TextureError::UploadFailed };
 
         const auto view_info = vk::ImageViewCreateInfo{}
                                    .setImage((*image)->image())
                                    .setViewType(vk::ImageViewType::e2D)
-                                   .setFormat(format)
-                                   .setSubresourceRange(color_range);
-        auto view = make(alloc_->context()->device(), view_info, "{} view", label);
+                                   .setFormat(full.format)
+                                   .setSubresourceRange(color_mips(full.mips));
+        auto view = make(alloc_->context()->device(), view_info, "{} view", full.name);
         if (!view) return std::unexpected{ vke::TextureError::ViewFailed };   // the failure is recorded for diagnose()
 
         // release(): the texture takes over the view; its destructor retires it
         return make_ref<GpuTexture>(GpuTexture::Key{}, std::move(*image), view->release());
-    }   // staging released here: the fence wait guarantees the GPU is done with it
+    }
 
     /**
      * The whole upload is just "what to record"; the pool handles submit and wait.
-     * The image's state derives both barriers: Undefined -> CopyDst -> ShaderRead,
-     * where every texture rests between frames.
+     * The image's state derives both barriers (for every mip at once):
+     * Undefined -> CopyDst -> ShaderRead, where every texture rests between frames.
      */
-    auto TextureFactory::upload(const GpuBuffer& staging, GpuImage& image) -> bool
+    auto TextureFactory::upload(const GpuBuffer& staging, GpuImage& image, std::span<const vk::BufferImageCopy> regions) -> bool
     {
         ImageState& state = image.state();
         return pool_->submit_now([&](vk::CommandBuffer cmd) {
             state.use(cmd, vke::Use::CopyDst);
-
-            const vk::Extent2D        size = state.extent();
-            const vk::BufferImageCopy region{
-                0, 0, 0,       // buffer offset, row length, height: 0 = tightly packed
-                color_layer,   // mip 0, layer 0, 1 layer
-                { 0, 0, 0 },
-                { size.width, size.height, 1 },
-            };
-            cmd.copyBufferToImage(staging.buffer(), state.image(), Layout::eCopyDst, region);
-
+            cmd.copyBufferToImage(staging.buffer(), state.image(), Layout::eCopyDst, regions);
             state.use(cmd, vke::Use::ShaderRead);
         }).has_value();
     }
+
+#if defined(VKL_KTX)
+    /** libktx reads (and transcodes) on the CPU; the upload is vkl's own: VMA, staging, barriers from the table. */
+    auto TextureFactory::load_ktx2(const std::filesystem::path& path) -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
+    {
+        auto ktx = detail::read_ktx2(path, alloc_->context()->gpu());
+        if (!ktx) return std::unexpected{ ktx.error() };
+
+        auto staging = stage(ktx->bytes);
+        if (!staging) return std::unexpected{ staging.error() };
+
+        std::string label{};
+        if constexpr (build::debug) label = path.filename().string();
+        APP_LOG("[tex] {} {}x{}, {} mip(s), {}, {} bytes", path.string(), ktx->extent.width, ktx->extent.height, ktx->mips,
+                vk::to_string(ktx->format), ktx->bytes.size());
+        return finish(**staging, { .extent = ktx->extent, .format = ktx->format, .name = label, .mips = ktx->mips }, ktx->regions);
+    }
+#else
+    auto TextureFactory::load_ktx2([[maybe_unused]] const std::filesystem::path& path)   // only the log reads it
+        -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
+    {
+        APP_LOG("[tex] {}: KTX2 needs the \"ktx\" feature (python build.py --features ktx)", path.string());
+        return std::unexpected{ vke::TextureError::Unsupported };
+    }
+#endif
 }

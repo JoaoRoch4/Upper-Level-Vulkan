@@ -19,6 +19,7 @@ namespace vke
         AllocFailed,
         UploadFailed,
         ViewFailed,
+        Unsupported,   ///< A KTX2 this build (no "ktx" feature) or this GPU can't use
     };
 
     constexpr auto to_string(TextureError e) noexcept -> std::string_view
@@ -30,6 +31,7 @@ namespace vke
             case TextureError::AllocFailed:  return "GPU allocation failed";
             case TextureError::UploadFailed: return "upload submission failed";
             case TextureError::ViewFailed:   return "image view creation failed";
+            case TextureError::Unsupported:  return "texture format not supported by this build or GPU";
         }
         std::unreachable();
     }
@@ -50,6 +52,7 @@ namespace vkl
         [[nodiscard]] auto view() const noexcept -> vk::ImageView { return view_; }
         [[nodiscard]] auto extent() const noexcept -> vk::Extent2D { return image_->state().extent(); }
         [[nodiscard]] auto format() const noexcept -> vk::Format { return image_->state().format(); }
+        [[nodiscard]] auto mips() const noexcept -> std::uint32_t { return image_->state().mips(); }
         /** Tracked state: blit_fit and use() derive barriers from it. Rests in ShaderRead. */
         [[nodiscard]] auto state() noexcept -> ImageState& { return image_->state(); }
 
@@ -63,6 +66,11 @@ namespace vkl
     public:
         [[nodiscard]] static auto create(ref_ptr<Allocator> alloc) -> std::expected<TextureFactory, vk::Result>;
 
+        /**
+         * PNG/JPEG (stb, 'space' picks sRGB or UNORM) or .ktx2 (libktx, the
+         * "ktx" feature): its own format and every mip; a Basis payload is
+         * transcoded to BC7, then ASTC 4x4, then RGBA8, whichever the GPU samples.
+         */
         [[nodiscard]] auto load(const std::filesystem::path& path, vke::ColorSpace space = vke::ColorSpace::Srgb)
             -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>;
 
@@ -73,7 +81,11 @@ namespace vkl
     private:
         TextureFactory(ref_ptr<Allocator> alloc, ref_ptr<CommandPool> pool) noexcept;
 
-        [[nodiscard]] auto upload(const GpuBuffer& staging, GpuImage& image) -> bool;
+        [[nodiscard]] auto load_ktx2(const std::filesystem::path& path) -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>;
+        [[nodiscard]] auto stage(std::span<const std::byte> bytes) -> std::expected<ref_ptr<GpuBuffer>, vke::TextureError>;
+        [[nodiscard]] auto finish(const GpuBuffer& staging, const ImageDesc& desc, std::span<const vk::BufferImageCopy> regions)
+            -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>;
+        [[nodiscard]] auto upload(const GpuBuffer& staging, GpuImage& image, std::span<const vk::BufferImageCopy> regions) -> bool;
 
         ref_ptr<Allocator>   alloc_;
         ref_ptr<CommandPool> pool_;

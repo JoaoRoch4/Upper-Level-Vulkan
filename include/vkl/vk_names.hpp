@@ -73,7 +73,23 @@ namespace vkl
     // Shared here: a copy per .cpp collides in the unity build.
     inline constexpr vk::CommandBufferBeginInfo one_time{ CmdUsage::eOneTimeSubmit };
 
-    // Whole color image, mip 0, layer 0: the only subresource this engine uses so far
+    // Whole color image, mip 0, layer 0: what most images in this engine are
     inline constexpr vk::ImageSubresourceRange  color_range{ Aspect::eColor, 0, 1, 0, 1 };
     inline constexpr vk::ImageSubresourceLayers color_layer{ Aspect::eColor, 0, 0, 1 };
+
+    /** Every mip of a one-layer color image (a KTX2 texture): barriers and views cover them all. */
+    [[nodiscard]] constexpr auto color_mips(std::uint32_t levels) noexcept -> vk::ImageSubresourceRange
+    {
+        return { Aspect::eColor, 0, levels, 0, 1 };
+    }
+
+    /** One mip of a one-layer color image: the target of one copy region. */
+    [[nodiscard]] constexpr auto color_level(std::uint32_t level) noexcept -> vk::ImageSubresourceLayers
+    {
+        return { Aspect::eColor, level, 0, 1 };
+    }
+
+    static_assert(color_mips(1) == color_range);
+    static_assert(color_level(0) == color_layer);
+    static_assert(color_mips(7).levelCount == 7U);
 }

@@ -79,6 +79,15 @@ if(CMAKE_CROSSCOMPILING)
     set_tests_properties(example_diagnosis PROPERTIES TIMEOUT 120)
 endif()
 
+# KTX2 (feature "ktx"): writes its own .ktx2 files with libktx, loads them through TextureFactory, reads every mip back
+if(VKL_KTX)
+    add_executable(vkl_example_ktx examples/ktx.cpp)
+    target_compile_options(vkl_example_ktx PRIVATE ${VKL_WARNINGS})
+    target_link_libraries(vkl_example_ktx PRIVATE vkl::vkl KTX::ktx Boost::ut)
+    add_test(NAME example_ktx COMMAND vkl_example_ktx)
+    set_tests_properties(example_ktx PROPERTIES TIMEOUT 60)
+endif()
+
 # reflect-cpp (vcpkg): prints vkl's plain structs as JSON, field names included, no hand-written printers
 if(VKL_REFLECT)
     find_package(reflectcpp CONFIG REQUIRED)

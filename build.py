@@ -44,6 +44,7 @@ EMIT_KINDS: Final[frozenset[str]] = frozenset({"ast", "ir", "asm"})
 # otherwise find_package looks on the system (CMAKE_PREFIX_PATH)
 FEATURES: Final[dict[str, str]] = {
     "profile": "VKL_PROFILE",   # Tracy
+    "ktx": "VKL_KTX",           # libktx: KTX2 textures
 }
 VCPKG_DEFAULT: Final[Path] = Path.home() / ".local" / "share" / "vcpkg"
 

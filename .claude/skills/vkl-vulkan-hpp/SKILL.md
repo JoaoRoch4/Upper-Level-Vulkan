@@ -101,6 +101,8 @@ VKL_TRY(auto fence, make(device, vk::FenceCreateInfo{ vk::FenceCreateFlagBits::e
 - leitura depois de leitura no mesmo layout: nada;
 - `src_access` mantém só os bits de escrita (`write_accesses`).
 
+**Mips dividem um estado:** `ImageDesc::mips` e `ImageState::mips()`; a barreira e a view cobrem todos (`color_mips(n)`), a cópia é por nível (`color_level(i)`). Textura sobe inteira e é amostrada inteira; estado por mip só faria sentido gerando mips na GPU.
+
 **Imagens guardam o próprio estado:** `ImageState` (handle, extent, format, uso atual). `GpuImage`, `GpuTexture::state()` e `Swapchain::state(i)` expõem a sua. Para mudar de uso: `state.use(cmd, vke::Use::X)`; a barreira sai da tabela, e `use()` devolve se gravou alguma.
 
 - Uso novo (ex: depth, storage): uma linha em `info()` + `static_assert` dos pares que importam. O `static_assert` compara com uma `Transition` já validada pela sync validation.

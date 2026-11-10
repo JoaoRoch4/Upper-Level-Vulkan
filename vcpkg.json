@@ -25,6 +25,12 @@
       "dependencies": [
         "tracy"
       ]
+    },
+    "ktx": {
+      "description": "KTX2 textures in TextureFactory: every mip, BC7/ASTC as stored, Basis transcoded for the GPU (libktx; vkl uploads it)",
+      "dependencies": [
+        "ktx"
+      ]
     }
   }
 }

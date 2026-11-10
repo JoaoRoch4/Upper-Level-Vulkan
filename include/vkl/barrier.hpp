@@ -42,11 +42,11 @@ namespace vkl
     };
 
     /**
-     * Records a raw barrier for the whole single-mip color image.
+     * Records a raw barrier for every mip of a one-layer color image.
      * Untracked: prefer ImageState::use, which derives the barrier itself.
      * Kept for tests that record a wrong barrier on purpose.
      */
-    inline void transition(vk::CommandBuffer cmd, vk::Image image, const Transition& t)
+    inline void transition(vk::CommandBuffer cmd, vk::Image image, const Transition& t, std::uint32_t mips = 1)
     {
         const auto barrier = vk::ImageMemoryBarrier2{}
                                  .setSrcStageMask(t.src_stage)
@@ -59,7 +59,7 @@ namespace vkl
                                  .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
                                  .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
                                  .setImage(image)
-                                 .setSubresourceRange(color_range);
+                                 .setSubresourceRange(color_mips(mips));   // all mips move together
         cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(barrier));
     }
 

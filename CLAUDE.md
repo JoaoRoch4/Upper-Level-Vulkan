@@ -28,7 +28,7 @@ python build.py --features profile   # bibliotecas opcionais (features do vcpkg.
 - Dependências por FetchContent em commits fixos (`CMakeLists.txt`). Offline: checkouts em `deps/` (gitignored, usado automaticamente) ou `--deps <pasta>`.
 - O `build.py` passa todas as opções a cada configure: o cache nunca guarda valor velho (o `VKL_UNITY_BATCH` já ficou preso em 0 assim).
 
-Opções CMake: `VKL_VKG` (libvkg.a, runtime GLES 3.2; ON quando há `GLES3/gl32.h`, inclusive no NDK), `VKL_VKC` (libvkc.a com vkc, vkshd e vkpipe + SPIRV-Tools e SPIRV-Reflect; OFF no Android), `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`, `VKL_UNITY`, `VKL_UNITY_BATCH` (`auto` = uma unidade por núcleo). Opcionais por `--features` (cada um é uma feature do `vcpkg.json`; sem `--vcpkg`, o `find_package` procura no sistema, `CMAKE_PREFIX_PATH`): `VKL_PROFILE` (Tracy).
+Opções CMake: `VKL_VKG` (libvkg.a, runtime GLES 3.2; ON quando há `GLES3/gl32.h`, inclusive no NDK), `VKL_VKC` (libvkc.a com vkc, vkshd e vkpipe + SPIRV-Tools e SPIRV-Reflect; OFF no Android), `VKL_BUILD_TESTS`, `VKL_BUILD_BENCH` (OFF no Android), `VKL_PCH`, `VKL_UNITY`, `VKL_UNITY_BATCH` (`auto` = uma unidade por núcleo). Opcionais por `--features` (cada um é uma feature do `vcpkg.json`; sem `--vcpkg`, o `find_package` procura no sistema, `CMAKE_PREFIX_PATH`): `VKL_PROFILE` (Tracy), `VKL_KTX` (libktx).
 
 ## Layout
 
@@ -42,6 +42,7 @@ Opções CMake: `VKL_VKG` (libvkg.a, runtime GLES 3.2; ON quando há `GLES3/gl32
 ## Peças da API
 
 - `GpuContext` (gpu_factory): instância, device, debug messenger, `DeletionQueue`.
+- Texturas KTX2 (`--features ktx`): `TextureFactory::load("x.ktx2")` lê pela libktx (só em `src/texture_ktx.cpp`, fora do unity: o `ktx.h` tem macros) e sobe pela própria vkl (VMA, staging, uma região por mip, barreiras da tabela). Formato e espaço de cor vêm do arquivo; payload Basis (ETC1S/UASTC) vira BC7, senão ASTC 4x4, senão RGBA8, o primeiro que a GPU amostra; formato que a GPU não amostra = `TextureError::Unsupported` (também sem a feature). Só 2D, uma camada, uma face. `ImageDesc::mips` + `ImageState::mips()`: todos os mips dividem um `Use` (barreira e view com `color_mips(n)`; cópia por nível com `color_level(i)`). A `GpuFactory` liga `textureCompressionBC/ASTC_LDR/ETC2` quando a GPU tem. `vkl_example_ktx`: escreve os .ktx2 com a própria libktx (RGBA8 com 7 mips, o mesmo em UASTC, um ASTC), lê cada mip de volta da GPU e compara (provado por remoção: copiar só o mip 0 reprova os dois).
 - `Allocator`/`GpuBuffer`/`GpuImage` (VMA), `GpuTexture` (PNG por stb), `Swapchain`, `FrameRing`/`Frame` (`Frame::begin` → `present() &&`).
 - Barreiras: `vke::Use` + `barrier(from, to)` constexpr; `ImageState::use(cmd, next)` rastreia o layout.
 - `GpuQueue` (`ctx->queue()`): toda submissão/present/waitIdle passa pelo mutex dele; código de terceiros que usa o handle cru (ImGui) segura `queue().lock()`.
