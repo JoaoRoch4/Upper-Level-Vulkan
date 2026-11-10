@@ -37,7 +37,7 @@ namespace vkl::meta
     };
 
     template <>
-    inline constexpr auto enum_info<vke::Ext> = EnumInfo<vke::Ext, 5>{
+    inline constexpr auto enum_info<vke::Ext> = EnumInfo<vke::Ext, 11>{
         "vke::Ext", "Extensions this engine knows. The enum is the API; the spec string is a detail.",
         { {
             { vke::Ext::Swapchain, "Swapchain", "" },
@@ -45,6 +45,12 @@ namespace vkl::meta
             { vke::Ext::LayerSettings, "LayerSettings", "" },
             { vke::Ext::ValidationFeatures, "ValidationFeatures", "" },
             { vke::Ext::ShaderObject, "ShaderObject", "VK_EXT_shader_object: draw and dispatch with shaders bound as state, no pipeline" },
+            { vke::Ext::VideoQueue, "VideoQueue", "VK_KHR_video_queue: video sessions (GpuFactory::video)" },
+            { vke::Ext::VideoDecodeQueue, "VideoDecodeQueue", "VK_KHR_video_decode_queue: decode commands on a decode queue family" },
+            { vke::Ext::VideoDecodeH264, "VideoDecodeH264", "VK_KHR_video_decode_h264" },
+            { vke::Ext::VideoDecodeH265, "VideoDecodeH265", "VK_KHR_video_decode_h265" },
+            { vke::Ext::VideoDecodeAv1, "VideoDecodeAv1", "VK_KHR_video_decode_av1" },
+            { vke::Ext::VideoMaintenance1, "VideoMaintenance1", "VK_KHR_video_maintenance1: FFmpeg uses it when present" },
         } },
     };
 

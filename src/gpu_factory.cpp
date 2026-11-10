@@ -98,6 +98,34 @@ namespace
         return std::nullopt;
     }
 
+    /** The first queue family with video decode, and the codecs it decodes. */
+    struct VideoFamily
+    {
+        std::uint32_t                   family;
+        vk::VideoCodecOperationFlagsKHR codecs;
+    };
+
+    auto find_decode_family(vk::PhysicalDevice gpu) -> std::optional<VideoFamily>
+    {
+        using Chain = vk::StructureChain<vk::QueueFamilyProperties2, vk::QueueFamilyVideoPropertiesKHR>;
+        for (std::uint32_t i = 0; const Chain& chain : gpu.getQueueFamilyProperties2<Chain>())
+        {
+            if (chain.get<vk::QueueFamilyProperties2>().queueFamilyProperties.queueFlags & vk::QueueFlagBits::eVideoDecodeKHR)
+                return VideoFamily{ i, chain.get<vk::QueueFamilyVideoPropertiesKHR>().videoCodecOperations };
+            ++i;
+        }
+        return std::nullopt;
+    }
+
+    /** C strings for C APIs, pointing into 'names' (which must not change afterwards). */
+    auto c_strings(const std::vector<std::string>& names) -> std::vector<const char*>
+    {
+        std::vector<const char*> out;
+        out.reserve(names.size());
+        for (const std::string& n : names) out.push_back(n.c_str());
+        return out;
+    }
+
     struct Candidate
     {
         vk::PhysicalDevice gpu;
@@ -128,20 +156,50 @@ namespace
 
 namespace vkl
 {
+    /**
+     * 1.2 is the floor (to_api rejects older): the 1.3 struct is chained only on
+     * a 1.3 device, and shader objects need 1.3 too.
+     */
+    FeatureChain::FeatureChain(const DeviceSetup& setup) noexcept
+        : features2{}
+        , v11{}
+        , v12{}
+        , v13{}
+        , shader_object{}
+    {
+        features2.features         = setup.core;
+        v11.samplerYcbcrConversion = setup.ycbcr ? vk::True : vk::False;
+        v12.timelineSemaphore      = vk::True;   // GpuThread tickets are timeline values
+        v13.dynamicRendering       = vk::True;   // render without VkRenderPass objects
+        v13.synchronization2       = vk::True;   // saner barrier API
+        shader_object.shaderObject = vk::True;
+
+        features2.pNext = &v11;
+        v11.pNext       = &v12;
+        if (setup.api >= vke::Api::v1_3) v12.pNext = &v13;
+        if (setup.shader_objects) v13.pNext = &shader_object;
+    }
+
     GpuContext::GpuContext(Key, vk::UniqueInstance instance, vk::UniqueDebugUtilsMessengerEXT messenger,
                            vk::PhysicalDevice gpu, vk::UniqueDevice device,
-                           vke::Api api, vke::Vendor vendor, std::uint32_t queue_family, bool shader_objects) noexcept
+                           vke::Vendor vendor, std::uint32_t queue_family, DeviceSetup setup)
         : instance_{ std::move(instance) }
         , messenger_{ std::move(messenger) }
         , gpu_{ gpu }
         , device_{ std::move(device) }
         , queue_{ device_->getQueue(queue_family, 0), queue_family }
+        // A decode family of its own got one queue at device creation; sharing the graphics family, it's queue_
+        , video_queue_{ setup.video_family && *setup.video_family != queue_family
+                            ? std::make_unique<GpuQueue>(device_->getQueue(*setup.video_family, 0), *setup.video_family)
+                            : nullptr }
         , deletion_{ device_.get(), queue_ }
         , cmd_cache_{}
-        , api_{ api }
         , vendor_{ vendor }
         , queue_family_{ queue_family }
-        , shader_objects_{ shader_objects }
+        , setup_{ std::move(setup) }
+        , instance_names_{ c_strings(setup_.instance_extensions) }
+        , device_names_{ c_strings(setup_.device_extensions) }
+        , features_{ setup_ }
     {
     }
 
@@ -159,6 +217,7 @@ namespace vkl
         , sync_validation_{ build::debug }
         , instance_exts_{}
         , present_{ false }
+        , video_{ false }
     {
     }
 
@@ -166,6 +225,7 @@ namespace vkl
     auto GpuFactory::min_api(vke::Api api) noexcept -> GpuFactory&         { min_api_ = api;             return *this; }
     auto GpuFactory::validation(bool enabled) noexcept -> GpuFactory&      { validation_ = enabled;      return *this; }
     auto GpuFactory::sync_validation(bool enabled) noexcept -> GpuFactory& { sync_validation_ = enabled; return *this; }
+    auto GpuFactory::video(bool enabled) noexcept -> GpuFactory&           { video_ = enabled;           return *this; }
 
     /** Enables window output: surface extensions on the instance, swapchain on the device. */
     auto GpuFactory::presentation(std::span<const char* const> surface_extensions) -> GpuFactory&
@@ -265,46 +325,59 @@ namespace vkl
         }
         if (!best) return std::unexpected{ vke::GpuError::NoSuitableGpu };
 
-        // Explicit count + pointer: with a lone float, overload resolution picks the raw ctor
-        // and the 1.0F silently lands in queueCount (uint32_t) instead of the priority array
-        const float priority = 1.0F;
-        const vk::DeviceQueueCreateInfo queue_info{ {}, best->queue, 1, &priority };
-
-        // Timeline semaphores (core 1.2, always supported there): GpuThread tickets are timeline values
-        vk::PhysicalDeviceVulkan12Features features12{};
-        features12.timelineSemaphore = vk::True;
-
-        vk::PhysicalDeviceVulkan13Features features13{};
-        features13.pNext            = &features12;
-        features13.dynamicRendering = vk::True;   // render without VkRenderPass objects
-        features13.synchronization2 = vk::True;   // saner barrier API
+        // ── what the device gets, decided once: the same DeviceSetup creates it and later describes it ──
+        DeviceSetup setup;
+        setup.api = best->api;
+        setup.instance_extensions.assign(extensions.begin(), extensions.end());
+        const auto [ext_result, device_exts] = best->gpu.enumerateDeviceExtensionProperties();
+        const auto has = [&](Ext e) { return ext_result == vk::Result::eSuccess && contains(device_exts, e); };
 
         // Shader objects when the GPU has them (lavapipe, NVIDIA, AMD and Intel on Mesa): vkshd::Objects needs them,
         // nothing else does, so a GPU without them still gets a device
-        const auto [ext_result, device_exts] = best->gpu.enumerateDeviceExtensionProperties();
-        const bool shader_objects = best->api >= vke::Api::v1_3 && ext_result == vk::Result::eSuccess
-                                 && contains(device_exts, Ext::ShaderObject);
-        vk::PhysicalDeviceShaderObjectFeaturesEXT shader_object_features{};
-        shader_object_features.shaderObject = vk::True;
-        if (shader_objects) features12.pNext = &shader_object_features;
-
-        std::vector<const char*> device_extensions;
-        if (present_) device_extensions.push_back(name(Ext::Swapchain));
-        if (shader_objects) device_extensions.push_back(name(Ext::ShaderObject));
+        setup.shader_objects = best->api >= vke::Api::v1_3 && has(Ext::ShaderObject);
 
         // Compressed texture families the GPU samples (TextureFactory's KTX2 path): on when present, nothing needs them
         const vk::PhysicalDeviceFeatures supported = best->gpu.getFeatures();
-        vk::PhysicalDeviceFeatures core{};
-        core.textureCompressionBC       = supported.textureCompressionBC;
-        core.textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR;
-        core.textureCompressionETC2     = supported.textureCompressionETC2;
+        setup.core.textureCompressionBC       = supported.textureCompressionBC;
+        setup.core.textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR;
+        setup.core.textureCompressionETC2     = supported.textureCompressionETC2;
 
-        vk::DeviceCreateInfo device_info{ {}, queue_info };
-        device_info.setPEnabledFeatures(&core);   // allowed next to the Vulkan12/13 structs (not next to Features2)
-        // Only chain what the GPU knows; 1.2 is the floor (to_api rejects older)
-        if (best->api >= vke::Api::v1_3) device_info.setPNext(&features13);
-        else device_info.setPNext(&features12);
-        device_info.setPEnabledExtensionNames(device_extensions);
+        std::vector<Ext> wanted;
+        if (present_) wanted.push_back(Ext::Swapchain);
+        if (setup.shader_objects) wanted.push_back(Ext::ShaderObject);
+
+        // Video decode, asked for: a decode family, its two base extensions and every codec the driver has
+        if (video_)
+        {
+            const std::optional<VideoFamily> decode = find_decode_family(best->gpu);
+            if (decode && has(Ext::VideoQueue) && has(Ext::VideoDecodeQueue))
+            {
+                setup.video_family = decode->family;
+                setup.video_codecs = decode->codecs;
+                wanted.insert(wanted.end(), { Ext::VideoQueue, Ext::VideoDecodeQueue });
+                for (const Ext codec : { Ext::VideoDecodeH264, Ext::VideoDecodeH265, Ext::VideoDecodeAv1, Ext::VideoMaintenance1 })
+                    if (has(codec)) wanted.push_back(codec);
+                // Decoded frames are YCbCr (NV12, P010): sampling them needs the conversion feature
+                const auto v11 = best->gpu.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features>();
+                setup.ycbcr    = v11.get<vk::PhysicalDeviceVulkan11Features>().samplerYcbcrConversion == vk::True;
+            }
+            else APP_LOG("[gpu] video: this GPU has no decode queue family (or no VK_KHR_video_decode_queue)");
+        }
+        for (const Ext e : wanted) setup.device_extensions.emplace_back(name(e));
+
+        // Explicit count + pointer: with a lone float, overload resolution picks the raw ctor
+        // and the 1.0F silently lands in queueCount (uint32_t) instead of the priority array
+        const float priority = 1.0F;
+        std::vector<vk::DeviceQueueCreateInfo> queues{ vk::DeviceQueueCreateInfo{ {}, best->queue, 1, &priority } };
+        if (setup.video_family && *setup.video_family != best->queue)
+            queues.emplace_back(vk::DeviceQueueCreateFlags{}, *setup.video_family, 1U, &priority);
+
+        const FeatureChain             features{ setup };
+        const std::vector<const char*> device_extensions = c_strings(setup.device_extensions);
+        const auto device_info = vk::DeviceCreateInfo{}
+                                     .setQueueCreateInfos(queues)
+                                     .setPEnabledExtensionNames(device_extensions)
+                                     .setPNext(&features.features2);   // Features2 chain: pEnabledFeatures stays null
 
         auto [dev_result, device] = best->gpu.createDeviceUnique(device_info);
         if (dev_result != vk::Result::eSuccess)
@@ -317,10 +390,13 @@ namespace vkl
         const auto props = best->gpu.getProperties();
         debug::name(*device, device->getQueue(best->queue, 0), "queue (family {})", best->queue);
         debug::name(*device, *device, "device: {}", std::string_view{ props.deviceName.data() });
-        APP_LOG("[gpu] {} | Vulkan {} | queue {}{}", std::string_view{ props.deviceName.data() },
-                version(best->api), best->queue, shader_objects ? " | shader objects" : "");
+        APP_LOG("[gpu] {} | Vulkan {} | queue {}{}{}", std::string_view{ props.deviceName.data() },
+                version(best->api), best->queue, setup.shader_objects ? " | shader objects" : "",
+                setup.video_family ? std::format(" | video decode family {} ({})", *setup.video_family,
+                                                 vk::to_string(setup.video_codecs))
+                                   : std::string{});
 
         return make_ref<GpuContext>(GpuContext::Key{}, std::move(instance), std::move(messenger), best->gpu,
-                                    std::move(device), best->api, to_vendor(props.vendorID), best->queue, shader_objects);
+                                    std::move(device), to_vendor(props.vendorID), best->queue, std::move(setup));
     }
 }

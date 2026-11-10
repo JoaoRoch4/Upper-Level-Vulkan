@@ -37,6 +37,13 @@ namespace vkl
             return std::unique_lock{ mutex_ };
         }
 
+        /**
+         * The same lock in two calls, for C callbacks that lock and unlock
+         * separately (FFmpeg's lock_queue/unlock_queue). Prefer lock().
+         */
+        VKL_NO_TSA void acquire() { mutex_.lock(); }
+        VKL_NO_TSA void release() { mutex_.unlock(); }
+
         /** The raw handle, unlocked on purpose: for code that locks with lock() itself (ImGui). */
         [[nodiscard]] VKL_NO_TSA auto handle() const noexcept -> vk::Queue { return queue_; }
         [[nodiscard]] auto family() const noexcept -> std::uint32_t { return family_; }

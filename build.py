@@ -45,6 +45,7 @@ EMIT_KINDS: Final[frozenset[str]] = frozenset({"ast", "ir", "asm"})
 FEATURES: Final[dict[str, str]] = {
     "profile": "VKL_PROFILE",   # Tracy
     "ktx": "VKL_KTX",           # libktx: KTX2 textures
+    "video": "VKL_VIDEO",       # FFmpeg on vkl's device
 }
 VCPKG_DEFAULT: Final[Path] = Path.home() / ".local" / "share" / "vcpkg"
 

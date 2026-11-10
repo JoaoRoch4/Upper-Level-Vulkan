@@ -91,6 +91,12 @@ VKL_TRY(auto fence, make(device, vk::FenceCreateInfo{ vk::FenceCreateFlagBits::e
 - `GpuTimeline` por gravador (GpuThread no worker, FrameRing): `collect(cmd)` logo após o `begin`; zona fechada antes do `end`. Zona que atravessa funções (o frame): `open_gpu_zone` → `unique_ptr`, `reset()` antes do `end`.
 - Conferir de verdade: `tracy-capture` + programa com `TRACY_NO_EXIT=1` + `tracy-csvexport` (`-g` para GPU). Bench 2 janelas: `acquire`/`present`/`frame wait` 120 em 60 quadros.
 
+## Dividir o device com outra biblioteca (FFmpeg)
+
+- O que o device tem fica num `DeviceSetup` decidido uma vez; o `FeatureChain` dele cria o device e depois o descreve (`GpuContext::features()`): as duas coisas não podem discordar.
+- Biblioteca que submete na fila crua pega o mutex do `GpuQueue`: `lock()` (RAII) ou, em callback C de duas chamadas, `acquire()`/`release()`.
+- Imagem que outra biblioteca escreveu: esperar o semáforo dela, barreira crua do layout dela (`transition` com `eAll`/`eMemoryWrite`), devolver o layout novo a ela.
+
 ## Barreiras: derivadas de uma tabela, nunca escritas à mão
 
 `barrier.hpp` tem `vke::Use` (Undefined, Acquired, CopySrc, CopyDst, BlitSrc, BlitDst, ClearDst, ShaderRead, ColorTarget, Present), `info(Use)` com layout + stage + access de cada uso, e `barrier(from, to)` constexpr que devolve `std::optional<Transition>`:

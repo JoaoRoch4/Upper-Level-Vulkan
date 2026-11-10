@@ -88,6 +88,15 @@ if(VKL_KTX)
     set_tests_properties(example_ktx PROPERTIES TIMEOUT 60)
 endif()
 
+# FFmpeg (feature "video"): FFmpeg's Vulkan device is vkl's; FFmpeg uploads, vkl reads, both submit at once
+if(VKL_VIDEO)
+    add_executable(vkl_example_ffmpeg examples/ffmpeg.cpp)
+    target_compile_options(vkl_example_ffmpeg PRIVATE ${VKL_WARNINGS})
+    target_link_libraries(vkl_example_ffmpeg PRIVATE vkl::vkl Boost::ut)   # FFmpeg comes through vkl (PUBLIC)
+    add_test(NAME example_ffmpeg COMMAND vkl_example_ffmpeg)
+    set_tests_properties(example_ffmpeg PROPERTIES TIMEOUT 60)
+endif()
+
 # reflect-cpp (vcpkg): prints vkl's plain structs as JSON, field names included, no hand-written printers
 if(VKL_REFLECT)
     find_package(reflectcpp CONFIG REQUIRED)

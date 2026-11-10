@@ -31,6 +31,19 @@
       "dependencies": [
         "ktx"
       ]
+    },
+    "video": {
+      "description": "FFmpeg on vkl's own device (vkl/ffmpeg.hpp): Vulkan Video decode of H.264, HEVC and AV1 into vkl's images",
+      "dependencies": [
+        {
+          "name": "ffmpeg",
+          "default-features": false,
+          "features": [
+            "avcodec",
+            "vulkan"
+          ]
+        }
+      ]
     }
   }
 }

@@ -20,6 +20,7 @@ option(VKL_REFLECT "Readable introspection example with reflect-cpp (from vcpkg)
 # find_package also finds them installed on the system, without vcpkg (CMAKE_PREFIX_PATH)
 option(VKL_PROFILE "Tracy zones: CPU, GPU timelines, frame marks (vkl/profile.hpp)" OFF)
 option(VKL_KTX "KTX2 textures in TextureFactory: mips, BC7/ASTC, Basis transcoding (libktx)" OFF)
+option(VKL_VIDEO "FFmpeg on vkl's device: vkl/ffmpeg.hpp (libavutil + libavcodec)" OFF)
 # vkc: shader files and compilers. Heavy to build (SPIRV-Tools), and Android never runs Vulkan here
 if(ANDROID)
     set(vkl_vkc_default OFF)
@@ -148,6 +149,31 @@ if(VKL_KTX)
     set_source_files_properties(src/texture_ktx.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
     target_link_libraries(vkl PRIVATE KTX::ktx)
     target_compile_definitions(vkl PRIVATE VKL_KTX)
+endif()
+
+if(VKL_VIDEO)
+    add_library(vkl_ffmpeg INTERFACE)
+    # vcpkg's FFmpeg comes with a find module: FFMPEG_INCLUDE_DIRS, FFMPEG_LIBRARIES (static dependencies included)
+    find_package(FFMPEG QUIET)
+    if(FFMPEG_FOUND)
+        target_include_directories(vkl_ffmpeg SYSTEM INTERFACE ${FFMPEG_INCLUDE_DIRS})
+        target_link_directories(vkl_ffmpeg INTERFACE ${FFMPEG_LIBRARY_DIRS})
+        target_link_libraries(vkl_ffmpeg INTERFACE ${FFMPEG_LIBRARIES})
+    else()   # the system's FFmpeg (distro packages, or a prefix in CMAKE_PREFIX_PATH), through pkg-config
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(VKL_AV REQUIRED libavcodec libavutil)
+        target_include_directories(vkl_ffmpeg SYSTEM INTERFACE ${VKL_AV_INCLUDE_DIRS})
+        # A static FFmpeg (no libavutil.so beside it) also needs its private dependencies: pkg-config --static
+        find_library(VKL_AVUTIL_SHARED NAMES libavutil.so PATHS ${VKL_AV_LIBRARY_DIRS} NO_DEFAULT_PATH)
+        if(VKL_AVUTIL_SHARED)
+            target_link_libraries(vkl_ffmpeg INTERFACE ${VKL_AV_LINK_LIBRARIES})
+        else()
+            target_link_libraries(vkl_ffmpeg INTERFACE ${VKL_AV_STATIC_LDFLAGS})
+        endif()
+    endif()
+    target_sources(vkl PRIVATE src/ffmpeg.cpp)
+    set_source_files_properties(src/ffmpeg.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)   # FFmpeg's C headers stay in that file
+    target_link_libraries(vkl PUBLIC vkl_ffmpeg)   # PUBLIC: libvkl.a is static, the final link resolves FFmpeg
 endif()
 
 # Third-party sources: no warnings (not our code), no PCH (its includes would change

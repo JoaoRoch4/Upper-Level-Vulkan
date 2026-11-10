@@ -29,6 +29,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
 ## Features
 
 - **Profiling** (optional, `python build.py --features profile`: Tracy from vcpkg): CPU zones, a GPU timeline per `GpuThread` and per `FrameRing`, and frame marks, through `vkl/profile.hpp` (no Tracy macros: the location comes from `std::source_location`). Without the feature every zone is an empty type.
+- **FFmpeg on the same device** (optional, `--features video`): `vkl::ffmpeg::Device` hands FFmpeg vkl's instance, device, extensions, feature chain and queue families; FFmpeg's submissions take vkl's queue lock. `GpuFactory::video(true)` adds a decode queue and the Vulkan Video extensions on GPUs that have one.
 - **Device setup**: `GpuFactory` → `GpuContext` (instance, debug messenger, device, queue, deletion queue). Validation, synchronization validation and object naming are on in Debug and RelWithDebInfo, and compiled out in Release.
 - **Memory**: `Allocator` over VMA; `GpuBuffer`, `GpuImage` (with mips) and `GpuTexture` (PNG via stb; KTX2 via libktx with `--features ktx`: every mip, BC7/ASTC as stored, Basis payloads transcoded to what the GPU samples, uploaded by vkl itself). Factories take `Desc` structs with designated initializers. `allocation_count()` and `stats_json()` expose the GPU heap.
 - **Recording**: `vkl::Cmd` *is* a `vk::CommandBuffer`, so every Vulkan-Hpp call still works. It adds `use`, `fill`, `copy`, `upload`, `to_host`, `blit_fit`, `render` (RAII render pass), `label` (debug region) and `keep(ref)`.

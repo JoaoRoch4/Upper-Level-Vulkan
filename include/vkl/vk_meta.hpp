@@ -22,6 +22,12 @@ namespace vke
         LayerSettings,
         ValidationFeatures,
         ShaderObject,   ///< VK_EXT_shader_object: draw and dispatch with shaders bound as state, no pipeline
+        VideoQueue,         ///< VK_KHR_video_queue: video sessions (GpuFactory::video)
+        VideoDecodeQueue,   ///< VK_KHR_video_decode_queue: decode commands on a decode queue family
+        VideoDecodeH264,    ///< VK_KHR_video_decode_h264
+        VideoDecodeH265,    ///< VK_KHR_video_decode_h265
+        VideoDecodeAv1,     ///< VK_KHR_video_decode_av1
+        VideoMaintenance1,  ///< VK_KHR_video_maintenance1: FFmpeg uses it when present
     };
 
     enum class Layer : std::uint8_t
@@ -112,6 +118,12 @@ namespace vkl
             // so the literal is spelled here instead of silencing the warning everywhere
             case vke::Ext::ValidationFeatures: return "VK_EXT_validation_features";
             case vke::Ext::ShaderObject:       return vk::EXTShaderObjectExtensionName;
+            case vke::Ext::VideoQueue:         return vk::KHRVideoQueueExtensionName;
+            case vke::Ext::VideoDecodeQueue:   return vk::KHRVideoDecodeQueueExtensionName;
+            case vke::Ext::VideoDecodeH264:    return vk::KHRVideoDecodeH264ExtensionName;
+            case vke::Ext::VideoDecodeH265:    return vk::KHRVideoDecodeH265ExtensionName;
+            case vke::Ext::VideoDecodeAv1:     return vk::KHRVideoDecodeAv1ExtensionName;
+            case vke::Ext::VideoMaintenance1:  return vk::KHRVideoMaintenance1ExtensionName;
         }
         std::unreachable();
     }
@@ -143,5 +155,6 @@ namespace vkl
     static_assert(is_srgb(vk::Format::eB8G8R8A8Srgb));
     static_assert(!is_srgb(vk::Format::eB8G8R8A8Unorm));
     static_assert(std::string_view{ name(vke::Ext::Swapchain) } == "VK_KHR_swapchain");
+    static_assert(std::string_view{ name(vke::Ext::VideoDecodeAv1) } == "VK_KHR_video_decode_av1");
     static_assert(ext_names<vke::Ext::Swapchain, vke::Ext::DebugUtils>.size() == 2);
 }
