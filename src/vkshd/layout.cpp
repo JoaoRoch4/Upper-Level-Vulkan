@@ -1,6 +1,6 @@
 #include <vkshd/vkshd.hpp>
-#include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
+#include <vkl/make.hpp>
 #include <algorithm>
 #include <format>
 
@@ -8,6 +8,13 @@ namespace vkshd
 {
     namespace
     {
+        /** A failed vkl::make as this module's Error: the C name comes from the Info's type. */
+        template <typename Info>
+        auto vulkan_error(vk::Result r) -> Error
+        {
+            return Error{ .kind = ErrorKind::Vulkan, .message = std::format("{}: {}", vkl::command_of<Info>, vk::to_string(r)) };
+        }
+
         /**
          * Every stage's bindings in one list. Same set + binding in two stages:
          * one entry with both stage bits, as long as type and count agree (they
@@ -77,24 +84,21 @@ namespace vkshd
             std::vector<vk::DescriptorSetLayoutBinding> entries;
             for (const Binding& b : *bindings)
                 if (b.set == set) entries.emplace_back(b.binding, b.type, b.count, b.stages);
-            auto [result, layout] = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(entries));
-            if (result != vk::Result::eSuccess)
-                return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = std::format("vkCreateDescriptorSetLayout: {}", vk::to_string(result)) } };
-            vkl::debug::name(device, *layout, "{} set {}", name, set);
-            owned.push_back(std::move(layout));
+            auto layout = vkl::make(device, vk::DescriptorSetLayoutCreateInfo{}.setBindings(entries), "{} set {}", name, set);
+            if (!layout) return std::unexpected{ vulkan_error<vk::DescriptorSetLayoutCreateInfo>(layout.error()) };
+            owned.push_back(std::move(*layout));
         }
 
         std::vector<vk::DescriptorSetLayout> sets;
         for (const auto& layout : owned) sets.push_back(*layout);
         std::vector<vk::PushConstantRange> ranges;
         if (push) ranges.emplace_back(push->stages, push->offset, push->size);
-        auto [result, pipeline_layout] = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(sets).setPushConstantRanges(ranges));
-        if (result != vk::Result::eSuccess)
-            return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = std::format("vkCreatePipelineLayout: {}", vk::to_string(result)) } };
-        vkl::debug::name(device, *pipeline_layout, "{} layout", name);
+        auto pipeline_layout = vkl::make(device, vk::PipelineLayoutCreateInfo{}.setSetLayouts(sets).setPushConstantRanges(ranges),
+                                         "{} layout", name);
+        if (!pipeline_layout) return std::unexpected{ vulkan_error<vk::PipelineLayoutCreateInfo>(pipeline_layout.error()) };
 
         for (auto& layout : owned) static_cast<void>(layout.release());   // Layout owns them now (retired in its destructor)
-        return vkl::make_ref<Layout>(Key{}, vkl::global::gpu, std::move(*bindings), push, std::move(sets), pipeline_layout.release());
+        return vkl::make_ref<Layout>(Key{}, vkl::global::gpu, std::move(*bindings), push, std::move(sets), pipeline_layout->release());
     }
 
     Layout::Layout(Key, vkl::ref_ptr<vkl::GpuContext> ctx, std::vector<Binding> bindings, std::optional<PushConstants> push,

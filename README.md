@@ -24,6 +24,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
 | Every guarded member accessed under its lock | clang `-Werror=thread-safety` with `VKL_GUARDED_BY` |
 | Ownership | intrusive `ref_ptr`, `unique_ref` / `vram_unique_ptr` / `unique_thread_ptr`, passkey constructors |
 | No macros where a template works | `vk_meta.hpp`: `c()`, `result()`, `failed()`, `vke::Ext`, `ext_names<...>`, `is_srgb` |
+| Check, report and name every created handle | `make(device, info, "name {}", i)`: the CreateInfo's type picks the call and its C name (checked against `vk.xml` at compile time); `VKL_TRY` returns the error to the caller |
 
 ## Features
 
@@ -112,7 +113,7 @@ vkl compiles in Termux with clang and libc++, and the headless test runs there. 
 include/vkl/   public API (vk_config.hpp first: volk + Vulkan-Hpp without exceptions)
 src/           implementation, PCH, unity batches
 tests/
-  headless/    79 checks without a window; deliberate errors must be caught by name
+  headless/    85 checks without a window; deliberate errors must be caught by name
   examples/    one program per feature (gpu_thread, reflect)
   meta/        static_asserts on the AST-generated descriptions
   bench/       SDL3 + Dear ImGui, N windows, --frames N for unattended runs

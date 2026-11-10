@@ -4,6 +4,7 @@
 #include <vkc/vkc.hpp>
 #include <vkl/cmd.hpp>
 #include <vkl/debug.hpp>
+#include <vkl/make.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/log.hpp>
 #include <vkl/os_process.hpp>
@@ -60,22 +61,27 @@ namespace
         std::memcpy((*buffer)->mapped().data(), values.data(), values.size() * sizeof(std::uint32_t));
 
         const vk::DescriptorSetLayoutBinding binding{ 0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute };
-        auto [r1, set_layout]  = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo{}.setBindings(binding));
-        auto [r2, layout]      = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo{}.setSetLayouts(*set_layout));
+        // Each one checked before the next uses it (a failed layout used to reach createPipelineLayout as null)
+        auto set_layout = vkl::make(device, vk::DescriptorSetLayoutCreateInfo{}.setBindings(binding), "vkc test set");
+        if (!set_layout) return false;
+        auto layout = vkl::make(device, vk::PipelineLayoutCreateInfo{}.setSetLayouts(**set_layout), "vkc test layout");
+        if (!layout) return false;
         const std::string name{ entry };
         const auto stage       = vk::PipelineShaderStageCreateInfo{}.setStage(vk::ShaderStageFlagBits::eCompute).setModule(module).setPName(name.c_str());
-        auto [r3, pipeline]    = device.createComputePipelineUnique({}, vk::ComputePipelineCreateInfo{}.setStage(stage).setLayout(*layout));
+        // Pipelines take a cache argument and come in batches: not in vkl::Create
+        auto [r3, pipeline]    = device.createComputePipelineUnique({}, vk::ComputePipelineCreateInfo{}.setStage(stage).setLayout(**layout));
+        if (r3 != vk::Result::eSuccess) return false;
         const vk::DescriptorPoolSize size{ vk::DescriptorType::eStorageBuffer, 1 };
-        auto [r4, pool]        = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo{}.setMaxSets(1).setPoolSizes(size));
-        if (r1 != vk::Result::eSuccess || r2 != vk::Result::eSuccess || r3 != vk::Result::eSuccess || r4 != vk::Result::eSuccess) return false;
-        auto [r5, sets] = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo{ *pool, *set_layout });
+        auto pool = vkl::make(device, vk::DescriptorPoolCreateInfo{}.setMaxSets(1).setPoolSizes(size), "vkc test pool");
+        if (!pool) return false;
+        auto [r5, sets] = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo{ **pool, **set_layout });
         if (r5 != vk::Result::eSuccess) return false;
         const vk::DescriptorBufferInfo whole{ (*buffer)->buffer(), 0, vk::WholeSize };
         device.updateDescriptorSets(vk::WriteDescriptorSet{ sets.front(), 0, 0, vk::DescriptorType::eStorageBuffer, {}, whole }, {});
 
         vkl::CmdBuffer cmd;
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline);
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0, sets.front(), {});
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, **layout, 0, sets.front(), {});
         cmd.dispatch((count + 63) / 64, 1, 1);
         cmd.to_host();   // shader writes -> visible to the memcpy below
         if (!std::move(cmd).run()) return false;

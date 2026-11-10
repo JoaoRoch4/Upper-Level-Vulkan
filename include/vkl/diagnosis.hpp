@@ -187,3 +187,19 @@ namespace vkl
         if constexpr (!std::is_void_v<T>) return std::move(*result);
     }
 }
+
+// ── VKL_TRY: return the error to the caller, keep the value ──
+// Propagating needs a 'return' in the caller's own body, which no function or
+// template can write, so this is a macro (same reason as APP_LOG):
+//     VKL_TRY(auto pool, make(device, info, "pool"));   // 'pool' is the value
+// On error it returns std::unexpected(error()): the caller's error type must be
+// constructible from the expression's (vk::Result in vkl). __VA_ARGS__ lets
+// the expression hold commas outside parentheses (template arguments).
+// __LINE__ names the temporary, so two VKL_TRY in one function never collide;
+// VKL_CAT has two levels so __LINE__ becomes a number before it is pasted.
+#define VKL_CAT_(a, b) a##b
+#define VKL_CAT(a, b)  VKL_CAT_(a, b)
+#define VKL_TRY(decl, ...)                                                                                     \
+    auto&& VKL_CAT(vkl_try_, __LINE__) = (__VA_ARGS__);                                                        \
+    if (!VKL_CAT(vkl_try_, __LINE__)) return std::unexpected(std::move(VKL_CAT(vkl_try_, __LINE__)).error()); \
+    decl = *std::move(VKL_CAT(vkl_try_, __LINE__))

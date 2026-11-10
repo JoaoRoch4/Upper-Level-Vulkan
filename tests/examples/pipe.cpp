@@ -7,6 +7,7 @@
 #include <vkpipe/vkpipe.hpp>
 #include <vkl/cmd.hpp>
 #include <vkl/debug.hpp>
+#include <vkl/make.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/log.hpp>
 #include <vkl/vk_names.hpp>
@@ -95,14 +96,15 @@ namespace
                                                             .memory = vke::Memory::Readback, .name = "pipe test pixels" });
         if (!image || !readback) return false;
         const vk::Device device = vkl::global::gpu->device();
-        auto [view_result, view] = device.createImageViewUnique(vk::ImageViewCreateInfo{ {}, (*image)->image(), vk::ImageViewType::e2D,
-                                                                                          vk::Format::eR8G8B8A8Unorm, {}, vkl::color_range });
-        if (view_result != vk::Result::eSuccess) return false;
+        auto view = vkl::make(device, vk::ImageViewCreateInfo{ {}, (*image)->image(), vk::ImageViewType::e2D,
+                                                               vk::Format::eR8G8B8A8Unorm, {}, vkl::color_range },
+                              "pipe test view");
+        if (!view) return false;
 
         vkl::CmdBuffer cmd;
         cmd.use((*image)->state(), vke::Use::ColorTarget);
         {
-            const auto scope = cmd.render({ .view = *view, .extent = extent, .clear = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 0.0F } });
+            const auto scope = cmd.render({ .view = **view, .extent = extent, .clear = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 0.0F } });
             if (!ok(vkpipe::use(cmd, what).viewport(extent).draw(3))) return false;
         }
         cmd.use((*image)->state(), vke::Use::CopySrc);

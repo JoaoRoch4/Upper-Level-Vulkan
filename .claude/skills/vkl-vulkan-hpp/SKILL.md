@@ -65,9 +65,24 @@ Em `vk_meta.hpp`:
 | `VK_STRUCTURE_TYPE_*` | a struct do Vulkan-Hpp (preenche `sType`) + `c()` |
 | checar `*_SRGB` à mão | `is_srgb(format)` (trait `constexpr` `vk::componentNumericFormat`) |
 
-**Ficam macro, por motivo:** a config do header em `vk_config.hpp` (precisa vir antes do include), `VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE` (define a variável, um `.cpp`), `VKAPI_ATTR`/`VKAPI_CALL` (ABI do callback), `APP_LOG` (em Release os argumentos não podem nem ser avaliados), `VMA_IMPLEMENTATION`/`STB_IMAGE_IMPLEMENTATION`.
+**Ficam macro, por motivo:** a config do header em `vk_config.hpp` (precisa vir antes do include), `VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE` (define a variável, um `.cpp`), `VKAPI_ATTR`/`VKAPI_CALL` (ABI do callback), `APP_LOG` (em Release os argumentos não podem nem ser avaliados), `VKL_TRY` (escreve um `return` no corpo de quem chama, o que nenhuma função faz), `VMA_IMPLEMENTATION`/`STB_IMAGE_IMPLEMENTATION`.
 
 Atenção: algumas constantes do Vulkan-Hpp são `[[deprecated]]` (ex: `EXTValidationFeaturesExtensionName`). Se o uso for proposital, escreva o literal com um comentário explicando; não silencie o aviso no projeto.
+
+## Criar handles: make() + VKL_TRY
+
+```cpp
+VKL_TRY(auto pool, make(device, vk::CommandPoolCreateInfo{ flags, family }, "{} pool", label));
+VKL_TRY(auto fence, make(device, vk::FenceCreateInfo{ vk::FenceCreateFlagBits::eSignaled }, "frame {} done", i));
+```
+
+- `make.hpp`: `Create<Info>` é a tabela (chamada `Unique` + nome em C); o tipo do CreateInfo escolhe a linha e o handle (`made_t<Info>`). Nenhuma string `"vkCreateX"` digitada no ponto de uso.
+- O nome em C é conferido contra `registry::commands` (`vk.xml`) num `static_assert`: digitado errado não compila.
+- `ObjectName<Args...>` = `std::format_string` + `source_location` capturado na linha do literal (argumento padrão não pode vir depois do pack). O `detail::fail` recebe essa linha: o relatório aponta quem chamou, não o `make.hpp`.
+- `std::type_identity_t<ObjectName<Args...>>`: os `Args` vêm dos argumentos, não do literal.
+- `VKL_TRY(decl, expr)` só em função cujo erro é `vk::Result`. Erro próprio (vkc, vkshd, `TextureError`): `auto x = make(...); if (!x) return ...;` e `vkl::command_of<Info>` na mensagem.
+- CreateInfo novo: uma entrada em `Create<>`. Fora do `make()`: vetores (`allocateCommandBuffers`, `createShadersEXT`) e pipelines (cache + lote).
+- Teste do caminho de erro sem estragar o device: uma `Create<FailingInfo>` que devolve `ResultValue{ eErrorOutOfDeviceMemory, {} }` (headless).
 
 ## Barreiras: derivadas de uma tabela, nunca escritas à mão
 

@@ -5,6 +5,7 @@
 #include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/log.hpp>
+#include <vkl/make.hpp>
 #include <vkl/vk_names.hpp>
 #include <algorithm>
 #include <cstring>
@@ -141,14 +142,12 @@ namespace vkl
         }
 
         // Transient: the buffer lives for one submission. Reset per pool (cheapest) on reuse
-        auto [pool_result, pool] = device.createCommandPoolUnique({ PoolFlag::eTransient, family });
-        if (failed(pool_result)) return detail::fail(pool_result, "vkCreateCommandPool");
+        VKL_TRY(auto pool, make(device, vk::CommandPoolCreateInfo{ PoolFlag::eTransient, family }, "CmdBuffer pool"));
+        // A vector, not one handle: stays outside make()
         auto [cmd_result, cmds] = device.allocateCommandBuffersUnique({ *pool, vk::CommandBufferLevel::ePrimary, 1 });
         if (failed(cmd_result)) return detail::fail(cmd_result, "vkAllocateCommandBuffers");
-        auto [fence_result, fence] = device.createFenceUnique({});
-        if (failed(fence_result)) return detail::fail(fence_result, "vkCreateFence");
+        VKL_TRY(auto fence, make(device, vk::FenceCreateInfo{}, "CmdBuffer fence"));
 
-        debug::name(device, *pool, "CmdBuffer pool");
         debug::name(device, *cmds.front(), "CmdBuffer");
         return std::make_unique<CmdSlot>(CmdSlot{ std::move(pool), std::move(cmds.front()), std::move(fence), {} });
     }

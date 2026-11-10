@@ -1,6 +1,6 @@
 #include <vkc/vkc.hpp>
-#include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
+#include <vkl/make.hpp>
 #include <format>
 
 namespace vkc::detail
@@ -25,12 +25,14 @@ namespace vkc::detail
         if (!vkl::global::gpu)
             return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = "vkl::global::gpu is not initialized", .file = spv } };
 
-        const vk::Device device = vkl::global::gpu->device();
-        auto [result, module]   = device.createShaderModuleUnique(vk::ShaderModuleCreateInfo{}.setCode(*words));
-        if (result != vk::Result::eSuccess)
-            return std::unexpected{ Error{ .kind = ErrorKind::Vulkan,
-                                           .message = std::format("vkCreateShaderModule: {}", vk::to_string(result)), .file = spv } };
-        vkl::debug::name(device, *module, "{}", spv.filename().string());   // RenderDoc shows the file it came from
-        return std::move(module);
+        // Named after the file: RenderDoc and validation messages show where it came from
+        auto module = vkl::make(vkl::global::gpu->device(), vk::ShaderModuleCreateInfo{}.setCode(*words), "{}",
+                                spv.filename().string());
+        if (!module)
+            return std::unexpected{ Error{ .kind    = ErrorKind::Vulkan,
+                                           .message = std::format("{}: {}", vkl::command_of<vk::ShaderModuleCreateInfo>,
+                                                                  vk::to_string(module.error())),
+                                           .file    = spv } };
+        return std::move(*module);
     }
 }

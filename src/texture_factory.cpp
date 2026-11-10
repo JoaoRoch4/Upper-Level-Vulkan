@@ -3,6 +3,7 @@
 #include <vkl/build.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
+#include <vkl/make.hpp>
 #include <vkl/vk_names.hpp>
 #include <cstring>
 #include <stb_image.h>   // declarations only; the implementation lives in stb_impl.cpp
@@ -110,12 +111,11 @@ namespace vkl
                                    .setViewType(vk::ImageViewType::e2D)
                                    .setFormat(format)
                                    .setSubresourceRange(color_range);
-        auto [view_result, view] = alloc_->context()->device().createImageViewUnique(view_info);
-        if (view_result != vk::Result::eSuccess) return std::unexpected{ vke::TextureError::ViewFailed };
-        debug::name(alloc_->context()->device(), *view, "{} view", label);
+        auto view = make(alloc_->context()->device(), view_info, "{} view", label);
+        if (!view) return std::unexpected{ vke::TextureError::ViewFailed };   // the failure is recorded for diagnose()
 
         // release(): the texture takes over the view; its destructor retires it
-        return make_ref<GpuTexture>(GpuTexture::Key{}, std::move(*image), view.release());
+        return make_ref<GpuTexture>(GpuTexture::Key{}, std::move(*image), view->release());
     }   // staging released here: the fence wait guarantees the GPU is done with it
 
     /**

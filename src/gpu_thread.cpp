@@ -3,6 +3,7 @@
 #include <vkl/diagnosis.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
+#include <vkl/make.hpp>
 #include <vkl/vk_names.hpp>
 #include <algorithm>
 #include <exception>
@@ -56,7 +57,7 @@ namespace
         std::vector<const vkl::GpuThread*> live VKL_GUARDED_BY(mutex);
     };
 
-    auto registry() -> Registry&
+    auto thread_registry() -> Registry&
     {
         static Registry r;
         return r;
@@ -106,8 +107,8 @@ namespace vkl
         for (auto& cmd : cmds) slots_.push_back(Slot{ std::move(cmd), std::nullopt, KeepList{} });
 
         {
-            const vkl::Lock lock{ registry().mutex };
-            registry().live.push_back(this);
+            const vkl::Lock lock{ thread_registry().mutex };
+            thread_registry().live.push_back(this);
         }
         // Started last, in the body: every member above is ready when run() begins
         thread_ = std::jthread{ [this](const std::stop_token& stop) { run(stop); } };
@@ -122,8 +123,8 @@ namespace vkl
         thread_.request_stop();   // also wakes the condition variable: its wait holds the token
         if (thread_.joinable()) thread_.join();
 
-        const vkl::Lock lock{ registry().mutex };
-        std::erase(registry().live, this);
+        const vkl::Lock lock{ thread_registry().mutex };
+        std::erase(thread_registry().live, this);
     }
 
     /**
@@ -138,9 +139,10 @@ namespace vkl
         const std::uint32_t count  = std::max(desc.in_flight, 1U);   // 0 would never run anything
 
         // Transient: buffers live for one job. ResetCommandBuffer: each slot is reset alone
-        auto [pool_result, pool] = device.createCommandPoolUnique(
-            { PoolFlag::eTransient | PoolFlag::eResetCommandBuffer, ctx->queue_family() });
-        if (failed(pool_result)) return detail::fail(pool_result, "vkCreateCommandPool");
+        const std::string_view label = desc.name;
+        VKL_TRY(auto pool, make(device,
+                                vk::CommandPoolCreateInfo{ PoolFlag::eTransient | PoolFlag::eResetCommandBuffer, ctx->queue_family() },
+                                "{} pool", label));
 
         auto [cmd_result, cmds] = device.allocateCommandBuffersUnique(
             { *pool, vk::CommandBufferLevel::ePrimary, count });
@@ -148,12 +150,8 @@ namespace vkl
 
         // Timeline semaphore starting at 0: ticket N is done when the counter reaches N
         vk::SemaphoreTypeCreateInfo type_info{ vk::SemaphoreType::eTimeline, 0 };
-        auto [sem_result, timeline] = device.createSemaphoreUnique(vk::SemaphoreCreateInfo{}.setPNext(&type_info));
-        if (failed(sem_result)) return detail::fail(sem_result, "vkCreateSemaphore");
+        VKL_TRY(auto timeline, make(device, vk::SemaphoreCreateInfo{}.setPNext(&type_info), "{} timeline", label));
 
-        const std::string_view label = desc.name;
-        debug::name(device, *pool, "{} pool", label);
-        debug::name(device, *timeline, "{} timeline", label);
         for (std::uint32_t i = 0; const auto& cmd : cmds) debug::name(device, *cmd, "{} cmd {}", label, i++);
 
         return make_ref<GpuThread>(Key{}, std::move(ctx), std::move(desc), std::move(pool),
@@ -595,10 +593,10 @@ namespace vkl
 
     auto gpu_threads() -> std::vector<GpuThreadInfo>
     {
-        const vkl::Lock lock{ registry().mutex };
+        const vkl::Lock lock{ thread_registry().mutex };
         std::vector<GpuThreadInfo> out;
-        out.reserve(registry().live.size());
-        for (const GpuThread* t : registry().live) out.push_back(t->info());
+        out.reserve(thread_registry().live.size());
+        for (const GpuThread* t : thread_registry().live) out.push_back(t->info());
         return out;
     }
 }

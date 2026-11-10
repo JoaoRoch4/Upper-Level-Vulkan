@@ -2,6 +2,7 @@
 #include <vkl/diagnosis.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
+#include <vkl/make.hpp>
 #include <vkl/vk_names.hpp>
 #include <array>
 #include <limits>
@@ -61,18 +62,14 @@ namespace vkl
         const vk::Device    device = ctx->device();
         const std::uint32_t family = ctx->queue_family();
 
-        auto [pool_result, pool] = device.createCommandPoolUnique({ to_flags(usage), family });
-        if (failed(pool_result)) return detail::fail(pool_result, "vkCreateCommandPool");
+        const std::string_view label = vke::to_string(usage);
+        VKL_TRY(auto pool, make(device, vk::CommandPoolCreateInfo{ to_flags(usage), family }, "{} pool", label));
 
         auto [cmd_result, cmds] = device.allocateCommandBuffersUnique({ *pool, vk::CommandBufferLevel::ePrimary, 1 });
         if (failed(cmd_result)) return detail::fail(cmd_result, "vkAllocateCommandBuffers");
 
-        auto [fence_result, fence] = device.createFenceUnique({});
-        if (failed(fence_result)) return detail::fail(fence_result, "vkCreateFence");
-
-        debug::name(device, *pool, "{} pool", vke::to_string(usage));
-        debug::name(device, *cmds.front(), "{} immediate cmd", vke::to_string(usage));
-        debug::name(device, *fence, "{} immediate fence", vke::to_string(usage));
+        VKL_TRY(auto fence, make(device, vk::FenceCreateInfo{}, "{} immediate fence", label));
+        debug::name(device, *cmds.front(), "{} immediate cmd", label);
 
         return make_ref<CommandPool>(Key{}, std::move(ctx), std::move(pool), std::move(cmds.front()), std::move(fence));
     }
@@ -139,15 +136,9 @@ namespace vkl
         frames.reserve(frames_in_flight);
         for (std::uint32_t i = 0; auto& cmd : *cmds)
         {
-            auto [sem_result, semaphore] = device.createSemaphoreUnique({});
-            if (failed(sem_result)) return detail::fail(sem_result, "vkCreateSemaphore");
-
+            VKL_TRY(auto semaphore, make(device, vk::SemaphoreCreateInfo{}, "frame {} image_ready", i));
             // Signaled at birth: the first wait() on this slot returns at once
-            auto [fence_result, fence] = device.createFenceUnique({ vk::FenceCreateFlagBits::eSignaled });
-            if (failed(fence_result)) return detail::fail(fence_result, "vkCreateFence");
-
-            debug::name(device, *semaphore, "frame {} image_ready", i);
-            debug::name(device, *fence, "frame {} done", i);
+            VKL_TRY(auto fence, make(device, vk::FenceCreateInfo{ vk::FenceCreateFlagBits::eSignaled }, "frame {} done", i));
             debug::name(device, *cmd, "frame {} cmd", i);
 
             frames.push_back(FrameSlot{ std::move(semaphore), std::move(fence), std::move(cmd), std::nullopt, KeepList{} });

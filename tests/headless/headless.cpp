@@ -10,6 +10,7 @@
 #include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/gpu_thread.hpp>
+#include <vkl/make.hpp>
 #include <vkl/os_thread.hpp>
 #include <vkl/cmd.hpp>
 #include <vkl/texture_factory.hpp>
@@ -28,6 +29,10 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <expected>
+#include <source_location>
+#include <string_view>
+#include <type_traits>
 
 namespace
 {
@@ -378,6 +383,52 @@ namespace
         check.expect(errors() == before, "unique owners: zero validation errors");
     }
 
+    struct FailingInfo {};
+}
+
+/** Fails like a driver out of memory would: make()'s error path, without hurting the real device. */
+template <>
+struct vkl::Create<FailingInfo>
+{
+    static constexpr std::string_view command = "vkCreateFence";
+    static auto call(vk::Device, const FailingInfo&) { return vk::ResultValue<vk::UniqueFence>{ vk::Result::eErrorOutOfDeviceMemory, {} }; }
+};
+
+namespace
+{
+    /** First VKL_TRY keeps its value, the second returns the error: the 'return 1' is never reached. */
+    auto try_twice(vk::Device device) -> std::expected<int, vk::Result>
+    {
+        VKL_TRY(auto fence, vkl::make(device, vk::FenceCreateInfo{}, "VKL_TRY fence"));
+        static_cast<void>(fence);
+        VKL_TRY(auto never, vkl::make(device, FailingInfo{}, "never created"));
+        static_cast<void>(never);
+        return 1;
+    }
+
+    /** make(): handle type from the Info, failure recorded at the caller's line, VKL_TRY propagation. */
+    auto run_make(Checker& check) -> void
+    {
+        const vk::Device    device = vkl::global::gpu->device();
+        const std::uint32_t before = errors();
+
+        auto fence = vkl::make(device, vk::FenceCreateInfo{ vk::FenceCreateFlagBits::eSignaled }, "make test fence {}", 1);
+        static_assert(std::is_same_v<decltype(fence)::value_type, vk::UniqueFence>, "the Info's type picks the handle");
+        check.expect(fence.has_value() && device.getFenceStatus(**fence) == vk::Result::eSuccess, "make: signaled fence, owned by a Unique handle");
+
+        const std::uint32_t line   = std::source_location::current().line() + 1;
+        const auto          broken = vkl::make(device, FailingInfo{}, "never named");
+        const auto          last   = vkl::detail::last_failure();
+        check.expect(!broken && broken.error() == vk::Result::eErrorOutOfDeviceMemory, "make: the call's error comes back");
+        check.expect(last.has_value() && last->command == "vkCreateFence" && last->where.line() == line
+                         && std::string_view{ last->where.file_name() }.ends_with("headless.cpp"),
+                     std::format("make: failure recorded at the caller's line ({}), C name from the type", line));
+
+        const auto tried = try_twice(device);
+        check.expect(!tried && tried.error() == vk::Result::eErrorOutOfDeviceMemory, "VKL_TRY: value kept, error returned to the caller");
+        check.expect(errors() == before, "make/VKL_TRY: zero validation errors");
+    }
+
     auto run(Checker& check) -> void
     {
         auto ctx = vkl::global::init(vkl::GpuFactory{}.app_name("vkl headless"));
@@ -578,6 +629,7 @@ namespace
         run_gpu_thread(check);
         run_cmd_api(check);
         run_unique(check);
+        run_make(check);
 
         // Last references go: the device is destroyed now, with the messenger still alive.
         // Anything that leaked would be reported by vkDestroyDevice as a validation error.

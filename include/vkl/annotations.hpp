@@ -1,9 +1,10 @@
 #pragma once
 
 // Attributes only clang understands, as macros: an attribute GCC doesn't know
-// is a -Wattributes warning, and these must vanish there. They are the one
-// kind of macro vkl keeps on purpose (the attribute has to sit in the
-// declaration itself, where no template or constexpr can reach).
+// is a -Wattributes warning, and these must vanish there. Macros vkl keeps on
+// purpose are these (the attribute has to sit in the declaration itself, where
+// no template or constexpr can reach), APP_LOG and VKL_TRY (diagnosis.hpp: it
+// writes a 'return' in the caller's body).
 
 #if defined(__clang__)
     #define VKL_TSA(x) __attribute__((x))

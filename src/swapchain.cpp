@@ -2,6 +2,7 @@
 #include <vkl/diagnosis.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
+#include <vkl/make.hpp>
 #include <vkl/vk_names.hpp>
 #include <algorithm>
 #include <array>
@@ -192,14 +193,12 @@ namespace vkl
                               .setClipped(vk::True)                                    // skip pixels hidden by other windows
                               .setOldSwapchain(swapchain_.get());                      // driver can reuse memory on resize
 
-        auto [sc_result, new_swapchain] = device.createSwapchainKHRUnique(info);
-        if (failed(sc_result)) return detail::fail(sc_result, "vkCreateSwapchainKHR");
+        VKL_TRY(auto new_swapchain, make(device, info, "swapchain {}x{}", extent.width, extent.height));
 
         // Old views and semaphores belong to the old images: drop them before the old swapchain dies
         present_ready_.clear();
         views_.clear();
         swapchain_ = std::move(new_swapchain);   // the previous swapchain is destroyed here
-        debug::name(device, *swapchain_, "swapchain {}x{}", extent.width, extent.height);
 
         auto [img_result, images] = device.getSwapchainImagesKHR(*swapchain_);
         if (failed(img_result)) return detail::fail(img_result, "vkGetSwapchainImagesKHR");
@@ -216,15 +215,9 @@ namespace vkl
                                        .setViewType(vk::ImageViewType::e2D)
                                        .setFormat(format.format)
                                        .setSubresourceRange(vkl::color_range);
-            auto [view_result, view] = device.createImageViewUnique(view_info);
-            if (failed(view_result)) return detail::fail(view_result, "vkCreateImageView");
-
-            auto [sem_result, semaphore] = device.createSemaphoreUnique({});
-            if (failed(sem_result)) return detail::fail(sem_result, "vkCreateSemaphore");
-
-            debug::name(device, image, "swapchain image {}", i);
-            debug::name(device, *view, "swapchain view {}", i);
-            debug::name(device, *semaphore, "present_ready {}", i);
+            VKL_TRY(auto view, make(device, view_info, "swapchain view {}", i));
+            VKL_TRY(auto semaphore, make(device, vk::SemaphoreCreateInfo{}, "present_ready {}", i));
+            debug::name(device, image, "swapchain image {}", i);   // owned by the swapchain: named, not created
 
             views_.push_back(std::move(view));
             present_ready_.push_back(std::move(semaphore));
