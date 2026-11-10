@@ -1,0 +1,257 @@
+#include "gl.hpp"
+#include <algorithm>
+#include <cstring>
+#include <format>
+
+namespace vkg
+{
+    using detail::gl;
+
+    namespace
+    {
+        /** Restores a framebuffer binding at end of scope: inside Qt's render node, Qt's FBO must stay bound. */
+        class FramebufferScope
+        {
+        public:
+            explicit FramebufferScope(GLenum which) : which_{ which }, previous_{ 0 }
+            {
+                gl().GetIntegerv(which == GL_READ_FRAMEBUFFER ? GL_READ_FRAMEBUFFER_BINDING : GL_DRAW_FRAMEBUFFER_BINDING, &previous_);
+            }
+            ~FramebufferScope() { gl().BindFramebuffer(which_, static_cast<GLuint>(previous_)); }
+            FramebufferScope(const FramebufferScope&)                    = delete;
+            auto operator=(const FramebufferScope&) -> FramebufferScope& = delete;
+
+        private:
+            GLenum which_;
+            GLint  previous_;
+        };
+
+        auto not_ready() -> Error { return Error{ .kind = ErrorKind::Missing, .message = "vkg::init() first, with the GL context current" }; }
+    }
+
+    // ───────────── Buffer ─────────────
+
+    /** Uploads go through GL_COPY_WRITE_BUFFER: the targets Qt uses (array, element) are left alone. */
+    auto Buffer::create(const Desc& desc) -> Result<Buffer>
+    {
+        if (!ready()) return std::unexpected{ not_ready() };
+        if (desc.size == 0) return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = "Buffer of 0 bytes" } };
+        GLuint id = 0;
+        gl().GenBuffers(1, &id);
+        gl().BindBuffer(GL_COPY_WRITE_BUFFER, id);
+        const GLenum hint = desc.usage == Usage::readback ? GL_STREAM_READ : GL_DYNAMIC_DRAW;
+        gl().BufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(desc.size), desc.data.empty() ? nullptr : desc.data.data(), hint);
+        gl().BindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        if (const GLenum e = gl().GetError(); e != GL_NO_ERROR)
+        {
+            gl().DeleteBuffers(1, &id);
+            return std::unexpected{ Error{ .kind = ErrorKind::Limit, .message = std::format("glBufferData({} bytes): GL error 0x{:04x}", desc.size, e) } };
+        }
+        return Buffer{ id, desc.size };
+    }
+
+    Buffer::~Buffer()
+    {
+        if (id_ != 0 && ready()) gl().DeleteBuffers(1, &id_);
+    }
+
+    Buffer::Buffer(Buffer&& other) noexcept : id_{ std::exchange(other.id_, 0) }, size_{ other.size_ } {}
+
+    auto Buffer::operator=(Buffer&& other) noexcept -> Buffer&
+    {
+        if (this != &other)
+        {
+            if (id_ != 0 && ready()) gl().DeleteBuffers(1, &id_);
+            id_   = std::exchange(other.id_, 0);
+            size_ = other.size_;
+        }
+        return *this;
+    }
+
+    void Buffer::update(std::span<const std::byte> bytes, std::size_t offset) const
+    {
+        gl().BindBuffer(GL_COPY_WRITE_BUFFER, id_);
+        gl().BufferSubData(GL_COPY_WRITE_BUFFER, static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(std::min(bytes.size(), size_ - offset)), bytes.data());
+        gl().BindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    }
+
+    auto Buffer::read() const -> std::vector<std::byte>
+    {
+        std::vector<std::byte> out(size_);
+        gl().BindBuffer(GL_COPY_READ_BUFFER, id_);
+        // Mapping waits for every command writing it: the dispatch's memory barrier made the writes visible
+        const void* mapped = gl().MapBufferRange(GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(size_), GL_MAP_READ_BIT);
+        if (mapped != nullptr) std::memcpy(out.data(), mapped, size_);
+        gl().UnmapBuffer(GL_COPY_READ_BUFFER);
+        gl().BindBuffer(GL_COPY_READ_BUFFER, 0);
+        return out;
+    }
+
+    // ───────────── Texture ─────────────
+
+    auto Texture::create(const Desc& desc) -> Result<Texture>
+    {
+        if (!ready()) return std::unexpected{ not_ready() };
+        if (!desc.pixels.empty() && desc.pixels.size() != std::size_t{ desc.width } * desc.height * 4)
+            return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("{} bytes for {}x{} RGBA8", desc.pixels.size(), desc.width, desc.height) } };
+        GLuint id = 0;
+        gl().GenTextures(1, &id);
+        gl().BindTexture(GL_TEXTURE_2D, id);
+        gl().TexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height));   // immutable: one allocation
+        if (!desc.pixels.empty())
+            gl().TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height), GL_RGBA, GL_UNSIGNED_BYTE, desc.pixels.data());
+        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl().BindTexture(GL_TEXTURE_2D, 0);
+        if (const GLenum e = gl().GetError(); e != GL_NO_ERROR)
+        {
+            gl().DeleteTextures(1, &id);
+            return std::unexpected{ Error{ .kind = ErrorKind::Limit, .message = std::format("texture {}x{}: GL error 0x{:04x}", desc.width, desc.height, e) } };
+        }
+        return Texture{ id, desc.width, desc.height, false, true };
+    }
+
+    /** External textures allow only linear/nearest filtering and clamp-to-edge (OES_EGL_image_external). */
+    auto Texture::adopt_external(GLuint id, std::uint32_t width, std::uint32_t height) -> Texture
+    {
+        gl().BindTexture(texture_external, id);
+        gl().TexParameteri(texture_external, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl().TexParameteri(texture_external, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl().TexParameteri(texture_external, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl().TexParameteri(texture_external, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl().BindTexture(texture_external, 0);
+        return Texture{ id, width, height, true, false };
+    }
+
+    Texture::~Texture()
+    {
+        if (owned_ && id_ != 0 && ready()) gl().DeleteTextures(1, &id_);
+    }
+
+    Texture::Texture(Texture&& other) noexcept
+        : id_{ std::exchange(other.id_, 0) }, width_{ other.width_ }, height_{ other.height_ }, external_{ other.external_ }, owned_{ other.owned_ }
+    {
+    }
+
+    auto Texture::operator=(Texture&& other) noexcept -> Texture&
+    {
+        if (this != &other)
+        {
+            if (owned_ && id_ != 0 && ready()) gl().DeleteTextures(1, &id_);
+            id_       = std::exchange(other.id_, 0);
+            width_    = other.width_;
+            height_   = other.height_;
+            external_ = other.external_;
+            owned_    = other.owned_;
+        }
+        return *this;
+    }
+
+    // ───────────── Target ─────────────
+
+    auto Target::create(const Texture& color) -> Result<Target>
+    {
+        if (!ready()) return std::unexpected{ not_ready() };
+        if (color.external()) return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = "an external texture can't be a render target" } };
+        const FramebufferScope keep{ GL_DRAW_FRAMEBUFFER };
+        GLuint fbo = 0;
+        gl().GenFramebuffers(1, &fbo);
+        gl().BindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        gl().FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color.id(), 0);
+        if (const GLenum status = gl().CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER); status != GL_FRAMEBUFFER_COMPLETE)
+        {
+            gl().DeleteFramebuffers(1, &fbo);
+            return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("framebuffer incomplete: 0x{:04x}", status) } };
+        }
+        return Target{ fbo, color.width(), color.height() };
+    }
+
+    Target::~Target()
+    {
+        if (fbo_ != 0 && ready()) gl().DeleteFramebuffers(1, &fbo_);
+    }
+
+    Target::Target(Target&& other) noexcept : fbo_{ std::exchange(other.fbo_, 0) }, width_{ other.width_ }, height_{ other.height_ } {}
+
+    auto Target::operator=(Target&& other) noexcept -> Target&
+    {
+        if (this != &other)
+        {
+            if (fbo_ != 0 && ready()) gl().DeleteFramebuffers(1, &fbo_);
+            fbo_    = std::exchange(other.fbo_, 0);
+            width_  = other.width_;
+            height_ = other.height_;
+        }
+        return *this;
+    }
+
+    // ───────────── Readback ─────────────
+
+    auto Readback::start(const Target& from, std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height) -> Result<Readback>
+    {
+        if (!vkg::ready()) return std::unexpected{ not_ready() };   // qualified: Readback has its own ready()
+        if (x + width > from.width() || y + height > from.height())
+            return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = "readback rectangle outside the target" } };
+        const std::size_t      bytes = std::size_t{ width } * height * 4;
+        const FramebufferScope keep{ GL_READ_FRAMEBUFFER };
+        GLuint pbo = 0;
+        gl().GenBuffers(1, &pbo);
+        gl().BindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+        gl().BufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(bytes), nullptr, GL_STREAM_READ);
+        gl().BindFramebuffer(GL_READ_FRAMEBUFFER, from.id());
+        // With a pack buffer bound, the last argument is an offset into it: the copy runs on the GPU, no wait
+        gl().ReadPixels(static_cast<GLint>(x), static_cast<GLint>(y), static_cast<GLsizei>(width), static_cast<GLsizei>(height), GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        gl().BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        const GLsync fence = gl().FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        return Readback{ pbo, fence, bytes };
+    }
+
+    Readback::~Readback()
+    {
+        if (!vkg::ready()) return;   // qualified: inside Readback, ready() is the fence check
+        if (fence_ != nullptr) gl().DeleteSync(fence_);
+        if (pbo_ != 0) gl().DeleteBuffers(1, &pbo_);
+    }
+
+    Readback::Readback(Readback&& other) noexcept
+        : pbo_{ std::exchange(other.pbo_, 0) }, fence_{ std::exchange(other.fence_, nullptr) }, bytes_{ other.bytes_ }
+    {
+    }
+
+    auto Readback::operator=(Readback&& other) noexcept -> Readback&
+    {
+        if (this != &other)
+        {
+            if (vkg::ready())   // what the destructor does, without ending this object's lifetime
+            {
+                if (fence_ != nullptr) gl().DeleteSync(fence_);
+                if (pbo_ != 0) gl().DeleteBuffers(1, &pbo_);
+            }
+            pbo_   = std::exchange(other.pbo_, 0);
+            fence_ = std::exchange(other.fence_, nullptr);
+            bytes_ = other.bytes_;
+        }
+        return *this;
+    }
+
+    auto Readback::ready() const -> bool
+    {
+        // Timeout 0 = just look. FLUSH: without it the fence may sit in a command buffer the driver hasn't sent
+        const GLenum state = gl().ClientWaitSync(fence_, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+        return state == GL_ALREADY_SIGNALED || state == GL_CONDITION_SATISFIED;
+    }
+
+    auto Readback::pixels() const -> std::vector<std::byte>
+    {
+        while (gl().ClientWaitSync(fence_, GL_SYNC_FLUSH_COMMANDS_BIT, 1'000'000'000) == GL_TIMEOUT_EXPIRED) {}   // 1 s slices
+        std::vector<std::byte> out(bytes_);
+        gl().BindBuffer(GL_PIXEL_PACK_BUFFER, pbo_);
+        const void* mapped = gl().MapBufferRange(GL_PIXEL_PACK_BUFFER, 0, static_cast<GLsizeiptr>(bytes_), GL_MAP_READ_BIT);
+        if (mapped != nullptr) std::memcpy(out.data(), mapped, bytes_);
+        gl().UnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        gl().BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        return out;
+    }
+}

@@ -59,7 +59,9 @@ if(VKL_VKC)
     vkl_fetch(spirv_tools   KhronosGroup/SPIRV-Tools   ef96ed763b43b59b33b31b362f09a02b729fa1c9 none)
     # SPIRV-Reflect (same SDK tag): one C file that reads bindings, push constants and stages out of SPIR-V
     vkl_fetch(spirv_reflect KhronosGroup/SPIRV-Reflect f3e261fda74ca81b44d1941931c6b7b5fe236d0e none)
-    FetchContent_MakeAvailable(spirv_headers spirv_tools spirv_reflect)
+    # SPIRV-Cross (same SDK tag): SPIR-V -> GLSL ES 3.20 for vkg, at build time only
+    vkl_fetch(spirv_cross KhronosGroup/SPIRV-Cross f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7 none)
+    FetchContent_MakeAvailable(spirv_headers spirv_tools spirv_reflect spirv_cross)
     # Library only: no spirv-* executables, no tests, no install, our warnings are not theirs
     set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
     set(SPIRV_SKIP_TESTS ON CACHE BOOL "" FORCE)
@@ -68,6 +70,13 @@ if(VKL_VKC)
     set(SPIRV-Headers_SOURCE_DIR ${spirv_headers_SOURCE_DIR})   # SPIRV-Tools looks for this exact name
     # EXCLUDE_FROM_ALL: only what libvkc links (SPIRV-Tools-static) gets built
     add_subdirectory(${spirv_tools_SOURCE_DIR} ${spirv_tools_BINARY_DIR} EXCLUDE_FROM_ALL SYSTEM)
+    # Only the core and the GLSL backend: no CLI, no tests, no other languages
+    foreach(option SPIRV_CROSS_CLI SPIRV_CROSS_ENABLE_TESTS SPIRV_CROSS_ENABLE_HLSL SPIRV_CROSS_ENABLE_MSL SPIRV_CROSS_ENABLE_CPP
+                   SPIRV_CROSS_ENABLE_REFLECT SPIRV_CROSS_ENABLE_C_API SPIRV_CROSS_ENABLE_UTIL)
+        set(${option} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+    add_subdirectory(${spirv_cross_SOURCE_DIR} ${spirv_cross_BINARY_DIR} EXCLUDE_FROM_ALL SYSTEM)
 endif()
 
 # Strict warnings for our C++ only (the genex keeps C++-only flags away from volk.c)
@@ -156,16 +165,34 @@ if(VKL_UNITY)
         UNITY_BUILD_BATCH_SIZE ${batch})
 endif()
 
+# ── libvkg.a: the vkpipe way on OpenGL ES 3.2 (Android's player draws with GLES through Qt) ──
+# Only the GLES headers: functions come from the caller's loader, so nothing to link (and no Vulkan, no Qt)
+find_path(VKL_GLES3_INCLUDE GLES3/gl32.h)
+if(VKL_GLES3_INCLUDE)
+    set(vkl_vkg_default ON)
+else()
+    set(vkl_vkg_default OFF)
+endif()
+option(VKL_VKG "vkg: GLES 3.2 runtime for shaders translated by vkc (libvkg.a)" ${vkl_vkg_default})
+if(VKL_VKG)
+    add_library(vkg STATIC src/vkg/gl.cpp src/vkg/objects.cpp src/vkg/program.cpp src/vkg/bound.cpp)
+    add_library(vkl::vkg ALIAS vkg)
+    target_include_directories(vkg PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
+    target_include_directories(vkg SYSTEM PUBLIC ${VKL_GLES3_INCLUDE})
+    target_compile_features(vkg PUBLIC cxx_std_23)
+    target_compile_options(vkg PRIVATE ${VKL_WARNINGS})
+endif()
+
 # ── libvkc.a: shader files, compilers and SPIR-V tools (namespace vkc), on top of libvkl ──
 if(VKL_VKC)
     # vkc (files, compilers), vkshd (shaders, reflection, shader objects), vkpipe (pipelines, binding by name)
     add_library(vkc STATIC
-        src/vkc/spirv.cpp src/vkc/tool.cpp src/vkc/build.cpp src/vkc/starter.cpp src/vkc/load.cpp
+        src/vkc/spirv.cpp src/vkc/tool.cpp src/vkc/build.cpp src/vkc/starter.cpp src/vkc/load.cpp src/vkc/gles.cpp
         src/vkshd/shader.cpp src/vkshd/layout.cpp src/vkshd/objects.cpp src/vkshd/reload.cpp
         src/vkpipe/pipeline.cpp src/vkpipe/bound.cpp src/vkpipe/cache.cpp
         ${spirv_reflect_SOURCE_DIR}/spirv_reflect.c)
     add_library(vkl::vkc ALIAS vkc)
-    target_link_libraries(vkc PUBLIC vkl PRIVATE SPIRV-Tools-static)   # SPIRV-Tools stays out of vkc's headers
+    target_link_libraries(vkc PUBLIC vkl PRIVATE SPIRV-Tools-static spirv-cross-glsl)   # both stay out of vkc's headers
     target_include_directories(vkc SYSTEM PRIVATE ${spirv_reflect_SOURCE_DIR})   # and so does SPIRV-Reflect
     target_compile_options(vkc PRIVATE ${VKL_WARNINGS})
     set_source_files_properties(${spirv_reflect_SOURCE_DIR}/spirv_reflect.c PROPERTIES COMPILE_OPTIONS "-w")
@@ -175,6 +202,10 @@ endif()
 include(GNUInstallDirs)
 install(TARGETS vkl ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/vkl DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(VKL_VKG)
+    install(TARGETS vkg ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY include/vkg DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
 if(VKL_VKC)
     install(TARGETS vkc ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(DIRECTORY include/vkc include/vkshd include/vkpipe DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

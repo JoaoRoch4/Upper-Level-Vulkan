@@ -155,6 +155,13 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 - Shader object e pipeline têm a mesma interface de gravação; o estado de raster do shader object vem do `DrawState` e é todo setado no bind.
 - Objeto que segura `vk::ShaderModule`/pipeline segura também o `GpuContext` (senão morre depois do device).
 
+## GLES (vkg)
+
+- Android desenha com GLES pelo Qt: o código de shader é o mesmo `.glsl`; `vkc::build(..., { .gles = true })` gera o `.gles` e o `vkg` o carrega. Nunca Vulkan no Android.
+- `vkg` não vê Vulkan nem Qt: as funções vêm do `getProcAddress` do contexto (`vkg::init`). Dentro do Qt, roda num `QSGRenderNode` e o `changedStates()` devolve tudo que o vkg mexe (fim do `vkg.hpp`).
+- Quadro de vídeo: `sampler2D` no fonte + `// vkg:external nome`; no Android vira `samplerExternalOES`. Textura externa é adotada (`adopt_external`), nunca apagada pelo vkg.
+- Readback no GLES é sempre `vkg::Readback` (PBO + fence, ler no quadro seguinte); `Buffer::read()` trava e é só para teste.
+
 ## Ferramentas
 
 - `build.py`: clang mais novo por padrão (`--gcc` para GCC), `compile_commands.json` linkado na raiz, `--emit ast,ir,asm` (refaz o comando exato de cada .cpp, sem unity, `-g0`), `--tidy` (configure próprio sem PCH: .pch de um clang não abre em outro clang-tidy), `--setup-vcpkg` + `vcpkg.json` (reflect-cpp, só para o exemplo).

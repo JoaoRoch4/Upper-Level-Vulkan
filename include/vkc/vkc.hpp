@@ -39,7 +39,19 @@ namespace vkc
         bool validate   = true;                ///< spirv-val every result (ValidatorDesc below)
         spirv::ValidatorDesc target{};         ///< Vulkan version, for the compiler and the validator
         std::vector<std::filesystem::path> includes{};   ///< #include folders
+        /**
+         * Also write GLSL ES 3.20 for vkg (Android's GLES path), next to the .spv:
+         * blur.comp.glsl.gles. See vkc/gles.hpp.
+         */
+        bool gles = false;
+        bool gles_highp = true;   ///< Fragment precision of the GLES output (mediump: faster on Adreno, fp16)
     };
+
+    /** Where build() puts the GLES text for a .spv: blur.comp.glsl.spv -> blur.comp.glsl.gles. */
+    [[nodiscard]] inline auto gles_of(const std::filesystem::path& spv) -> std::filesystem::path
+    {
+        return std::filesystem::path{ spv }.replace_extension(".gles");
+    }
 
     /** One source after a build. */
     struct Built

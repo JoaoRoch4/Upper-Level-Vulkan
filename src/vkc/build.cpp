@@ -1,4 +1,5 @@
 #include <vkc/vkc.hpp>
+#include <vkc/gles.hpp>
 #include <vkl/os_process.hpp>
 #include <algorithm>
 #include <format>
@@ -156,6 +157,7 @@ namespace vkc
             std::error_code error;
             std::filesystem::remove(output, error);
             std::filesystem::remove(stamp_of(output), error);
+            std::filesystem::remove(gles_of(output), error);
         }
 
         /** Which sources of a folder this build takes. */
@@ -212,8 +214,11 @@ namespace vkc
 
         const std::filesystem::path    output = output_of(source, desc);
         const std::vector<std::string> argv   = command(with, exe, *kind, source, output, stage, desc);
-        const std::string              line   = joined(argv);
-        if (up_to_date(source, output, line)) return Built{ source, output, false, {} };
+        // The stamp also records the GLES flags: turning gles on (or mediump) rebuilds
+        const std::string line = joined(argv) + (desc.gles ? std::format("\n+gles{}", desc.gles_highp ? "" : " mediump") : "");
+        std::error_code   gles_error;
+        if (up_to_date(source, output, line) && (!desc.gles || std::filesystem::exists(gles_of(output), gles_error)))
+            return Built{ source, output, false, {} };
 
         std::filesystem::create_directories(output.parent_path(), fs_error);
         auto ran = vkl::os::run_program(argv);
@@ -235,6 +240,24 @@ namespace vkc
                 forget(output);
                 valid.error().command = line;   // the command that produced the bad module
                 return std::unexpected{ std::move(valid.error()) };
+            }
+        }
+
+        if (desc.gles)
+        {
+            auto words = spirv::read(output);
+            auto text  = words ? gles::translate(*words, read_text(source), { .highp = desc.gles_highp }) : Result<std::string>{ std::unexpected{ words.error() } };
+            if (!text)
+            {
+                forget(output);
+                text.error().file = source;
+                return std::unexpected{ std::move(text.error()) };
+            }
+            std::ofstream out{ gles_of(output), std::ios::trunc };
+            if (!(out << *text).flush())
+            {
+                forget(output);
+                return std::unexpected{ Error{ .kind = ErrorKind::Io, .message = "can't write", .file = gles_of(output) } };
             }
         }
 
@@ -276,6 +299,7 @@ namespace vkc
                 if (!std::filesystem::exists(stamp_of(output), error)) continue;
                 removed += std::filesystem::remove(output, error) ? 1U : 0U;
                 std::filesystem::remove(stamp_of(output), error);
+                std::filesystem::remove(gles_of(output), error);
                 // The default "spv" folder goes too once empty (remove() only deletes empty folders)
                 if (desc.output.empty()) std::filesystem::remove(output.parent_path(), error);
             }

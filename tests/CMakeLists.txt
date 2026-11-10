@@ -39,6 +39,16 @@ if(VKL_VKC)
     add_test(NAME example_vkc COMMAND vkl_example_vkc)
     set_tests_properties(example_vkc PROPERTIES TIMEOUT 120)
 
+    # vkg: the same shaders on GLES 3.2 (EGL surfaceless here; Qt's context on the phone)
+    find_library(VKL_EGL_LIBRARY EGL)
+    if(VKL_VKG AND VKL_EGL_LIBRARY)
+        add_executable(vkl_example_gles examples/gles.cpp)
+        target_compile_options(vkl_example_gles PRIVATE ${VKL_WARNINGS})
+        target_link_libraries(vkl_example_gles PRIVATE vkl::vkc vkl::vkg ${VKL_EGL_LIBRARY})
+        add_test(NAME example_gles COMMAND vkl_example_gles)
+        set_tests_properties(example_gles PROPERTIES TIMEOUT 120)
+    endif()
+
     # vkshd + vkpipe: reflection, compute and graphics by pipeline and by shader object, hot reload, cache
     add_executable(vkl_example_pipe examples/pipe.cpp)
     target_compile_options(vkl_example_pipe PRIVATE ${VKL_WARNINGS})

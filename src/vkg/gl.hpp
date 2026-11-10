@@ -1,0 +1,72 @@
+#pragma once
+// Private to src/vkg: the GL functions vkg calls, loaded once by vkg::init.
+#include <vkg/vkg.hpp>
+
+namespace vkg::detail
+{
+    /** One pointer per GL function. Filled through the caller's loader: no libGLESv3 link, works in any context. */
+    struct Gl
+    {
+        PFNGLGETERRORPROC                 GetError{};
+        PFNGLGETINTEGERVPROC              GetIntegerv{};
+        PFNGLENABLEPROC                   Enable{};
+        PFNGLDISABLEPROC                  Disable{};
+        PFNGLBLENDFUNCPROC                BlendFunc{};
+        PFNGLCULLFACEPROC                 CullFace{};
+        PFNGLDEPTHMASKPROC                DepthMask{};
+        PFNGLVIEWPORTPROC                 Viewport{};
+        // buffers
+        PFNGLGENBUFFERSPROC               GenBuffers{};
+        PFNGLDELETEBUFFERSPROC            DeleteBuffers{};
+        PFNGLBINDBUFFERPROC               BindBuffer{};
+        PFNGLBINDBUFFERBASEPROC           BindBufferBase{};
+        PFNGLBUFFERDATAPROC               BufferData{};
+        PFNGLBUFFERSUBDATAPROC            BufferSubData{};
+        PFNGLMAPBUFFERRANGEPROC           MapBufferRange{};
+        PFNGLUNMAPBUFFERPROC              UnmapBuffer{};
+        // textures and framebuffers
+        PFNGLGENTEXTURESPROC              GenTextures{};
+        PFNGLDELETETEXTURESPROC           DeleteTextures{};
+        PFNGLBINDTEXTUREPROC              BindTexture{};
+        PFNGLACTIVETEXTUREPROC            ActiveTexture{};
+        PFNGLTEXSTORAGE2DPROC             TexStorage2D{};
+        PFNGLTEXSUBIMAGE2DPROC            TexSubImage2D{};
+        PFNGLTEXPARAMETERIPROC            TexParameteri{};
+        PFNGLGENFRAMEBUFFERSPROC          GenFramebuffers{};
+        PFNGLDELETEFRAMEBUFFERSPROC       DeleteFramebuffers{};
+        PFNGLBINDFRAMEBUFFERPROC          BindFramebuffer{};
+        PFNGLFRAMEBUFFERTEXTURE2DPROC     FramebufferTexture2D{};
+        PFNGLCHECKFRAMEBUFFERSTATUSPROC   CheckFramebufferStatus{};
+        PFNGLREADPIXELSPROC               ReadPixels{};
+        // sync
+        PFNGLFENCESYNCPROC                FenceSync{};
+        PFNGLCLIENTWAITSYNCPROC           ClientWaitSync{};
+        PFNGLDELETESYNCPROC               DeleteSync{};
+        PFNGLMEMORYBARRIERPROC            MemoryBarrier{};
+        // programs
+        PFNGLCREATESHADERPROC             CreateShader{};
+        PFNGLSHADERSOURCEPROC             ShaderSource{};
+        PFNGLCOMPILESHADERPROC            CompileShader{};
+        PFNGLGETSHADERIVPROC              GetShaderiv{};
+        PFNGLGETSHADERINFOLOGPROC         GetShaderInfoLog{};
+        PFNGLDELETESHADERPROC             DeleteShader{};
+        PFNGLCREATEPROGRAMPROC            CreateProgram{};
+        PFNGLATTACHSHADERPROC             AttachShader{};
+        PFNGLLINKPROGRAMPROC              LinkProgram{};
+        PFNGLGETPROGRAMIVPROC             GetProgramiv{};
+        PFNGLGETPROGRAMINFOLOGPROC        GetProgramInfoLog{};
+        PFNGLDELETEPROGRAMPROC            DeleteProgram{};
+        PFNGLUSEPROGRAMPROC               UseProgram{};
+        PFNGLGETUNIFORMINDICESPROC        GetUniformIndices{};
+        PFNGLGETACTIVEUNIFORMSIVPROC      GetActiveUniformsiv{};
+        // drawing and compute
+        PFNGLGENVERTEXARRAYSPROC          GenVertexArrays{};
+        PFNGLDELETEVERTEXARRAYSPROC       DeleteVertexArrays{};
+        PFNGLBINDVERTEXARRAYPROC          BindVertexArray{};
+        PFNGLDRAWARRAYSPROC               DrawArrays{};
+        PFNGLDRAWARRAYSINSTANCEDPROC      DrawArraysInstanced{};
+        PFNGLDISPATCHCOMPUTEPROC          DispatchCompute{};
+    };
+
+    [[nodiscard]] auto gl() noexcept -> const Gl&;
+}
