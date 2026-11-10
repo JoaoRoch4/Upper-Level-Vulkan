@@ -117,7 +117,7 @@ namespace vkl
         : pool_{ std::move(pool) }
         , frames_{ std::move(frames) }
         , index_{ 0 }
-        , gpu_trace_{ profile::GpuTimeline::create(*pool_->context(), "frames") }
+        , gpu_trace_{}
         , frame_zone_{}
     {
     }
@@ -147,7 +147,10 @@ namespace vkl
             ++i;
         }
         pool->context()->deletion().attach_ring();   // from now on, objects wait for their frame before dying
-        return FrameRing{ std::move(pool), std::move(frames) };
+        FrameRing ring{ std::move(pool), std::move(frames) };
+        // Here, not in the noexcept constructor: Tracy's context allocates and submits
+        ring.gpu_trace_ = profile::GpuTimeline::create(*ring.pool_->context(), "frames");
+        return ring;
     }
 
     /** Semaphores and fences may still be used by the GPU: idle before destroying them. */

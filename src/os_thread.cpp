@@ -33,7 +33,10 @@ namespace vkl::os
     void name_current_thread(std::string_view full_name) noexcept
     {
 #if defined(VKL_PROFILE)
-        tracy::SetThreadName(std::string{ full_name }.c_str());   // Tracy copies it; the full name, no 15-char limit
+        // Tracy copies it and has no 15-char limit; a fixed buffer keeps this noexcept function allocation-free
+        std::array<char, 64> tracy_name{};
+        std::ranges::copy(full_name.substr(0, tracy_name.size() - 1), tracy_name.begin());
+        tracy::SetThreadName(tracy_name.data());
 #endif
 #if defined(_WIN32)
         // Looked up at run time, not linked: MinGW-w64's headers don't declare it
