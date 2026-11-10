@@ -68,6 +68,7 @@ Opções CMake: `VKL_VKG` (libvkg.a, runtime GLES 3.2; ON quando há `GLES3/gl32
 ## Testar
 
 - Sem GPU: lavapipe + `VK_LAYER_KHRONOS_validation` (com sincronização). Qualquer mensagem de validação reprova.
+- Headless em casos do boost-ext/ut (`textures`, `deletion queue`, `two rings`, `gpu thread`, `cmd api`, `unique owners`, `make`): o contexto da GPU é criado uma vez, o device morre fora dos casos (vazamento aparece no `vkDestroyDevice`). `vkl_headless make` roda só um caso. `check.expect(cond, "texto")` imprime `[PASS]/[FAIL]` e repassa ao ut; comparação de valores com `ut::that % a == b` (na falha mostra os dois lados e a linha). O ut vem do vcpkg (`bext-ut`) quando o build usa vcpkg, senão do FetchContent fixado na mesma versão (v2.3.1), para o Termux e o offline (`deps/ut`).
 - Bench sem monitor: `tests/bench_headless.sh build/clang-debug 60 2` (Weston próprio, conferido com `weston-simple-shm`, derrubado no fim). Processo deixado em segundo plano entre turnos é encerrado pelo ambiente: nunca reaproveitar um Weston de outro comando.
 - Weston headless `--renderer=pixman` + `weston-screenshooter`. **Weston novo por sessão** e conferido antes com `weston-simple-shm` (precisa responder frame callbacks): um Weston que parou de redesenhar trava o present em FIFO para qualquer cliente (provado com `WAYLAND_DEBUG=client`: 0 `done`).
 - Introspecção: `vkl_example_reflect` (reflect-cpp) imprime structs, threads e o heap da VMA em JSON; `Allocator::stats_json()` alimenta `deps/VulkanMemoryAllocator/tools/GpuMemDumpVis`.

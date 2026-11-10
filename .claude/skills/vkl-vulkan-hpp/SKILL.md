@@ -217,7 +217,7 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 ## Verificar antes de entregar
 
 1. Build Debug **e** Release com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow` (deps como `SYSTEM`). Zero warnings no código do vkl.
-2. `tests/headless.cpp` (sem janela) no lavapipe (`mesa-vulkan-drivers` + `vulkan-validationlayers`) ou na GPU real, com `timeout` (um deadlock aparece como travamento). Cada recurso novo ganha um caso.
+2. `tests/headless/headless.cpp` (sem janela; casos do boost-ext/ut, `vkl_headless <caso>` roda um só; valores com `ut::that % a == b`) no lavapipe (`mesa-vulkan-drivers` + `vulkan-validationlayers`) ou na GPU real, com `timeout` (um deadlock aparece como travamento). Cada recurso novo ganha um caso.
 3. **A bancada de verdade:** `vkl_test --frames N` roda o autopilot (exercita tudo, inclusive soltar textura em uso) e sai com código 2 se a validação reclamar. Sem monitor: Weston headless com `--renderer=pixman` (o padrão é noop e não guarda pixels), `--debug` para o `weston-screenshooter`, `SDL_VIDEO_DRIVER=wayland`. Só a janela pega erros de swapchain/present: o headless não tem swapchain.
 4. Teste de ferramenta de debug provoca o erro de propósito e confere o contador de `debug::stats()`; o caminho limpo precisa dar zero erros com sync validation ligada.
 5. Para provar que uma barreira ou mecanismo é necessário: desligue temporariamente, rode, mostre o erro (ou o travamento) e restaure.

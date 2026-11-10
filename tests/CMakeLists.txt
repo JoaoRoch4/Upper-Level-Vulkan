@@ -4,9 +4,22 @@
 configure_file(assets/test.png ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test.png COPYONLY)
 
 # ── headless: no window; ctest runs it ──
+# ── boost-ext/ut: C++20 test framework without macros ──
+# From vcpkg (port bext-ut) when the build uses it; otherwise the same release
+# pinned here, so the headless test still builds in Termux and offline (deps/ut)
+find_package(ut CONFIG QUIET)
+if(NOT TARGET Boost::ut)
+    vkl_fetch(ut boost-ext/ut f923e6fe4b7542d75e0c4ee54ad0af6a5382a87c none)   # v2.3.1, vcpkg's version
+    FetchContent_MakeAvailable(ut)
+    add_library(vkl_ut INTERFACE)
+    target_include_directories(vkl_ut SYSTEM INTERFACE ${ut_SOURCE_DIR}/include)   # SYSTEM: vkl's warning flags stay on vkl
+    target_compile_definitions(vkl_ut INTERFACE BOOST_UT_DISABLE_MODULE)          # header, not the C++20 module
+    add_library(Boost::ut ALIAS vkl_ut)
+endif()
+
 add_executable(vkl_headless headless/headless.cpp)
 target_compile_options(vkl_headless PRIVATE ${VKL_WARNINGS})
-target_link_libraries(vkl_headless PRIVATE vkl::vkl)
+target_link_libraries(vkl_headless PRIVATE vkl::vkl Boost::ut)
 add_test(NAME headless COMMAND vkl_headless WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
 set_tests_properties(headless PROPERTIES TIMEOUT 60)   # a deadlock shows up as a timeout
 

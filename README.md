@@ -123,7 +123,7 @@ docs/          PROGRESSO.md (steps, measurements, next steps)
 
 ## Testing
 
-- **Headless**: runs on lavapipe or a real GPU with `VK_LAYER_KHRONOS_validation` and sync validation. Any validation message fails the run. The test also provokes errors on purpose (wrong layout, write-after-write) and checks each one is reported.
+- **Headless**: runs on lavapipe or a real GPU with `VK_LAYER_KHRONOS_validation` and sync validation. Any validation message fails the run. The test also provokes errors on purpose (wrong layout, write-after-write) and checks each one is reported. Each part is a [boost-ext/ut](https://github.com/boost-ext/ut) test case (no macros): `vkl_headless make` runs only that part after the shared setup, and a failed `ut::that % a == b` prints both values with its line.
 - **Bench**: `vkl_bench --frames 60 --windows 2` exercises textures, blits, deletion, GPU threads and present-mode changes, then exits with code 2 if validation complained.
 - **Proven by removal**: each synchronization mechanism (queue lock, ticket ordering, `finish_writes`, the self-release hook) was switched off once to show the exact error it prevents. The findings are listed in `CLAUDE.md`.
 

@@ -7,6 +7,9 @@
   "license": null,
   "supports": "linux",
   "builtin-baseline": "9a5dfef5d1a0438a7d24856a85bd60f309d355e9",
+  "dependencies": [
+    "bext-ut"
+  ],
   "default-features": [
     "reflect"
   ],

@@ -1,6 +1,7 @@
 // Headless smoke test: no window, no SDL.
 // Creates the GPU context, uploads a texture, then makes two deliberate mistakes
 // and checks that the validation messenger catches each one by name.
+#include <boost/ut.hpp>
 #include <vkl/barrier.hpp>
 #include <vkl/log.hpp>
 #include "../common/validation_gate.hpp"
@@ -66,15 +67,23 @@ namespace
     constexpr auto checker = make_checker();
     static_assert(checker[3] == 255 && checker[0] == 40, "first texel: opaque dark square");
 
+    namespace ut = boost::ut;
+
+    /**
+     * One check. Prints [PASS]/[FAIL] like the log always did, and reports to
+     * ut, which counts it in the current test case and, on a failure, prints
+     * the file:line and, for a 'ut::that % a == b' condition, both values.
+     */
     class Checker
     {
     public:
-        Checker() noexcept : failures_{ 0 } {}
-
-        void expect(bool ok, std::string_view what)
+        template <typename Cond>
+        void expect(const Cond& cond, std::string_view what, std::source_location where = std::source_location::current())
         {
+            const bool ok = static_cast<bool>(cond);
             vkl::println("{} {}", ok ? "[PASS]" : "[FAIL]", what);
             if (!ok) ++failures_;
+            ut::expect(cond, where) << what;
         }
 
         /** A check that can't run here; says so instead of passing or failing. */
@@ -83,7 +92,7 @@ namespace
         [[nodiscard]] auto failures() const noexcept -> int { return failures_; }
 
     private:
-        int failures_;
+        int failures_ = 0;
     };
 
     auto errors() -> std::uint32_t { return vkl::debug::stats().errors; }
@@ -193,7 +202,7 @@ namespace
         *worker = nullptr;
         check.expect(answered.load() == 64U, "destroyed with 64 queued: 64 callbacks (done or Stopped)");
         check.expect(vkl::gpu_threads().empty(), "registry empty after destruction");
-        check.expect(errors() == before, "gpu thread: zero validation errors (threading + sync)");
+        check.expect(ut::that % errors() == before, "gpu thread: zero validation errors (threading + sync)");
     }
 
     /** Tells the test when the last reference to it is gone. */
@@ -311,7 +320,7 @@ namespace
         check.expect(taken && !vkl::global::worker, "take(): ownership out, slot empty");
         taken = nullptr;
         check.expect(vkl::gpu_threads().empty(), "every worker gone");
-        check.expect(errors() == before, "cmd api: zero validation errors");
+        check.expect(ut::that % errors() == before, "cmd api: zero validation errors");
     }
 
     /** vram_unique_ptr and unique_thread_ptr: one owner, gone at the end of its scope. */
@@ -331,7 +340,7 @@ namespace
             vkl::vram_unique_ptr<vkl::GpuBuffer> moved = std::move(*buffer);
             check.expect(!*buffer && moved && moved->ref_count() == 1, "move: old owner empty, still exactly one reference");
         }
-        check.expect(alloc.allocation_count() == base, "end of scope: VMA allocation freed");
+        check.expect(ut::that % alloc.allocation_count() == base, "end of scope: VMA allocation freed");
 
         // keep(unique): ownership goes to the command buffer, dies after the GPU is done
         {
@@ -355,7 +364,7 @@ namespace
             vkl::ref_ptr<vkl::GpuImage> copy   = shared;
             check.expect(!*image && shared->ref_count() == 2, "share(): ref_ptr owners from here on");
         }
-        check.expect(alloc.allocation_count() == base, "shared image freed with its last ref_ptr");
+        check.expect(ut::that % alloc.allocation_count() == base, "shared image freed with its last ref_ptr");
 
         // ── unique_thread_ptr: observed by the registry, owned by one variable ──
         auto named = [](std::string_view n) {
@@ -380,7 +389,7 @@ namespace
             raw->assign([&owner](vkl::GpuThread&) { owner.reset(); }, 1ms);   // only the body touches 'owner' now
             check.expect(eventually([&] { return !named("self-reset"); }), "reset from its own body: destroyed, no deadlock");
         }
-        check.expect(errors() == before, "unique owners: zero validation errors");
+        check.expect(ut::that % errors() == before, "unique owners: zero validation errors");
     }
 
     struct FailingInfo {};
@@ -426,19 +435,12 @@ namespace
 
         const auto tried = try_twice(device);
         check.expect(!tried && tried.error() == vk::Result::eErrorOutOfDeviceMemory, "VKL_TRY: value kept, error returned to the caller");
-        check.expect(errors() == before, "make/VKL_TRY: zero validation errors");
+        check.expect(ut::that % errors() == before, "make/VKL_TRY: zero validation errors");
     }
 
-    auto run(Checker& check) -> void
+    /** TextureFactory, blit_fit, and two deliberate mistakes the validation layer must name. */
+    auto run_textures(Checker& check) -> void
     {
-        auto ctx = vkl::global::init(vkl::GpuFactory{}.app_name("vkl headless"));
-        check.expect(ctx.has_value(), "GPU context + VMA allocator");
-        if (!ctx)
-        {
-            vkl::println("       reason: {}", vke::to_string(ctx.error()));
-            return;
-        }
-
         {
             auto textures = vkl::TextureFactory::create(vkl::global::alloc);
             check.expect(textures.has_value(), "texture factory");
@@ -450,7 +452,7 @@ namespace
             auto png = textures->load("test.png");   // copied next to the binary by CMake
             check.expect(png.has_value() && (*png)->extent().width == 256U, "decode test.png with stb and upload");
 
-            check.expect(errors() == 0, "clean upload path: zero validation errors");
+            check.expect(ut::that % errors() == 0U, "clean upload path: zero validation errors");
             check.expect((*tex)->state().current() == vke::Use::ShaderRead, "uploaded texture rests in ShaderRead");
 
             // blit_fit: 256x256 PNG into a 160x90 target = pillarbox, 90x90 at x=35
@@ -514,8 +516,13 @@ namespace
             else Checker::skip("write-after-write hazard is reported", "no validation layer under wine");
         }   // texture, staging, pools and factory release their references here
 
+    }
+
+    /** DeletionQueue: immediate without a ring, deferred by frame fence with one, defer() outside the lock. */
+    auto run_deletion(Checker& check) -> void
+    {
         vkl::DeletionQueue& deletion = vkl::global::gpu->deletion();
-        check.expect(deletion.pending() == 0, "no ring: released objects were destroyed immediately");
+        check.expect(ut::that % deletion.pending() == std::size_t{ 0 }, "no ring: released objects were destroyed immediately");
 
         {
             const std::uint32_t before_ring = errors();
@@ -551,7 +558,7 @@ namespace
                          }),
                          "frame 0 submitted");
             *buffer = nullptr;   // last ref_ptr gone: before this change, vmaDestroyBuffer ran right here
-            check.expect(deletion.pending() == 1, "released mid-flight: buffer waits in the queue");
+            check.expect(ut::that % deletion.pending() == std::size_t{ 1 }, "released mid-flight: buffer waits in the queue");
 
             // Empty frames until the frame that could reference it has completed
             int frames_needed = 0;
@@ -560,7 +567,7 @@ namespace
                 if (!frame([](vk::CommandBuffer) {})) break;
                 ++frames_needed;
             }
-            check.expect(deletion.pending() == 0, std::format("freed after {} more frame(s)", frames_needed));
+            check.expect(ut::that % deletion.pending() == std::size_t{ 0 }, std::format("freed after {} more frame(s)", frames_needed));
 
             // defer(): an action that drops the last reference to a GPU object.
             // It must run after its frame, and outside the queue's lock: the
@@ -586,11 +593,17 @@ namespace
                 if (!frame([](vk::CommandBuffer) {})) break;
             }
             check.expect(ran && deletion.pending() == 0, "action ran, and its buffer was retired without deadlock");
-            check.expect(errors() == before_ring, "deferred destruction: zero validation errors");
+            check.expect(ut::that % errors() == before_ring, "deferred destruction: zero validation errors");
         }   // ring destroyed: detaches and flushes
 
-        check.expect(deletion.pending() == 0, "ring destroyed: queue empty, back to immediate mode");
+        check.expect(ut::that % deletion.pending() == std::size_t{ 0 }, "ring destroyed: queue empty, back to immediate mode");
 
+    }
+
+    /** Two rings (two windows): closing one keeps destruction deferred for the other. */
+    auto run_two_rings(Checker& check) -> void
+    {
+        vkl::DeletionQueue& deletion = vkl::global::gpu->deletion();
         {
             // Two rings (two windows): closing one must not switch the queue back to
             // immediate mode while the other may still have the object in flight
@@ -618,28 +631,48 @@ namespace
                          "ring b frame submitted");
             *shared = nullptr;
             ring_a.reset();   // window a closes
-            check.expect(deletion.pending() == 1, "one ring closed: the other still defers destruction");
+            check.expect(ut::that % deletion.pending() == std::size_t{ 1 }, "one ring closed: the other still defers destruction");
             for (int i = 0; i < 4 && deletion.pending() > 0; ++i)
             {
                 if (!frame_b([](vk::CommandBuffer) {})) break;
             }
-            check.expect(deletion.pending() == 0, "freed by ring b's frames");
+            check.expect(ut::that % deletion.pending() == std::size_t{ 0 }, "freed by ring b's frames");
         }
 
-        run_gpu_thread(check);
-        run_cmd_api(check);
-        run_unique(check);
-        run_make(check);
+    }
 
-        // Last references go: the device is destroyed now, with the messenger still alive.
-        // Anything that leaked would be reported by vkDestroyDevice as a validation error.
+    /**
+     * The GPU context is set up once; each part is a ut test case, so a
+     * name on the command line runs only that part (vkl_headless make).
+     * The device is destroyed last, outside the tests: anything that
+     * leaked is reported by vkDestroyDevice as a validation error.
+     */
+    auto run(Checker& check) -> void
+    {
+        auto ctx = vkl::global::init(vkl::GpuFactory{}.app_name("vkl headless"));
+        check.expect(ctx.has_value(), "GPU context + VMA allocator");
+        if (!ctx)
+        {
+            vkl::println("       reason: {}", vke::to_string(ctx.error()));
+            return;
+        }
+
+        using ut::operator""_test;
+        "textures"_test       = [&] { run_textures(check); };
+        "deletion queue"_test = [&] { run_deletion(check); };
+        "two rings"_test      = [&] { run_two_rings(check); };
+        "gpu thread"_test     = [&] { run_gpu_thread(check); };
+        "cmd api"_test        = [&] { run_cmd_api(check); };
+        "unique owners"_test  = [&] { run_unique(check); };
+        "make"_test           = [&] { run_make(check); };
+
         const std::uint32_t before_teardown = errors();
         vkl::global::shutdown();
-        check.expect(errors() == before_teardown, "clean teardown: nothing outlived the device");
+        check.expect(ut::that % errors() == before_teardown, "clean teardown: nothing outlived the device");
     }
 }
 
-auto main() -> int
+auto main(int argc, const char** argv) -> int
 {
     if constexpr (!vkl::build::debug)
     {
@@ -647,11 +680,15 @@ auto main() -> int
         return 0;
     }
 
+    // One argument = a test name (or ut pattern): runs only that part, after the shared setup
+    if (argc > 1) ut::cfg<ut::override> = { .filter = argv[1] };
+
     Checker check;
     run(check);
 
     const auto stats = vkl::debug::stats();
     vkl::println("\n{} failure(s) | validation messages: {} errors, {} warnings",
                  check.failures(), stats.errors, stats.warnings);
-    return check.failures() == 0 ? 0 : 1;
+    const bool failed = ut::cfg<ut::override>.run({ .report_errors = true });   // ut's summary: test cases and asserts
+    return failed || check.failures() != 0 ? 1 : 0;
 }

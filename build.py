@@ -322,6 +322,7 @@ def deps_overrides(deps: Path) -> list[str]:
         "SPIRV_CROSS": "SPIRV-Cross",
         "IMGUI": "imgui",
         "SDL3": "SDL",
+        "UT": "ut",
     }
     return [
         f"-DFETCHCONTENT_SOURCE_DIR_{name}={deps / folder}"
