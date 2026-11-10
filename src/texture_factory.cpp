@@ -4,6 +4,7 @@
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
 #include <vkl/make.hpp>
+#include <vkl/profile.hpp>
 #include <vkl/vk_names.hpp>
 #include <cstring>
 #include <stb_image.h>   // declarations only; the implementation lives in stb_impl.cpp
@@ -49,6 +50,7 @@ namespace vkl
     auto TextureFactory::load(const std::filesystem::path& path, vke::ColorSpace space)
         -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
     {
+        const profile::Zone zone{ "texture load" };
         int width{ 0 };
         int height{ 0 };
         int channels{ 0 };   // original channel count, ignored since we force RGBA

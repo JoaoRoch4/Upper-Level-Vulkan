@@ -1,6 +1,7 @@
 #include <vkc/vkc.hpp>
 #include <vkc/gles.hpp>
 #include <vkl/os_process.hpp>
+#include <vkl/profile.hpp>
 #include <algorithm>
 #include <format>
 #include <fstream>
@@ -271,6 +272,7 @@ namespace vkc
     {
         auto build(const vkl::file::Folder& where, const BuildDesc& desc, Filter filter) -> Result<std::vector<Built>>
         {
+            const vkl::profile::Zone zone{ "shader build" };   // compilers run as processes: the slow part of a reload
             auto found = sources(where, filter);
             if (!found) return std::unexpected{ std::move(found.error()) };
             BuildDesc with_tool = desc;

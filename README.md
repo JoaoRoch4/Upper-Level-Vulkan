@@ -28,6 +28,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
 
 ## Features
 
+- **Profiling** (optional, `python build.py --features profile`: Tracy from vcpkg): CPU zones, a GPU timeline per `GpuThread` and per `FrameRing`, and frame marks, through `vkl/profile.hpp` (no Tracy macros: the location comes from `std::source_location`). Without the feature every zone is an empty type.
 - **Device setup**: `GpuFactory` → `GpuContext` (instance, debug messenger, device, queue, deletion queue). Validation, synchronization validation and object naming are on in Debug and RelWithDebInfo, and compiled out in Release.
 - **Memory**: `Allocator` over VMA; `GpuBuffer`, `GpuImage` and `GpuTexture` (PNG via stb). Factories take `Desc` structs with designated initializers. `allocation_count()` and `stats_json()` expose the GPU heap.
 - **Recording**: `vkl::Cmd` *is* a `vk::CommandBuffer`, so every Vulkan-Hpp call still works. It adds `use`, `fill`, `copy`, `upload`, `to_host`, `blit_fit`, `render` (RAII render pass), `label` (debug region) and `keep(ref)`.

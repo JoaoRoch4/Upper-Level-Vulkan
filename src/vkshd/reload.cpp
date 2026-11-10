@@ -1,4 +1,5 @@
 #include <vkshd/vkshd.hpp>
+#include <vkl/profile.hpp>
 #include <algorithm>
 #include <format>
 
@@ -42,6 +43,7 @@ namespace vkshd
      */
     auto reload_all() -> ReloadReport
     {
+        const vkl::profile::Zone zone{ "hot reload" };
         ReloadReport report;
         const vkl::Lock lock{ registry().mutex };
         for (detail::Reloadable* item : registry().live)

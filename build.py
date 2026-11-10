@@ -15,6 +15,7 @@ Examples:
     python build.py --mingw --test       # Windows .exe from Linux (MinGW-w64), tests run in wine
     python build.py --meta               # regenerate include/vkl/meta_generated.hpp from the AST
     python build.py --setup-vcpkg        # clone + bootstrap vcpkg, then builds use reflect-cpp
+    python build.py --features profile   # Tracy zones (vcpkg feature; without vcpkg, from the system)
 
 Every configure exports compile_commands.json and links it at the repo root,
 so clangd and clang-tidy see the exact flags of the last build.
@@ -39,6 +40,11 @@ ROOT: Final[Path] = Path(__file__).resolve().parent
 MIN_GCC: Final[int] = 14     # first GCC with <print> and enough C++23
 MIN_CLANG: Final[int] = 18   # first clang whose libc++ has std::ranges::contains
 EMIT_KINDS: Final[frozenset[str]] = frozenset({"ast", "ir", "asm"})
+# Optional libraries: vcpkg.json feature name -> CMake option. From vcpkg with --vcpkg,
+# otherwise find_package looks on the system (CMAKE_PREFIX_PATH)
+FEATURES: Final[dict[str, str]] = {
+    "profile": "VKL_PROFILE",   # Tracy
+}
 VCPKG_DEFAULT: Final[Path] = Path.home() / ".local" / "share" / "vcpkg"
 
 
@@ -83,6 +89,7 @@ class Options:
     meta: str | None
     vcpkg: Path | None
     setup_vcpkg: Path | None
+    features: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -141,11 +148,16 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--vcpkg", type=Path, help="vcpkg root (default: $VCPKG_ROOT, then ~/.local/share/vcpkg)")
     parser.add_argument("--setup-vcpkg", nargs="?", const=VCPKG_DEFAULT, type=Path, metavar="DIR",
                         help="clone + bootstrap vcpkg into DIR (default ~/.local/share/vcpkg)")
+    parser.add_argument("--features", default="",
+                        help=f"comma list of optional libraries: {', '.join(FEATURES)} (vcpkg.json features)")
     args = parser.parse_args(argv)
 
     emit: frozenset[str] = frozenset(k for k in str(args.emit).split(",") if k)
     if not emit <= EMIT_KINDS:
         parser.error(f"--emit takes {', '.join(sorted(EMIT_KINDS))}")
+    features: frozenset[str] = frozenset(k for k in str(args.features).split(",") if k)
+    if not features <= FEATURES.keys():
+        parser.error(f"--features takes {', '.join(FEATURES)}")
 
     mingw: bool = bool(args.mingw)
     if mingw and (emit or args.tidy or args.meta or args.meta_check):
@@ -202,6 +214,7 @@ def parse_options(argv: list[str]) -> Options:
         meta="check" if bool(args.meta_check) else ("write" if bool(args.meta) else None),
         vcpkg=vcpkg if setup is None else setup,
         setup_vcpkg=setup,
+        features=features,
     )
 
 
@@ -284,6 +297,8 @@ def build_dir(opts: Options) -> Path:
         prefix = "gcc-" if opts.gcc else "clang-"
     # A toolchain file only applies on a folder's first configure: vcpkg builds get their own
     suffix: str = "-vcpkg" if opts.vcpkg is not None else ""
+    # Features change what every file sees (VKL_PROFILE resizes types): their own folder, no full rebuilds when switching
+    suffix += "".join(f"-{name}" for name in sorted(opts.features))
     return ROOT / "build" / f"{prefix}{opts.build_type.value.lower()}{suffix}"
 
 
@@ -361,11 +376,14 @@ def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, uni
         f"-DVKL_UNITY={on_off(unity)}",
         f"-DVKL_UNITY_BATCH={opts.batch}",
         f"-DVKL_REFLECT={on_off(opts.vcpkg is not None)}",
+        *(f"-D{option}={on_off(name in opts.features)}" for name, option in FEATURES.items()),
     ]
     if opts.vcpkg is not None:
         args += [
             f"-DCMAKE_TOOLCHAIN_FILE={opts.vcpkg / 'scripts' / 'buildsystems' / 'vcpkg.cmake'}",
             f"-DVCPKG_INSTALLED_DIR={opts.vcpkg / 'installed-vkl'}",
+            # Installs the default features plus these (vcpkg.json "features")
+            f"-DVCPKG_MANIFEST_FEATURES={';'.join(sorted(opts.features))}",
         ]
     if opts.deps is not None:
         args += deps_overrides(opts.deps)
@@ -634,7 +652,7 @@ def main() -> None:
         return
 
     print(f"vkl: {opts.platform.value}, {opts.build_type.value}, {tools.cxx}, bench={'on' if opts.bench else 'off'}, "
-          f"reflect={'on' if opts.vcpkg is not None else 'off'}")
+          f"reflect={'on' if opts.vcpkg is not None else 'off'}, features={','.join(sorted(opts.features)) or 'none'}")
     if opts.meta is not None:
         # Generate before building: the tests include the generated header
         run(configure_args(opts, tools, folder, opts.pch, opts.unity))

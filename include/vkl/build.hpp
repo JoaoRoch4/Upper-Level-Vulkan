@@ -13,4 +13,11 @@ namespace vkl::build
 #else
     inline constexpr bool debug = false;
 #endif
+
+    /** Tracy zones are recorded (VKL_PROFILE from CMake: the vcpkg feature "profile"). */
+#ifdef VKL_PROFILE
+    inline constexpr bool profile = true;
+#else
+    inline constexpr bool profile = false;
+#endif
 }

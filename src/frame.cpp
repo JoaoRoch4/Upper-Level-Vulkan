@@ -1,5 +1,6 @@
 #include <vkl/frame.hpp>
 #include <vkl/log.hpp>
+#include <vkl/profile.hpp>
 #include <utility>
 
 namespace vkl
@@ -41,7 +42,10 @@ namespace vkl
     {
         if (!ring.wait()) return std::unexpected{ vke::SwapStatus::Lost };
 
-        const auto index = swap.acquire(ring.image_ready());   // also resets the image state to Acquired
+        const auto index = [&] {
+            const profile::Zone zone{ "acquire" };
+            return swap.acquire(ring.image_ready());   // also resets the image state to Acquired
+        }();
         if (!index) return std::unexpected{ index.error() };
 
         const auto cmd = ring.begin();
@@ -58,9 +62,12 @@ namespace vkl
      */
     auto Frame::present() && -> vke::SwapStatus
     {
+        const profile::Zone zone{ "present" };
         done_ = true;
         target().use(cmd_, vke::Use::Present);
         if (!ring_.submit(swap_.present_semaphore(index_))) return vke::SwapStatus::Lost;
-        return swap_.present(ring_.queue(), index_);
+        const vke::SwapStatus status = swap_.present(ring_.queue(), index_);
+        profile::frame_mark();   // one per presented image: Tracy's frame graph
+        return status;
     }
 }

@@ -117,6 +117,8 @@ namespace vkl
         : pool_{ std::move(pool) }
         , frames_{ std::move(frames) }
         , index_{ 0 }
+        , gpu_trace_{ profile::GpuTimeline::create(*pool_->context(), "frames") }
+        , frame_zone_{}
     {
     }
 
@@ -152,6 +154,7 @@ namespace vkl
     FrameRing::~FrameRing()
     {
         if (!pool_) return;   // moved-from: owns nothing
+        frame_zone_.reset();   // a frame begun but never submitted: close its zone while its buffer exists
         if (failed(pool_->context()->wait_idle())) APP_LOG("[frames] waitIdle failed during destruction");
         pool_->context()->deletion().detach_ring();   // nothing in flight anymore: flush, back to immediate mode
     }
@@ -162,6 +165,7 @@ namespace vkl
      */
     auto FrameRing::wait() -> std::expected<void, vk::Result>
     {
+        const profile::Zone zone{ "frame wait" };
         FrameSlot& f = frames_.at(index_);
         if (const vk::Result r = pool_->device().waitForFences(*f.done, vk::True, no_timeout); failed(r))
             return detail::fail(r, "vkWaitForFences");
@@ -189,6 +193,8 @@ namespace vkl
         if (const vk::Result r = f.cmd->reset(); failed(r)) return detail::fail(r, "vkResetCommandBuffer");
         if (const vk::Result r = f.cmd->begin(one_time); failed(r))
             return detail::fail(r, "vkBeginCommandBuffer");
+        if (gpu_trace_) gpu_trace_->collect(*f.cmd);   // first, outside any render pass
+        frame_zone_ = profile::open_gpu_zone(gpu_trace_.get(), *f.cmd, "frame");   // closed in submit_impl
         return Cmd{ f.cmd.get(), &f.keep };
     }
 
@@ -220,6 +226,7 @@ namespace vkl
                                 std::span<const vk::SemaphoreSubmitInfo> signals) -> std::expected<void, vk::Result>
     {
         FrameSlot& f = frames_.at(index_);
+        frame_zone_.reset();     // its closing timestamp goes in before the buffer ends
         finish_writes(*f.cmd);   // after the Present barrier: memory the frame wrote may be reused later
         if (const vk::Result r = f.cmd->end(); failed(r)) return detail::fail(r, "vkEndCommandBuffer");
 

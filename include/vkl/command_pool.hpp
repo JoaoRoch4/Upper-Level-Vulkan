@@ -1,6 +1,7 @@
 #pragma once
 #include "cmd.hpp"
 #include "gpu_factory.hpp"
+#include "profile.hpp"
 #include "ref_ptr.hpp"
 #include <concepts>
 #include <functional>
@@ -106,5 +107,7 @@ namespace vkl
         ref_ptr<CommandPool> pool_;     // first: frames are destroyed before the pool
         std::vector<FrameSlot>   frames_;
         std::uint32_t        index_;
+        std::unique_ptr<profile::GpuTimeline> gpu_trace_;    // Tracy's GPU timeline of this ring (null without VKL_PROFILE)
+        std::unique_ptr<profile::GpuZone>     frame_zone_;   // after gpu_trace_: the open frame's zone dies first
     };
 }

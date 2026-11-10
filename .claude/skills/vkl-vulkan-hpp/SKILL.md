@@ -84,6 +84,13 @@ VKL_TRY(auto fence, make(device, vk::FenceCreateInfo{ vk::FenceCreateFlagBits::e
 - CreateInfo novo: uma entrada em `Create<>`. Fora do `make()`: vetores (`allocateCommandBuffers`, `createShadersEXT`) e pipelines (cache + lote).
 - Teste do caminho de erro sem estragar o device: uma `Create<FailingInfo>` que devolve `ResultValue{ eErrorOutOfDeviceMemory, {} }` (headless).
 
+## Profiling: Tracy sem macros (`profile.hpp`)
+
+- `const profile::Zone zone{ "nome" };` (CPU) e `const profile::GpuZone gpu{ timeline, cmd, "nome" };` (GPU). A localização vem de `std::source_location` padrão e vai para as zonas "transient" do Tracy: nada de `ZoneScoped`.
+- Sem `VKL_PROFILE` os tipos são vazios e as funções não fazem nada; `build::profile` para `if constexpr`. Include do Tracy só atrás de `#if defined(VKL_PROFILE)` (config, não macro nova).
+- `GpuTimeline` por gravador (GpuThread no worker, FrameRing): `collect(cmd)` logo após o `begin`; zona fechada antes do `end`. Zona que atravessa funções (o frame): `open_gpu_zone` → `unique_ptr`, `reset()` antes do `end`.
+- Conferir de verdade: `tracy-capture` + programa com `TRACY_NO_EXIT=1` + `tracy-csvexport` (`-g` para GPU). Bench 2 janelas: `acquire`/`present`/`frame wait` 120 em 60 quadros.
+
 ## Barreiras: derivadas de uma tabela, nunca escritas à mão
 
 `barrier.hpp` tem `vke::Use` (Undefined, Acquired, CopySrc, CopyDst, BlitSrc, BlitDst, ClearDst, ShaderRead, ColorTarget, Present), `info(Use)` com layout + stage + access de cada uso, e `barrier(from, to)` constexpr que devolve `std::optional<Transition>`:

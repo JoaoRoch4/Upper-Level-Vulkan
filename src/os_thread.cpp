@@ -1,5 +1,6 @@
 // The one file with per-OS code for threads: everything else calls vkl::os::.
 #include <vkl/os_thread.hpp>
+#include <vkl/build.hpp>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -15,6 +16,10 @@
     #include <unistd.h>    // gettid (glibc 2.30+, Android's bionic)
 #endif
 
+#if defined(VKL_PROFILE)
+    #include <tracy/Tracy.hpp>   // after <windows.h>: this file stays free of Vulkan's headers
+#endif
+
 namespace vkl::os
 {
     auto thread_name(std::string_view name) -> std::string
@@ -27,6 +32,9 @@ namespace vkl::os
 
     void name_current_thread(std::string_view full_name) noexcept
     {
+#if defined(VKL_PROFILE)
+        tracy::SetThreadName(std::string{ full_name }.c_str());   // Tracy copies it; the full name, no 15-char limit
+#endif
 #if defined(_WIN32)
         // Looked up at run time, not linked: MinGW-w64's headers don't declare it
         // (found compiling with x86_64-w64-mingw32-g++ 13), and Windows before

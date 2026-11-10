@@ -3,6 +3,7 @@
 #include "cmd.hpp"
 #include "function.hpp"
 #include "gpu_factory.hpp"
+#include "profile.hpp"
 #include "ref_ptr.hpp"
 #include <atomic>
 #include <chrono>
@@ -270,6 +271,7 @@ namespace vkl
         vk::UniqueCommandPool     pool_;
         std::vector<Slot>         slots_;      // after pool_: buffers are freed into it first; worker-only
         vk::UniqueSemaphore       timeline_;
+        std::unique_ptr<profile::GpuTimeline> gpu_trace_;   // worker-only: Tracy's GPU timeline (null without VKL_PROFILE)
         vk::SemaphoreSubmitInfo   wait_info_;     // worker-only scratch for in_order()
         vk::SemaphoreSubmitInfo   signal_info_;
 

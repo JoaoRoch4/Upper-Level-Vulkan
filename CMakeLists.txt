@@ -16,6 +16,9 @@ else()
 endif()
 option(VKL_BUILD_BENCH "Build the SDL3 + ImGui test bench (needs Wayland)" ${vkl_bench_default})
 option(VKL_REFLECT "Readable introspection example with reflect-cpp (from vcpkg)" OFF)
+# Optional libraries, each a feature of vcpkg.json (python build.py --features profile,...).
+# find_package also finds them installed on the system, without vcpkg (CMAKE_PREFIX_PATH)
+option(VKL_PROFILE "Tracy zones: CPU, GPU timelines, frame marks (vkl/profile.hpp)" OFF)
 # vkc: shader files and compilers. Heavy to build (SPIRV-Tools), and Android never runs Vulkan here
 if(ANDROID)
     set(vkl_vkc_default OFF)
@@ -91,7 +94,7 @@ set(VKL_API_SOURCES
     src/loader.cpp src/debug.cpp src/deletion_queue.cpp src/image_state.cpp src/blit.cpp src/frame.cpp
     src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp src/command_pool.cpp src/texture_factory.cpp
     src/swapchain.cpp src/gpu_queue.cpp src/gpu_thread.cpp src/cmd.cpp src/presenter.cpp src/diagnosis.cpp src/os_thread.cpp
-    src/os_console.cpp src/os_process.cpp src/crash.cpp src/file.cpp)
+    src/os_console.cpp src/os_process.cpp src/crash.cpp src/file.cpp src/profile.cpp)
 
 # Third-party implementations compiled into the same .a, so a consumer links one file:
 # - volk.c: the Vulkan loader (no libvulkan link; it's dlopen'ed at runtime)
@@ -129,6 +132,13 @@ if(NOT ANDROID AND NOT CMAKE_CXX_FLAGS MATCHES "stdlib=libc\\+\\+")
     endif()
 endif()
 target_link_libraries(vkl PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)   # -ldl: volk dlopens libvulkan.so.1; GpuThread
+
+if(VKL_PROFILE)
+    find_package(Tracy CONFIG REQUIRED)   # vcpkg port "tracy": Tracy::TracyClient, with TRACY_ENABLE
+    # PUBLIC: profile.hpp includes Tracy, and every consumer must agree on VKL_PROFILE (the types change size)
+    target_link_libraries(vkl PUBLIC Tracy::TracyClient)
+    target_compile_definitions(vkl PUBLIC VKL_PROFILE)
+endif()
 
 # Third-party sources: no warnings (not our code), no PCH (its includes would change
 # their configuration), no unity (VMA_IMPLEMENTATION must not leak into other files)

@@ -19,6 +19,12 @@
       "dependencies": [
         "reflectcpp"
       ]
+    },
+    "profile": {
+      "description": "Tracy: CPU zones, GPU timelines per GpuThread and FrameRing, frame marks (vkl/profile.hpp)",
+      "dependencies": [
+        "tracy"
+      ]
     }
   }
 }

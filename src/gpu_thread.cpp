@@ -75,6 +75,7 @@ namespace vkl
         , pool_{ std::move(pool) }
         , slots_{}
         , timeline_{ std::move(timeline) }
+        , gpu_trace_{}
         , wait_info_{}
         , signal_info_{}
         , body_{}
@@ -260,6 +261,7 @@ namespace vkl
      */
     auto GpuThread::wait(Ticket ticket, std::chrono::nanoseconds timeout) const -> std::expected<void, vke::JobError>
     {
+        const profile::Zone zone{ "GpuThread::wait" };
         const vk::Semaphore sem = timeline_.get();
         const vk::SemaphoreWaitInfo info{ {}, sem, ticket.value };
         return to_job_result(ctx_->device().waitSemaphores(info, static_cast<std::uint64_t>(timeout.count())));
@@ -305,6 +307,7 @@ namespace vkl
     void GpuThread::run(const std::stop_token& stop)
     {
         os::name_current_thread(name_);   // "vkl-...": all of vkl's threads sort together in a debugger
+        gpu_trace_ = profile::GpuTimeline::create(*ctx_, name_);   // on the worker: the only thread that records with it
         tid_.store(static_cast<int>(os::current_thread_id()), std::memory_order_relaxed);
         state_.store(vke::GpuThreadState::Idle, std::memory_order_relaxed);
 
@@ -366,6 +369,7 @@ namespace vkl
      */
     void GpuThread::execute(Job job)
     {
+        const profile::Zone zone{ "GpuThread job" };
         state_.store(vke::GpuThreadState::Busy, std::memory_order_relaxed);
         Slot& slot = *std::ranges::find_if(slots_, [](const Slot& s) { return !s.job; });   // next_job checked one exists
 
@@ -417,9 +421,11 @@ namespace vkl
     {
         const vk::CommandBuffer cmd = *slot.cmd;
         if (failed(cmd.reset()) || failed(cmd.begin(one_time))) return false;
+        if (gpu_trace_) gpu_trace_->collect(cmd);   // timestamps of finished jobs; first, outside any render pass
         bool ok = true;
         try
         {
+            const profile::GpuZone gpu{ gpu_trace_.get(), cmd, name_ };   // closed before finish_writes and end
             body(Cmd{ cmd, &slot.keep });   // cmd.keep() lands in this slot's list
         }
         catch (const std::exception& e)

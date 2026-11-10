@@ -6,6 +6,7 @@
 #include <vkl/gpu_global.hpp>
 #include <vkl/log.hpp>
 #include <vkl/make.hpp>
+#include <vkl/profile.hpp>
 #include <vkl/vk_names.hpp>
 #include <algorithm>
 #include <cstring>
@@ -253,7 +254,10 @@ namespace vkl
             if (status_ != vk::Result::eSuccess) return std::unexpected{ status_ };
             return {};
         }
-        const vk::Result r = ctx_->device().waitForFences(*slot_->done, vk::True, timeout_ns);
+        const vk::Result r = [&] {
+            const profile::Zone zone{ "CmdBuffer wait" };
+            return ctx_->device().waitForFences(*slot_->done, vk::True, timeout_ns);
+        }();
         if (r == vk::Result::eTimeout) return detail::fail(r, "vkWaitForFences");   // still running: keep the slot
         if (r != vk::Result::eSuccess) status_ = r;
         recycle();
