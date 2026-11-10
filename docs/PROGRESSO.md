@@ -1,6 +1,6 @@
 # Progresso da vkl
 
-Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git show <hash>` mostra só aquela mudança.
+Estado em 2026-11-10. Uma etapa por commit: `git log` conta a história; `git show <hash>` mostra só aquela mudança.
 
 ![bench](bench.png)
 
@@ -29,10 +29,20 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 | Donos únicos | `5be6afe` | `unique_ref`, `vram_unique_ptr`, `unique_thread_ptr`, `allocation_count()`, `finish_writes`, `tests/bench_headless.sh` |
 | Thread safety + meta | `526a4e7` | `-Werror=thread-safety` com `Mutex`/`Lock` anotados (achou `next_` lido sem lock); `tools/vkl_meta.py` gera `meta_generated.hpp` do AST (enums, structs `VKL_REFLECT`, docs, padrões) |
 | Diagnóstico | `a99b128` | `vkl::exception` + `or_throw` + `diagnose()`; `tools/vkl_results.py` lê o `vk.xml` (50 códigos, 330 comandos); 37 pontos de falha com `detail::fail`; relatório colorido com links (`docs/diagnosis.png`) |
+| make + VKL_TRY | `54a91fa` | `make.hpp`: `Create<Info>` (chamada `Unique` + nome em C conferido no `vk.xml` em compilação), `ObjectName` (linha de quem chamou no `detail::fail`), `VKL_TRY`; ~20 criações trocadas; `registry()` do `gpu_thread.cpp` → `thread_registry()` |
+| ut | `acea0c8` | headless em 7 casos do boost-ext/ut (vcpkg `bext-ut`, senão FetchContent v2.3.1), `vkl_headless <caso>`, `ut::that % a == b` mostra os valores |
+| Tracy | `bdeffed` | feature `profile`: `profile::Zone`/`GpuZone` sem macros (`std::source_location`), `GpuTimeline` por `GpuThread` e `FrameRing`, frame marks; `build.py --features` |
+| KTX2 | `3d2bd43` | feature `ktx`: `TextureFactory::load(.ktx2)` com todos os mips, Basis → BC7/ASTC/RGBA8; mips no núcleo (`ImageDesc::mips`, `color_mips`) |
+| FFmpeg | `caf5125` | feature `video`: `ffmpeg::Device` no device da vkl, `lock_queue` no `GpuQueue`; `GpuFactory::video()`, `DeviceSetup` + `FeatureChain` |
 
 ## Verificado
 
-- Headless: 79 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
+- Headless: 85 verificações em 7 casos do ut, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
+- Bibliotecas do vcpkg (2026-11-10), cada uma nas versões do vcpkg, instaladas num prefixo local e achadas pelo mesmo `find_package` (o vcpkg em si não roda nesta sandbox: o download de arquivos do GitHub é bloqueado):
+  - `make()`: três erros não compilam (Info sem entrada, nome fora do `vk.xml`, `{}` sem argumento); falha registrada na linha de quem chamou.
+  - Tracy 0.14.1: traces reais com `tracy-capture` + `tracy-csvexport`; bench 2 janelas x 60 quadros com 0 erros: `acquire`/`present`/`frame wait` 120 vezes cada, 118 zonas de GPU `frame`, 161 do worker.
+  - libktx 4.4.2: RGBA8 com 7 mips e UASTC → BC7 lidos de volta da GPU iguais ao que a libktx produziu; ASTC recusado no lavapipe. Por remoção: copiar só o mip 0 reprova as duas checagens.
+  - FFmpeg 9.0.2 (`--enable-vulkan`): o FFmpeg sobe um quadro no próprio pool de VkImages e a vkl lê os mesmos texels; 40 uploads com um `GpuThread` na mesma fila, 0 erros. Por remoção: sem o `lock_queue`, 2 de 3 execuções dão `UNASSIGNED-Threading-MultipleThreads-Write`.
 - Bench: `--frames 60` no Weston headless com 1, 2 e 3 janelas, 0 erros e 0 avisos (inclui o worker da GPU de cada janela ligado e derrubado com jobs na fila).
 - Builds (526a4e7): clang 20 Debug e Release, GCC 14, clang 20 + libc++ (caminho do Termux); bench 2 janelas com `tests/bench_headless.sh`, 0 erros, zero warnings com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow`.
 - Provas por remoção (tirar o mecanismo, ver o erro, restaurar):
@@ -63,9 +73,12 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 1. **Fila separada para o `GpuThread`** (família transfer ou compute, quando a GPU tiver): hoje ele divide a fila gráfica, e um job longo atrasa o quadro.
 2. **`FrameRing` esperando um ticket na GPU** (`timeline()` + valor no submit do quadro): upload em outra thread sem `wait()` na CPU.
 3. **Uploads de textura pelo `GpuThread`**, com staging solto no `done`.
-4. **Integração no QtMediaPlayer desktop** (fase B): device do projeto entregue ao Qt (`QQuickGraphicsDevice::fromDeviceObjects`), FFmpeg Vulkan Video com filas próprias.
+4. **Integração no QtMediaPlayer desktop** (fase B): device do projeto entregue ao Qt (`QQuickGraphicsDevice::fromDeviceObjects`). O lado do FFmpeg já existe (`ffmpeg::Device`, `GpuFactory::video`): falta decodificar de verdade (h264/hevc/av1_vulkan) numa GPU com Vulkan Video, como a RTX 3060, e amostrar o NV12 com `samplerYcbcrConversion`.
 5. Depth, storage e compute na tabela `vke::Use`.
 6. `VK_EXT_memory_budget` para o orçamento real de VRAM.
+7. Rodar `python build.py --setup-vcpkg` e `--features profile,ktx,video` numa máquina com acesso ao GitHub: aqui as quatro bibliotecas foram achadas pelo `find_package`/pkg-config num prefixo local, não pelo vcpkg.
+8. Tracy: contenção dos `vkl::Mutex` (o lockable do Tracy quer uma localização estática por mutex) e zonas de GPU calibradas (`VK_EXT_calibrated_timestamps`).
+9. `VK_KHR_internally_synchronized_queues` quando os drivers tiverem: o FFmpeg 10 (libavutil 62) tira o `lock_queue`.
 
 ## Limites conhecidos
 
