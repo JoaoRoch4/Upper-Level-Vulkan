@@ -8,6 +8,7 @@ Examples:
     python build.py --test               # build, then run ctest
     python build.py --type release       # optimized, no validation or logs
     python build.py --doctor             # what is missing, and how to install it
+    python build.py --configure          # configure + compile_commands.json, no build (setup.py)
     python build.py --install ~/.local   # lib/libvkl.a + every header
     python build.py --emit ast,ir,asm    # per-source AST (vkl decls), LLVM IR and assembly
     python build.py --tidy               # clang-tidy over src/ and tests/ (.clang-tidy)
@@ -76,6 +77,7 @@ class Options:
     run_bench: bool
     install: Path | None
     doctor: bool
+    configure_only: bool
     gcc: bool
     mingw: bool
     emit: frozenset[str]
@@ -131,6 +133,8 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--run", action="store_true", help="open the bench after building")
     parser.add_argument("--install", type=Path, metavar="PREFIX")
     parser.add_argument("--doctor", action="store_true", help="check tools and print install commands")
+    parser.add_argument("--configure", action="store_true",
+                        help="configure and link compile_commands.json for clangd; no build (setup.py)")
     parser.add_argument("--gcc", action="store_true", help="GCC instead of clang (desktop)")
     parser.add_argument("--mingw", action="store_true",
                         help="cross-compile for Windows (cmake/mingw64.cmake); --test runs it in wine")
@@ -195,6 +199,7 @@ def parse_options(argv: list[str]) -> Options:
         run_bench=bool(args.run),
         install=install,
         doctor=bool(args.doctor),
+        configure_only=bool(args.configure),
         gcc=bool(args.gcc),
         mingw=mingw,
         emit=emit,
@@ -634,6 +639,13 @@ def main() -> None:
 
     print(f"vkl: {opts.platform.value}, {opts.build_type.value}, {tools.cxx}, bench={'on' if opts.bench else 'off'}, "
           f"reflect={'on' if opts.vcpkg is not None else 'off'}")
+    if opts.configure_only:
+        # setup.py: the database for clangd without building (the user, 2026-12-19:
+        # "Cria um setup.py por projeto")
+        run(configure_args(opts, tools, folder, opts.pch, opts.unity))
+        link_compile_commands(folder)
+        print(f"\nconfigured: {folder}")
+        return
     if opts.meta is not None:
         # Generate before building: the tests include the generated header
         run(configure_args(opts, tools, folder, opts.pch, opts.unity))
