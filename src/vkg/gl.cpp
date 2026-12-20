@@ -1,5 +1,8 @@
 #include "gl.hpp"
+#include <array>
 #include <bit>
+#include <optional>
+#include <string_view>
 #include <format>
 #include <string>
 #include <vector>
@@ -10,6 +13,22 @@ namespace vkg
     {
         detail::Gl g_gl;           // GL functions are the same for every context of one driver
         bool       g_ready = false;
+        // What supports() answered, per Format: asked once (GL is one thread), forgotten by init()
+        std::array<std::optional<bool>, 2> g_supported{};
+
+        /** Whether the current context lists extension (glGetStringi, GLES 3's way: no one long string). */
+        auto has_extension(std::string_view extension) -> bool
+        {
+            GLint count = 0;
+            g_gl.GetIntegerv(GL_NUM_EXTENSIONS, &count);
+            for (GLint i = 0; i < count; ++i)
+            {
+                const GLubyte* name = g_gl.GetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
+                // GLubyte* is unsigned char*: the API's own character type, read as text
+                if (name != nullptr && std::string_view{ std::bit_cast<const char*>(name) } == extension) return true;
+            }
+            return false;
+        }
 
         /** One function through the caller's loader; a missing one is remembered by name. */
         template <typename Fn>
@@ -33,6 +52,7 @@ namespace vkg
         std::vector<std::string> missing;
         load(gl.GetError, "glGetError", get, missing);
         load(gl.GetIntegerv, "glGetIntegerv", get, missing);
+        load(gl.GetStringi, "glGetStringi", get, missing);
         load(gl.Enable, "glEnable", get, missing);
         load(gl.Disable, "glDisable", get, missing);
         load(gl.BlendFunc, "glBlendFunc", get, missing);
@@ -53,6 +73,7 @@ namespace vkg
         load(gl.ActiveTexture, "glActiveTexture", get, missing);
         load(gl.TexStorage2D, "glTexStorage2D", get, missing);
         load(gl.TexSubImage2D, "glTexSubImage2D", get, missing);
+        load(gl.CompressedTexSubImage2D, "glCompressedTexSubImage2D", get, missing);
         load(gl.TexParameteri, "glTexParameteri", get, missing);
         load(gl.GenFramebuffers, "glGenFramebuffers", get, missing);
         load(gl.DeleteFramebuffers, "glDeleteFramebuffers", get, missing);
@@ -91,9 +112,25 @@ namespace vkg
             for (const auto& n : missing) names += (names.empty() ? "" : ", ") + n;
             return std::unexpected{ Error{ .kind = ErrorKind::Missing, .message = "GL functions not found (a GLES 3.2 context must be current)", .output = names } };
         }
-        g_gl    = gl;
-        g_ready = true;
+        g_gl        = gl;
+        g_ready     = true;
+        g_supported = {};
         return {};
+    }
+
+    auto supports(Format format) -> bool
+    {
+        if (!ready()) return false;
+        auto& known = g_supported.at(static_cast<std::size_t>(format));
+        if (!known)
+        {
+            switch (format)
+            {
+                case Format::rgba8:    known = true; break;
+                case Format::astc_4x4: known = has_extension("GL_KHR_texture_compression_astc_ldr"); break;
+            }
+        }
+        return *known;
     }
 
     auto Error::report() const -> std::string

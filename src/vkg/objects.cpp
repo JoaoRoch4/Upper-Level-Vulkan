@@ -1,7 +1,10 @@
 #include "gl.hpp"
 #include <algorithm>
 #include <cstring>
+#include <array>
 #include <format>
+#include <optional>
+#include <string>
 
 namespace vkg
 {
@@ -89,18 +92,77 @@ namespace vkg
 
     // ───────────── Texture ─────────────
 
+    namespace
+    {
+        /** The GL internal format of a Format (the sized one TexStorage2D wants). */
+        constexpr auto internal_format(Format format) noexcept -> GLenum
+        {
+            switch (format)
+            {
+                case Format::rgba8:    return GL_RGBA8;
+                case Format::astc_4x4: return GL_COMPRESSED_RGBA_ASTC_4x4;   // 0x93B0, core in GLES 3.2
+            }
+            std::unreachable();
+        }
+        static_assert(internal_format(Format::astc_4x4) == 0x93B0);
+
+        auto refused(std::string message) -> Error { return Error{ .kind = ErrorKind::WrongType, .message = std::move(message) }; }
+
+        /**
+         * Why levels can't make a texture of format, or nothing: every level
+         * next_level() of the one before and with exactly level_bytes() bytes.
+         * An RGBA8 level may come without bytes (storage only); an ASTC one can't.
+         */
+        auto check_levels(Format format, std::span<const Level> levels) -> std::optional<Error>
+        {
+            if (levels.empty() || levels[0].width == 0 || levels[0].height == 0) return refused("a texture needs a level of at least 1x1");
+            for (std::size_t i = 0; i < levels.size(); ++i)
+            {
+                const Level& level = levels[i];
+                if (i > 0)
+                {
+                    const std::uint32_t w = next_level(levels[i - 1].width), h = next_level(levels[i - 1].height);
+                    if (level.width != w || level.height != h)
+                        return refused(std::format("level {} is {}x{}: after {}x{} comes {}x{}", i, level.width, level.height, levels[i - 1].width, levels[i - 1].height, w, h));
+                }
+                const std::size_t want = level_bytes(format, level.width, level.height);
+                const bool        none_ok = format == Format::rgba8 && level.bytes.empty();
+                if (!none_ok && level.bytes.size() != want)
+                    return refused(std::format("level {} ({}x{}) has {} bytes, {} wants {}", i, level.width, level.height, level.bytes.size(), format == Format::rgba8 ? "RGBA8" : "ASTC 4x4", want));
+            }
+            return std::nullopt;
+        }
+    }
+
     auto Texture::create(const Desc& desc) -> Result<Texture>
     {
         if (!ready()) return std::unexpected{ not_ready() };
-        if (!desc.pixels.empty() && desc.pixels.size() != std::size_t{ desc.width } * desc.height * 4)
-            return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("{} bytes for {}x{} RGBA8", desc.pixels.size(), desc.width, desc.height) } };
+        // One level from width, height and pixels when no levels were given
+        const std::array               one{ Level{ .width = desc.width, .height = desc.height, .bytes = desc.pixels } };
+        const std::span<const Level>   levels = desc.levels.empty() ? std::span<const Level>{ one } : desc.levels;
+        if (auto why = check_levels(desc.format, levels)) return std::unexpected{ std::move(*why) };
+        if (!supports(desc.format))
+            return std::unexpected{ Error{ .kind = ErrorKind::Missing, .message = "this GL samples no ASTC (no GL_KHR_texture_compression_astc_ldr)" } };
+
+        const auto count = static_cast<GLsizei>(levels.size());
+        const auto width = levels[0].width, height = levels[0].height;
         GLuint id = 0;
         gl().GenTextures(1, &id);
         gl().BindTexture(GL_TEXTURE_2D, id);
-        gl().TexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height));   // immutable: one allocation
-        if (!desc.pixels.empty())
-            gl().TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height), GL_RGBA, GL_UNSIGNED_BYTE, desc.pixels.data());
-        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl().TexStorage2D(GL_TEXTURE_2D, count, internal_format(desc.format), static_cast<GLsizei>(width), static_cast<GLsizei>(height));   // immutable: one allocation
+        for (GLint i = 0; i < count; ++i)
+        {
+            const Level& level = levels[static_cast<std::size_t>(i)];
+            if (level.bytes.empty()) continue;   // RGBA8 storage, filled later (a render target)
+            const auto w = static_cast<GLsizei>(level.width), h = static_cast<GLsizei>(level.height);
+            if (desc.format == Format::rgba8)
+                gl().TexSubImage2D(GL_TEXTURE_2D, i, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, level.bytes.data());
+            else
+                gl().CompressedTexSubImage2D(GL_TEXTURE_2D, i, 0, 0, w, h, internal_format(desc.format), static_cast<GLsizei>(level.bytes.size()), level.bytes.data());
+        }
+        // With a pyramid, trilinear: the level nearest the drawn size, blended with the next
+        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, count > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, count - 1);
         gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -108,9 +170,9 @@ namespace vkg
         if (const GLenum e = gl().GetError(); e != GL_NO_ERROR)
         {
             gl().DeleteTextures(1, &id);
-            return std::unexpected{ Error{ .kind = ErrorKind::Limit, .message = std::format("texture {}x{}: GL error 0x{:04x}", desc.width, desc.height, e) } };
+            return std::unexpected{ Error{ .kind = ErrorKind::Limit, .message = std::format("texture {}x{} ({} levels): GL error 0x{:04x}", width, height, count, e) } };
         }
-        return Texture{ id, desc.width, desc.height, false, true };
+        return Texture{ id, width, height, false, true };
     }
 
     /** External textures allow only linear/nearest filtering and clamp-to-edge (OES_EGL_image_external). */

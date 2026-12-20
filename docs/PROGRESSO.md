@@ -58,6 +58,14 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 | PCH + unity, um arquivo | 32 s | 7 s |
 | PCH + unity, lotes de 6 (`auto`) | 31 s | 5 s |
 
+## vkg: textura comprimida (2026-12-20)
+
+Para as miniaturas do OwlView em ASTC 4×4 (o desenho mora no OwlView: `docs/superpowers/specs/2026-12-18-miniaturas-astc-design.md`).
+
+- `vkg::Format::astc_4x4` (`GL_COMPRESSED_RGBA_ASTC_4x4`, 0x93B0) ao lado do `rgba8`; `vkg::Level` e `Texture::Desc::levels` levam a pirâmide de mipmaps inteira, enviada com um `TexStorage2D` e um `(Compressed)TexSubImage2D` por nível, com filtro trilinear.
+- Antes de qualquer chamada GL, a textura recusa: um nível que não é a metade do anterior (`next_level`), bytes diferentes de `level_bytes(format, w, h)` (`constexpr`, com `static_assert`), e ASTC onde `vkg::supports(astc_4x4)` é falso (a extensão `GL_KHR_texture_compression_astc_ldr`, lida uma vez pelo `glGetStringi`).
+- Testes no `vkl_example_gles`: um bloco ASTC void-extent escrito à mão amostrado de volta com a cor dele, uma pirâmide RGBA8 lida no nível 2 pelo `textureLod`, e as duas recusas. **O llvmpipe do Mesa daqui (Ubuntu 24.04) tem a extensão e decodifica o ASTC**, então o teste roda, sem `[SKIP]`. Tirar o filtro trilinear faz o teste da pirâmide falhar (conferido).
+
 ## Próximos passos
 
 1. **Fila separada para o `GpuThread`** (família transfer ou compute, quando a GPU tiver): hoje ele divide a fila gráfica, e um job longo atrasa o quadro.

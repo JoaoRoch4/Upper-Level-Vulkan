@@ -4,7 +4,9 @@
 //   graphics: the starter triangle into an FBO, read back through a PBO + fence, pixels checked
 //             with the same expectations as on Vulkan (the picture isn't flipped);
 //   video:   an external texture (samplerExternalOES) fed by an EGLImage, as MediaCodec does;
-//   errors:  unknown name, missing binding, 2D texture on an external sampler, wrong stage.
+//   errors:  unknown name, missing binding, 2D texture on an external sampler, wrong stage;
+//   compressed: an ASTC 4x4 block and an RGBA8 mip pyramid sampled back, and the
+//               levels the texture refuses (the thumbnails' path on the phone).
 #include <vkc/vkc.hpp>
 #include <vkg/vkg.hpp>
 #include <vkl/log.hpp>
@@ -141,8 +143,15 @@ layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 pixel;
 void main() { pixel = texture(picture, uv); }
 )");
+    write(dir / "lod.frag.glsl", R"(#version 460
+// One mip level of a texture, picked by hand (the pyramid test)
+layout(set = 0, binding = 1) uniform sampler2D picture;
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 pixel;
+void main() { pixel = textureLod(picture, uv, 2.0); }
+)");
     auto built = vkc::build(dir, { .gles = true });
-    expect(ok(built) && built->size() == 6, "vkc: 6 sources -> SPIR-V + GLSL ES 3.20");
+    expect(ok(built) && built->size() == 7, "vkc: 7 sources -> SPIR-V + GLSL ES 3.20");
     if (!built) return 1;
     const auto gles = [&dir](std::string_view source) { return vkc::gles_of(dir / "spv" / (std::string{ source } + ".spv")); };
     const auto text = [](const fs::path& p) { std::ifstream in{ p }; return std::string{ std::istreambuf_iterator<char>{ in }, {} }; };
@@ -295,6 +304,83 @@ void main() { pixel = texture(picture, uv); }
             }
             if (image != EGL_NO_IMAGE_KHR) destroy_image(egl.display, image);
             if (external_id != 0) delete_textures(1, &external_id);
+        }
+
+        // ── 5. compressed and mipmapped textures (the thumbnails: ASTC 4x4 with mip levels) ──
+        auto plain_fs = vkg::shader<vkg::Stage::fragment>::load(gles("picture.frag.glsl"));
+        auto lod_fs   = vkg::shader<vkg::Stage::fragment>::load(gles("lod.frag.glsl"));
+        auto plain    = vs && plain_fs ? vkg::pipeline<vkg::kind::graphics>::create({ .vertex = *vs, .fragment = *plain_fs }) : skipped<vkg::pipeline<vkg::kind::graphics>>();
+        auto lod      = vs && lod_fs ? vkg::pipeline<vkg::kind::graphics>::create({ .vertex = *vs, .fragment = *lod_fs }) : skipped<vkg::pipeline<vkg::kind::graphics>>();
+        /** Draws texture through program into a side x side target; true when every pixel is colour (within 1). */
+        const auto every_pixel = [](const vkg::pipeline<vkg::kind::graphics>& program, const vkg::Texture& texture, std::uint32_t side, std::array<int, 4> colour) -> bool {
+            auto into   = vkg::Texture::create({ .width = side, .height = side });
+            auto target = into ? vkg::Target::create(*into) : skipped<vkg::Target>();
+            if (!ok(target)) return false;
+            auto shown = vkg::use(program).bind("picture", texture).into(*target).draw(3);
+            auto back  = shown ? vkg::Readback::start(*target, 0, 0, side, side) : skipped<vkg::Readback>();
+            if (!ok(shown) || !ok(back)) return false;
+            const auto pixels = back->pixels();
+            for (std::uint32_t y = 0; y < side; ++y)
+                for (std::uint32_t x = 0; x < side; ++x)
+                {
+                    const auto p = at(pixels, side, side, x, y);
+                    for (std::size_t c = 0; c < 4; ++c)
+                        if (std::abs(p[c] - colour[c]) > 1)
+                        {
+                            vkl::println("       ({}, {}) = {} {} {} {}, expected {} {} {} {}", x, y, p[0], p[1], p[2], p[3], colour[0], colour[1], colour[2], colour[3]);
+                            return false;
+                        }
+                }
+            return true;
+        };
+
+        // astc_void_extent_block_samples_its_colour: one ASTC "void-extent" block, written by hand.
+        // Bytes 0-7 say "LDR void extent, the whole block" (0x1FC, then all coordinates 1);
+        // bytes 8-15 are R, G, B, A as UNORM16 little-endian: 0xFFFF, 0x0000, 0x8080, 0xFFFF = (255, 0, 128, 255).
+        if (!vkg::supports(vkg::Format::astc_4x4))
+            vkl::println("[SKIP] astc: no GL_KHR_texture_compression_astc_ldr");
+        else if (ok(plain))
+        {
+            constexpr std::array<std::uint8_t, 16> block{ 0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,   //
+                                                          0xFF, 0xFF, 0x00, 0x00, 0x80, 0x80, 0xFF, 0xFF };
+            const std::array levels{ vkg::Level{ .width = 4, .height = 4, .bytes = std::as_bytes(std::span{ block }) } };
+            auto astc = vkg::Texture::create({ .format = vkg::Format::astc_4x4, .levels = levels });
+            expect(ok(astc) && every_pixel(*plain, *astc, 4, { 255, 0, 128, 255 }), "astc 4x4: a void-extent block samples its colour");
+        }
+
+        // rgba8_mip_levels_upload: an 8x8 RGBA8 pyramid, one colour per level; level 2 (2x2) is blue.
+        if (ok(lod))
+        {
+            const auto filled = [](std::uint32_t side, std::array<std::uint8_t, 4> colour) {
+                std::vector<std::byte> out(std::size_t{ side } * side * 4);
+                for (std::size_t i = 0; i < out.size(); ++i) out[i] = std::byte{ colour[i % 4] };
+                return out;
+            };
+            const auto red = filled(8, { 255, 0, 0, 255 }), green = filled(4, { 0, 255, 0, 255 });
+            const auto blue = filled(2, { 0, 0, 255, 255 }), white = filled(1, { 255, 255, 255, 255 });
+            const std::array levels{ vkg::Level{ .width = 8, .height = 8, .bytes = red }, vkg::Level{ .width = 4, .height = 4, .bytes = green },
+                                     vkg::Level{ .width = 2, .height = 2, .bytes = blue }, vkg::Level{ .width = 1, .height = 1, .bytes = white } };
+            auto pyramid = vkg::Texture::create({ .levels = levels });
+            expect(ok(pyramid) && pyramid->width() == 8 && pyramid->height() == 8 && every_pixel(*lod, *pyramid, 2, { 0, 0, 255, 255 }),
+                   "rgba8 mip levels: textureLod 2 reads the third level");
+        }
+
+        // level_with_wrong_byte_count_is_refused: ASTC 8x8 is 2x2 blocks of 16 bytes = 64, not 16.
+        {
+            const std::array<std::byte, 16> sixteen{};
+            const std::array levels{ vkg::Level{ .width = 8, .height = 8, .bytes = sixteen } };
+            auto wrong = vkg::Texture::create({ .format = vkg::Format::astc_4x4, .levels = levels });
+            expect(!wrong && wrong.error().kind == vkg::ErrorKind::WrongType && wrong.error().message.find("64") != std::string::npos,
+                   "a level with the wrong byte count: refused before GL");
+        }
+
+        // level_not_half_of_previous_is_refused: after 8x8 comes 4x4, not 3x3.
+        {
+            const std::vector<std::byte> eight(8 * 8 * 4), three(3 * 3 * 4);
+            const std::array levels{ vkg::Level{ .width = 8, .height = 8, .bytes = eight }, vkg::Level{ .width = 3, .height = 3, .bytes = three } };
+            auto wrong = vkg::Texture::create({ .levels = levels });
+            expect(!wrong && wrong.error().kind == vkg::ErrorKind::WrongType && wrong.error().message.find("4x4") != std::string::npos,
+                   "a level that isn't half the one before: refused");
         }
     }   // every vkg object goes while the context is still current
 

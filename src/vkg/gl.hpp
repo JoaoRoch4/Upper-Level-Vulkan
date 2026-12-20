@@ -9,6 +9,7 @@ namespace vkg::detail
     {
         PFNGLGETERRORPROC                 GetError{};
         PFNGLGETINTEGERVPROC              GetIntegerv{};
+        PFNGLGETSTRINGIPROC               GetStringi{};
         PFNGLENABLEPROC                   Enable{};
         PFNGLDISABLEPROC                  Disable{};
         PFNGLBLENDFUNCPROC                BlendFunc{};
@@ -31,6 +32,7 @@ namespace vkg::detail
         PFNGLACTIVETEXTUREPROC            ActiveTexture{};
         PFNGLTEXSTORAGE2DPROC             TexStorage2D{};
         PFNGLTEXSUBIMAGE2DPROC            TexSubImage2D{};
+        PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC  CompressedTexSubImage2D{};
         PFNGLTEXPARAMETERIPROC            TexParameteri{};
         PFNGLGENFRAMEBUFFERSPROC          GenFramebuffers{};
         PFNGLDELETEFRAMEBUFFERSPROC       DeleteFramebuffers{};

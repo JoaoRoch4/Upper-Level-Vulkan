@@ -130,11 +130,45 @@ namespace vkg
         std::size_t size_;
     };
 
-    /** RGBA8 storage formats; RGBX = opaque, drawn without blending (Qt's opaque batch). */
+    /** A texture's storage format on the GPU. */
     enum class Format : std::uint8_t
     {
-        rgba8,
+        rgba8,      ///< 4 bytes a pixel
+        astc_4x4,   ///< GL_COMPRESSED_RGBA_ASTC_4x4: 16 bytes per 4x4 block, 8 bits a pixel (GLES 3.2, KHR_texture_compression_astc_ldr)
     };
+
+    /** The bytes one mip level of format takes at width x height. */
+    [[nodiscard]] constexpr auto level_bytes(Format format, std::uint32_t width, std::uint32_t height) noexcept -> std::size_t
+    {
+        switch (format)
+        {
+            case Format::rgba8:    return std::size_t{ width } * height * 4;
+            case Format::astc_4x4: return std::size_t{ (width + 3) / 4 } * ((height + 3) / 4) * 16;   // partial blocks are whole blocks
+        }
+        std::unreachable();
+    }
+    static_assert(level_bytes(Format::rgba8, 8, 8) == 256);
+    static_assert(level_bytes(Format::astc_4x4, 8, 8) == 64);
+    static_assert(level_bytes(Format::astc_4x4, 1, 1) == 16);   // a 1x1 level is still a whole block
+    static_assert(level_bytes(Format::astc_4x4, 333, 77) == 84 * 20 * 16);
+
+    /** The size of the level after one of `side` pixels: half, rounded down, at least 1 (GL's rule). */
+    [[nodiscard]] constexpr auto next_level(std::uint32_t side) noexcept -> std::uint32_t { return side > 1 ? side / 2 : 1; }
+    static_assert(next_level(8) == 4 && next_level(333) == 166 && next_level(1) == 1);
+
+    /** One mip level: levels[0] is the largest, each next one next_level() of it. */
+    struct Level
+    {
+        std::uint32_t              width;
+        std::uint32_t              height;
+        std::span<const std::byte> bytes;   ///< level_bytes(format, width, height), first row at the bottom (GL's order)
+    };
+
+    /**
+     * Whether this GL samples format (rgba8: always; astc_4x4: with
+     * GL_KHR_texture_compression_astc_ldr). GL thread, after init(); read once.
+     */
+    [[nodiscard]] auto supports(Format format) -> bool;
 
     /**
      * A 2D texture, or an external one (the MediaCodec frame on Android,
@@ -150,6 +184,12 @@ namespace vkg
             std::uint32_t              height;
             Format                     format = Format::rgba8;
             std::span<const std::byte> pixels{};   ///< width * height * 4 bytes, first row at the bottom (GL's order)
+            /**
+             * The mip levels, in place of width, height and pixels when not
+             * empty: sampled with trilinear filtering. Checked before any GL
+             * call (sizes, byte counts, the format's support).
+             */
+            std::span<const Level>     levels{};
         };
 
         [[nodiscard]] static auto create(const Desc& desc) -> Result<Texture>;
