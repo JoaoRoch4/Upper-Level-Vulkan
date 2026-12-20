@@ -12,6 +12,8 @@ python build.py --test          # + ctest (o bench só com WAYLAND_DISPLAY)
 python build.py --type release  # sem validação, sem logs
 python build.py --no-unity      # rebuild mais rápido ao editar um arquivo
 python build.py --doctor        # o que falta e o comando para instalar
+python build.py --configure     # só o configure e o compile_commands.json, sem compilar
+python setup.py                 # o --configure, se falta o compile_commands.json (setupProjects.py chama todos)
 python build.py --install ~/.local
 python build.py --emit ast,ir,asm    # build/<b>/emit: AST (decls *vkl*), IR .ll, asm Intel, sem debug info
 python build.py --tidy               # build/tidy/tidy.txt (.clang-tidy); sem PCH, sem unity
