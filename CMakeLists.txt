@@ -174,13 +174,25 @@ else()
     set(vkl_vkg_default OFF)
 endif()
 option(VKL_VKG "vkg: GLES 3.2 runtime for shaders translated by vkc (libvkg.a)" ${vkl_vkg_default})
+# KTX2 textures on the libktx (the user, 2026-12-20: "Faz wrappers do ktx no vkl"): off by default, so an
+# app that has its own libktx (the OwlView, through owl::texture) never links a second one. From vcpkg
+# (vcpkg.json's "ktx" feature, build.py --ktx) or anywhere CMAKE_PREFIX_PATH finds KtxConfig.cmake.
+option(VKL_KTX "KTX2 textures: vkg::Texture::from_ktx2 and TextureFactory::from_ktx2 (libktx)" OFF)
+if(VKL_KTX)
+    find_package(Ktx CONFIG REQUIRED)
+endif()
 if(VKL_VKG)
-    add_library(vkg STATIC src/vkg/gl.cpp src/vkg/objects.cpp src/vkg/program.cpp src/vkg/bound.cpp)
+    add_library(vkg STATIC src/vkg/gl.cpp src/vkg/objects.cpp src/vkg/program.cpp src/vkg/bound.cpp src/vkg/ktx.cpp)
     add_library(vkl::vkg ALIAS vkg)
     target_include_directories(vkg PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
     target_include_directories(vkg SYSTEM PUBLIC ${VKL_GLES3_INCLUDE})
     target_compile_features(vkg PUBLIC cxx_std_23)
     target_compile_options(vkg PRIVATE ${VKL_WARNINGS})
+    # 0 or 1, never undefined: tests and callers can #if on it
+    target_compile_definitions(vkg PUBLIC VKL_KTX=$<BOOL:${VKL_KTX}>)
+    if(VKL_KTX)
+        target_link_libraries(vkg PRIVATE KTX::ktx)
+    endif()
 endif()
 
 # ── libvkc.a: shader files, compilers and SPIR-V tools (namespace vkc), on top of libvkl ──

@@ -16,6 +16,15 @@
       "dependencies": [
         "reflectcpp"
       ]
+    },
+    "ktx": {
+      "description": "KTX2 textures (VKL_KTX, build.py --ktx): the libktx for vkg::Texture::from_ktx2 and TextureFactory::from_ktx2",
+      "dependencies": [
+        {
+          "name": "ktx",
+          "default-features": false
+        }
+      ]
     }
   }
 }

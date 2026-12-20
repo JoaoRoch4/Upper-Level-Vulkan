@@ -193,6 +193,14 @@ namespace vkg
         };
 
         [[nodiscard]] static auto create(const Desc& desc) -> Result<Texture>;
+        /**
+         * A KTX2 file with all its levels: UASTC or ETC1S is transcoded to
+         * ASTC 4x4 where supports(astc_4x4), else RGBA8; an RGBA8 or ASTC 4x4
+         * file is sent as it is. Rows from the top, as the file has them: the
+         * picture shows upright, as the same file does on Vulkan. Needs
+         * VKL_KTX (else an error saying so).
+         */
+        [[nodiscard]] static auto from_ktx2(std::span<const std::byte> file) -> Result<Texture>;
         /** Not owned; linear filtering and clamping are set on it (the only ones external textures allow). */
         [[nodiscard]] static auto adopt_external(GLuint id, std::uint32_t width, std::uint32_t height) -> Texture;
         ~Texture();
@@ -206,13 +214,16 @@ namespace vkg
         [[nodiscard]] auto external() const noexcept -> bool { return external_; }
         [[nodiscard]] auto width() const noexcept -> std::uint32_t { return width_; }
         [[nodiscard]] auto height() const noexcept -> std::uint32_t { return height_; }
+        /** Its mip levels (1 for a plain texture). */
+        [[nodiscard]] auto levels() const noexcept -> std::uint32_t { return levels_; }
 
     private:
-        Texture(GLuint id, std::uint32_t width, std::uint32_t height, bool external, bool owned) noexcept
-            : id_{ id }, width_{ width }, height_{ height }, external_{ external }, owned_{ owned } {}
+        Texture(GLuint id, std::uint32_t width, std::uint32_t height, bool external, bool owned, std::uint32_t levels = 1) noexcept
+            : id_{ id }, width_{ width }, height_{ height }, levels_{ levels }, external_{ external }, owned_{ owned } {}
         GLuint        id_;
         std::uint32_t width_;
         std::uint32_t height_;
+        std::uint32_t levels_;   ///< Mip levels in the storage (1 without a pyramid)
         bool          external_;
         bool          owned_;
     };

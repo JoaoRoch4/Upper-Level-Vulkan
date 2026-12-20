@@ -6,7 +6,8 @@
 //   video:   an external texture (samplerExternalOES) fed by an EGLImage, as MediaCodec does;
 //   errors:  unknown name, missing binding, 2D texture on an external sampler, wrong stage;
 //   compressed: an ASTC 4x4 block and an RGBA8 mip pyramid sampled back, and the
-//               levels the texture refuses (the thumbnails' path on the phone).
+//               levels the texture refuses (the thumbnails' path on the phone);
+//   ktx2 (VKL_KTX): a UASTC file loaded with all its levels, upright as on Vulkan.
 #include <vkc/vkc.hpp>
 #include <vkg/vkg.hpp>
 #include <vkl/log.hpp>
@@ -22,6 +23,9 @@
 #include <fstream>
 #include <numeric>
 #include <vector>
+#if VKL_KTX
+#include <ktx.h>
+#endif
 
 namespace
 {
@@ -382,6 +386,76 @@ void main() { pixel = textureLod(picture, uv, 2.0); }
             expect(!wrong && wrong.error().kind == vkg::ErrorKind::WrongType && wrong.error().message.find("4x4") != std::string::npos,
                    "a level that isn't half the one before: refused");
         }
+
+#if VKL_KTX
+        // ── 6. KTX2 files (the thumbnails' files): UASTC transcoded to what this GL samples ──
+        if (ok(plain))
+        {
+            // An 8x8 picture, top half red and bottom half blue, rows from the top as in any picture
+            // file; its pyramid down to 1x1, encoded to UASTC by the libktx itself.
+            ktxTextureCreateInfo info{};
+            info.vkFormat      = 37;   // VK_FORMAT_R8G8B8A8_UNORM
+            info.baseWidth     = 8;
+            info.baseHeight    = 8;
+            info.baseDepth     = 1;
+            info.numDimensions = 2;
+            info.numLevels     = 4;
+            info.numLayers     = 1;
+            info.numFaces      = 1;
+            ktxTexture2* made  = nullptr;
+            bool         made_ok = ktxTexture2_Create(&info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &made) == KTX_SUCCESS;
+            for (std::uint32_t level = 0, side = 8; made_ok && level < 4; ++level, side /= 2)
+            {
+                std::vector<std::uint8_t> rgba(std::size_t{ side } * side * 4);
+                for (std::uint32_t y = 0; y < side; ++y)
+                    for (std::uint32_t x = 0; x < side; ++x)
+                    {
+                        const std::size_t i = (std::size_t{ y } * side + x) * 4;
+                        const bool        top = side == 1 || y < side / 2;
+                        rgba[i] = top ? 255 : 0, rgba[i + 2] = top ? 0 : 255, rgba[i + 3] = 255;
+                    }
+                made_ok = ktxTexture_SetImageFromMemory(ktxTexture(made), level, 0, 0, rgba.data(), rgba.size()) == KTX_SUCCESS;
+            }
+            ktxBasisParams params{};
+            params.structSize = sizeof(params);
+            params.uastc      = KTX_TRUE;
+            ktx_uint8_t* file  = nullptr;
+            ktx_size_t   bytes = 0;
+            made_ok = made_ok && ktxTexture2_CompressBasisEx(made, &params) == KTX_SUCCESS
+                 && ktxTexture_WriteToMemory(ktxTexture(made), &file, &bytes) == KTX_SUCCESS;
+            if (made != nullptr) ktxTexture2_Destroy(made);
+            expect(made_ok, "ktx2: an 8x8 UASTC file with 4 levels, made by the libktx");
+            if (made_ok)
+            {
+                const auto loaded = vkg::Texture::from_ktx2(std::as_bytes(std::span{ file, bytes }));
+                expect(ok(loaded) && loaded->width() == 8 && loaded->height() == 8 && loaded->levels() == 4,
+                       "ktx2: loaded as an 8x8 texture with its 4 levels");
+                if (loaded)
+                {
+                    auto canvas = vkg::Texture::create({ .width = 8, .height = 8 });
+                    auto board = canvas ? vkg::Target::create(*canvas) : skipped<vkg::Target>();
+                    auto shown  = board ? vkg::use(*plain).bind("picture", *loaded).into(*board).draw(3) : skipped<void>();
+                    auto back   = shown ? vkg::Readback::start(*board, 0, 0, 8, 8) : skipped<vkg::Readback>();
+                    if (ok(back))
+                    {
+                        const auto pixels = back->pixels();
+                        const auto near   = [](std::array<int, 4> p, std::array<int, 4> want) {
+                            for (std::size_t c = 0; c < 4; ++c)
+                                if (std::abs(p[c] - want[c]) > 12) return false;
+                            return true;
+                        };
+                        // Picture row 1 is red, row 6 blue: upright, as the same file is on Vulkan
+                        expect(near(at(pixels, 8, 8, 4, 1), { 255, 0, 0, 255 }) && near(at(pixels, 8, 8, 4, 6), { 0, 0, 255, 255 }),
+                               "ktx2: drawn upright (top red, bottom blue)");
+                    }
+                }
+                std::free(file);   // the libktx's malloc
+            }
+            const std::array<std::byte, 64> junk{};
+            auto refused = vkg::Texture::from_ktx2(junk);
+            expect(!refused && refused.error().kind == vkg::ErrorKind::WrongType, "ktx2: bytes that aren't KTX2 are refused");
+        }
+#endif
     }   // every vkg object goes while the context is still current
 
     vkl::println("\n{} failure(s)", failures);

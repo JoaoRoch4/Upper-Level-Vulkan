@@ -85,6 +85,7 @@ class Options:
     meta: str | None
     vcpkg: Path | None
     setup_vcpkg: Path | None
+    ktx: bool   # KTX2 textures (VKL_KTX): the libktx from vcpkg.json's ktx feature
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,8 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--meta", action="store_true", help="regenerate vkl/meta_generated.hpp (clang AST)")
     parser.add_argument("--meta-check", action="store_true", help="fail if meta_generated.hpp is stale")
     parser.add_argument("--tidy", action="store_true", help="run clang-tidy (configures build/tidy without PCH)")
+    parser.add_argument("--ktx", action="store_true",
+                        help="KTX2 textures (VKL_KTX): vkg::Texture::from_ktx2, TextureFactory::from_ktx2; needs vcpkg")
     parser.add_argument("--vcpkg", type=Path, help="vcpkg root (default: $VCPKG_ROOT, then ~/.local/share/vcpkg)")
     parser.add_argument("--setup-vcpkg", nargs="?", const=VCPKG_DEFAULT, type=Path, metavar="DIR",
                         help="clone + bootstrap vcpkg into DIR (default ~/.local/share/vcpkg)")
@@ -182,6 +185,8 @@ def parse_options(argv: list[str]) -> Options:
     # Not for --mingw: vcpkg.json's reflect-cpp would need a Windows triplet
     vcpkg: Path | None = None if mingw else next((c.resolve() for c in candidates if (c / "vcpkg").is_file()), None)
     setup: Path | None = Path(str(args.setup_vcpkg)).expanduser().resolve() if args.setup_vcpkg is not None else None
+    if bool(args.ktx) and vcpkg is None and setup is None:
+        parser.error("--ktx needs vcpkg (the libktx is vcpkg.json's ktx feature): --setup-vcpkg first")
 
     return Options(
         platform=platform,
@@ -207,6 +212,7 @@ def parse_options(argv: list[str]) -> Options:
         meta="check" if bool(args.meta_check) else ("write" if bool(args.meta) else None),
         vcpkg=vcpkg if setup is None else setup,
         setup_vcpkg=setup,
+        ktx=bool(args.ktx),
     )
 
 
@@ -365,12 +371,16 @@ def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, uni
         f"-DVKL_UNITY={on_off(unity)}",
         f"-DVKL_UNITY_BATCH={opts.batch}",
         f"-DVKL_REFLECT={on_off(opts.vcpkg is not None)}",
+        f"-DVKL_KTX={on_off(opts.ktx)}",
     ]
     if opts.vcpkg is not None:
         args += [
             f"-DCMAKE_TOOLCHAIN_FILE={opts.vcpkg / 'scripts' / 'buildsystems' / 'vcpkg.cmake'}",
             f"-DVCPKG_INSTALLED_DIR={opts.vcpkg / 'installed-vkl'}",
         ]
+        if opts.ktx:
+            # The libktx comes from vcpkg.json's ktx feature, next to reflect-cpp
+            args.append("-DVCPKG_MANIFEST_FEATURES=reflect;ktx")
     if opts.deps is not None:
         args += deps_overrides(opts.deps)
     return args

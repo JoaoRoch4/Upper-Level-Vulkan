@@ -172,7 +172,7 @@ namespace vkg
             gl().DeleteTextures(1, &id);
             return std::unexpected{ Error{ .kind = ErrorKind::Limit, .message = std::format("texture {}x{} ({} levels): GL error 0x{:04x}", width, height, count, e) } };
         }
-        return Texture{ id, width, height, false, true };
+        return Texture{ id, width, height, false, true, static_cast<std::uint32_t>(count) };
     }
 
     /** External textures allow only linear/nearest filtering and clamp-to-edge (OES_EGL_image_external). */
@@ -193,7 +193,7 @@ namespace vkg
     }
 
     Texture::Texture(Texture&& other) noexcept
-        : id_{ std::exchange(other.id_, 0) }, width_{ other.width_ }, height_{ other.height_ }, external_{ other.external_ }, owned_{ other.owned_ }
+        : id_{ std::exchange(other.id_, 0) }, width_{ other.width_ }, height_{ other.height_ }, levels_{ other.levels_ }, external_{ other.external_ }, owned_{ other.owned_ }
     {
     }
 
@@ -205,6 +205,7 @@ namespace vkg
             id_       = std::exchange(other.id_, 0);
             width_    = other.width_;
             height_   = other.height_;
+            levels_   = other.levels_;
             external_ = other.external_;
             owned_    = other.owned_;
         }
