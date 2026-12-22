@@ -1,6 +1,6 @@
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
-#include <vkl/mutex.hpp>
+#include <owl/async/mutex.h>
 #include <vkl/os_thread.hpp>
 #include "text_ring.hpp"
 #include <chrono>
@@ -24,8 +24,8 @@ namespace
     std::atomic<std::uint32_t> g_warnings{ 0 };
 
     // Every APP_LOG line of every thread, for the crash report: what happened just before
-    vkl::Mutex                                       g_log_mutex;
-    constinit vkl::detail::TextRing<64, 240>         g_log VKL_GUARDED_BY(g_log_mutex);
+    owl::async::mutex<std::jthread> g_log_mutex{ "the debug log" };
+    constinit vkl::detail::TextRing<64, 240>         g_log OWL_GUARDED_BY(g_log_mutex);
     const std::chrono::steady_clock::time_point      g_start = std::chrono::steady_clock::now();
 
 
@@ -124,7 +124,7 @@ namespace vkl::debug
 
     auto recent_log() -> std::vector<std::string>
     {
-        const Lock lock{ g_log_mutex };
+        const owl::async::lock lock{ g_log_mutex };
         return g_log.copy();
     }
 
@@ -146,7 +146,7 @@ namespace vkl::detail
         {
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
             const std::string head = std::format("{:9.3f}s tid {:<6} | ", seconds, os::current_thread_id());
-            const Lock lock{ g_log_mutex };
+            const owl::async::lock lock{ g_log_mutex };
             g_log.push({ head, line });
         }
         catch (...)   // std::format can throw; a lost history line is better than terminate()

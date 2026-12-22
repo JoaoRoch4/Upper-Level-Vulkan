@@ -1,5 +1,5 @@
 #pragma once
-#include "mutex.hpp"
+#include <owl/async/mutex.h>
 #include "ref_ptr.hpp"
 #include <mutex>
 #include <utility>
@@ -31,13 +31,13 @@ namespace vkl
 
         [[nodiscard]] auto get() const -> ref_ptr<T>
         {
-            const Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             return ptr_;   // add_ref under the lock: the object can't die between read and increment
         }
 
         [[nodiscard]] auto exchange(ref_ptr<T> next) -> ref_ptr<T>
         {
-            const Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             std::swap(ptr_, next);
             return next;   // the previous owner, handed back to the caller
         }
@@ -49,12 +49,12 @@ namespace vkl
 
         explicit operator bool() const
         {
-            const Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             return static_cast<bool>(ptr_);
         }
 
     private:
-        mutable Mutex mutex_;
-        ref_ptr<T>    ptr_ VKL_GUARDED_BY(mutex_);
+        mutable owl::async::mutex<std::jthread> mutex_;
+        ref_ptr<T>    ptr_ OWL_GUARDED_BY(mutex_);
     };
 }

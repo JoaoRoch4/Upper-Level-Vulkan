@@ -2,6 +2,7 @@
 #include "error.hpp"
 #include "spirv.hpp"
 #include "tool.hpp"
+#include <concepts>
 #include <vkl/build.hpp>
 #include <vkl/file.hpp>
 #include <vkl/vk_config.hpp>
@@ -176,10 +177,16 @@ namespace vkc
      * load<vk::ShaderModule>() for a module on vkl::global::gpu.
      */
     template <typename T = spirv::Words>
-    [[nodiscard]] auto load(const std::filesystem::path& spv, const BuildDesc& desc = {}) -> Result<typename loaded<T>::type>
+        requires std::same_as<typename loaded<T>::type, spirv::Words>
+    [[nodiscard]] auto load(const std::filesystem::path& spv, const BuildDesc& desc = {}) -> Result<spirv::Words>
     {
-        if constexpr (std::is_same_v<typename loaded<T>::type, spirv::Words>) return detail::load_words(spv, desc);
-        else return detail::load_module(spv, desc);
+        return detail::load_words(spv, desc);
+    }
+    template <typename T>
+        requires std::same_as<typename loaded<T>::type, vk::UniqueShaderModule>
+    [[nodiscard]] auto load(const std::filesystem::path& spv, const BuildDesc& desc = {}) -> Result<vk::UniqueShaderModule>
+    {
+        return detail::load_module(spv, desc);
     }
 
     // ───────────── one file of a known type ─────────────

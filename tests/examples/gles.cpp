@@ -318,10 +318,10 @@ void main() { pixel = textureLod(picture, uv, 2.0); }
         /** Draws texture through program into a side x side target; true when every pixel is colour (within 1). */
         const auto every_pixel = [](const vkg::pipeline<vkg::kind::graphics>& program, const vkg::Texture& texture, std::uint32_t side, std::array<int, 4> colour) -> bool {
             auto into   = vkg::Texture::create({ .width = side, .height = side });
-            auto target = into ? vkg::Target::create(*into) : skipped<vkg::Target>();
-            if (!ok(target)) return false;
-            auto shown = vkg::use(program).bind("picture", texture).into(*target).draw(3);
-            auto back  = shown ? vkg::Readback::start(*target, 0, 0, side, side) : skipped<vkg::Readback>();
+            auto canvas = into ? vkg::Target::create(*into) : skipped<vkg::Target>();
+            if (!ok(canvas)) return false;
+            auto shown = vkg::use(program).bind("picture", texture).into(*canvas).draw(3);
+            auto back  = shown ? vkg::Readback::start(*canvas, 0, 0, side, side) : skipped<vkg::Readback>();
             if (!ok(shown) || !ok(back)) return false;
             const auto pixels = back->pixels();
             for (std::uint32_t y = 0; y < side; ++y)

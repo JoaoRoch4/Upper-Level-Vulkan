@@ -53,6 +53,17 @@ vkl_fetch(volk           zeux/volk                                      aa76c86a
 vkl_fetch(stb            nothings/stb                                   003501f6d7a8668ce8b6d875e34dd97ad0d5d5b5 none)
 FetchContent_MakeAvailable(vulkan_headers vma volk stb)
 
+# The stl's core, owl::owl (libowl.a: no Qt, no Vulkan): vkl's threads and locks are owl::async's (the
+# user, 2026-12-22: "Usar a stl no vkl"), so its registry and watchdog see them. Inside owl-stl's own build
+# (owl::vk, owl::gl, owl::glesk) the target is already there and this commit isn't used.
+if(NOT TARGET owl::owl)
+    FetchContent_Declare(owlstl
+        URL https://github.com/JoaoRoch4/owl-stl/archive/231ccc52a4c7d67eef1dbc32947417b1897d6317.tar.gz   # 0.26.0
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SYSTEM)   # its headers aren't held to our warnings
+    FetchContent_MakeAvailable(owlstl)
+endif()
+
 if(VKL_VKC)
     # SPIRV-Tools and its headers from the same Vulkan SDK tag (vulkan-sdk-1.4.363.0): they must match
     vkl_fetch(spirv_headers KhronosGroup/SPIRV-Headers 496543121ce6419f23d6fa5d7194ba66c36212d2 none)
@@ -83,7 +94,7 @@ endif()
 set(VKL_WARNINGS
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow
                               -Wno-missing-field-initializers>   # designated initializers zero the rest on purpose
-    # clang only: a VKL_GUARDED_BY member touched without its lock is a build error, not a review comment
+    # clang only: an OWL_GUARDED_BY member touched without its lock is a build error, not a review comment
     $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:Clang>>:-Wthread-safety -Werror=thread-safety>)
 
 # ── libvkl.a: the API, plus the third-party code it needs, in one archive ──
@@ -128,7 +139,7 @@ if(NOT ANDROID AND NOT CMAKE_CXX_FLAGS MATCHES "stdlib=libc\\+\\+")
         target_compile_definitions(vkl PRIVATE VKL_NO_STACKTRACE)
     endif()
 endif()
-target_link_libraries(vkl PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)   # -ldl: volk dlopens libvulkan.so.1; GpuThread
+target_link_libraries(vkl PUBLIC owl::owl ${CMAKE_DL_LIBS} Threads::Threads)   # -ldl: volk dlopens libvulkan.so.1; GpuThread
 
 # Third-party sources: no warnings (not our code), no PCH (its includes would change
 # their configuration), no unity (VMA_IMPLEMENTATION must not leak into other files)
@@ -187,6 +198,7 @@ if(VKL_VKG)
     target_include_directories(vkg PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
     target_include_directories(vkg SYSTEM PUBLIC ${VKL_GLES3_INCLUDE})
     target_compile_features(vkg PUBLIC cxx_std_23)
+    target_link_libraries(vkg PUBLIC owl::owl)   # the lock in vkg::init
     target_compile_options(vkg PRIVATE ${VKL_WARNINGS})
     # 0 or 1, never undefined: tests and callers can #if on it
     target_compile_definitions(vkg PUBLIC VKL_KTX=$<BOOL:${VKL_KTX}>)
@@ -210,14 +222,14 @@ if(VKL_GLESK)
     if(NOT VKL_VKG)
         message(FATAL_ERROR "VKL_GLESK needs VKL_VKG")
     endif()
-    # os_thread.cpp again: thread names without linking libvkl.a, which brings Vulkan. A program with both
+    # os_thread.cpp again: thread names and ids without linking libvkl.a, which brings Vulkan. A program with both
     # archives still gets one copy: the linker takes an archive member only for symbols it still misses.
     add_library(glesk STATIC src/glesk/context.cpp src/glesk/gpu_thread.cpp src/os_thread.cpp)
     add_library(vkl::glesk ALIAS glesk)
     target_include_directories(glesk SYSTEM PRIVATE ${VKL_EGL_INCLUDE})   # vkg brings the GLES headers
     target_compile_options(glesk PRIVATE ${VKL_WARNINGS})
     target_compile_definitions(glesk PUBLIC $<$<CONFIG:Debug,RelWithDebInfo>:APP_LOGGING>)   # vkl::build::debug
-    target_link_libraries(glesk PUBLIC vkg ${VKL_EGL_LIBRARY} ${VKL_GLES_LIBRARY} ${CMAKE_DL_LIBS} Threads::Threads)
+    target_link_libraries(glesk PUBLIC vkg owl::owl ${VKL_EGL_LIBRARY} ${VKL_GLES_LIBRARY} ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
 
 # ── libvkc.a: shader files, compilers and SPIR-V tools (namespace vkc), on top of libvkl ──
@@ -239,6 +251,10 @@ endif()
 include(GNUInstallDirs)
 install(TARGETS vkl ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/vkl DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(DEFINED owlstl_SOURCE_DIR)   # fetched here: whoever takes our .a files needs its too
+    install(TARGETS owl ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY ${owlstl_SOURCE_DIR}/include/owl DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
 if(VKL_VKG)
     install(TARGETS vkg ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(DIRECTORY include/vkg DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

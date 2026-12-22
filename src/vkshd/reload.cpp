@@ -9,8 +9,8 @@ namespace vkshd
         /** Everything that can reload. Observed, not owned: each one leaves in its destructor. */
         struct Registry
         {
-            vkl::Mutex                        mutex;
-            std::vector<detail::Reloadable*>  live VKL_GUARDED_BY(mutex);
+            owl::async::mutex<std::jthread> mutex{ "the reloadable shaders" };
+            std::vector<detail::Reloadable*>  live OWL_GUARDED_BY(mutex);
         };
 
         auto registry() -> Registry&
@@ -24,13 +24,13 @@ namespace vkshd
     {
         void register_reloadable(Reloadable* item)
         {
-            const vkl::Lock lock{ registry().mutex };
+            const owl::async::lock lock{ registry().mutex };
             registry().live.push_back(item);
         }
 
         void unregister_reloadable(Reloadable* item)
         {
-            const vkl::Lock lock{ registry().mutex };
+            const owl::async::lock lock{ registry().mutex };
             std::erase(registry().live, item);
         }
     }
@@ -43,7 +43,7 @@ namespace vkshd
     auto reload_all() -> ReloadReport
     {
         ReloadReport report;
-        const vkl::Lock lock{ registry().mutex };
+        const owl::async::lock lock{ registry().mutex };
         for (detail::Reloadable* item : registry().live)
         {
             auto reloaded = item->reload();

@@ -1,10 +1,12 @@
 # Progresso da vkl
 
-Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git show <hash>` mostra só aquela mudança.
+Estado em 2026-12-22. Uma etapa por commit: `git log` conta a história; `git show <hash>` mostra só aquela mudança.
 
 ![bench](bench.png)
 
 ![duas janelas](bench-2-windows.png)
+
+![vkl, vkg e glesk](bench-3-ways.png)
 
 ## Feito
 
@@ -29,10 +31,11 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 | Donos únicos | `5be6afe` | `unique_ref`, `vram_unique_ptr`, `unique_thread_ptr`, `allocation_count()`, `finish_writes`, `tests/bench_headless.sh` |
 | Thread safety + meta | `526a4e7` | `-Werror=thread-safety` com `Mutex`/`Lock` anotados (achou `next_` lido sem lock); `tools/vkl_meta.py` gera `meta_generated.hpp` do AST (enums, structs `VKL_REFLECT`, docs, padrões) |
 | Diagnóstico | `a99b128` | `vkl::exception` + `or_throw` + `diagnose()`; `tools/vkl_results.py` lê o `vk.xml` (50 códigos, 330 comandos); 37 pontos de falha com `detail::fail`; relatório colorido com links (`docs/diagnosis.png`) |
+| Threads da owl-stl | 2026-12-22 | `GpuThread` e `glesk::GpuThread` sobre o `owl::async::thread`; registro e watchdog da stl veem os jobs; nomes `<nome>-owl`; `vkl::Mutex`/`Lock` e as macros `VKL_GUARDED_BY` saíram pelas da stl; as escadas de `if constexpr` viraram conceitos; `vkl_meta.py` lê o AST com o clang do próprio build; a bancada ganhou as janelas "three ways" e "owl::async threads" |
 
 ## Verificado
 
-- Headless: 79 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
+- Headless: 83 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
 - Bench: `--frames 60` no Weston headless com 1, 2 e 3 janelas, 0 erros e 0 avisos (inclui o worker da GPU de cada janela ligado e derrubado com jobs na fila).
 - Builds (526a4e7): clang 20 Debug e Release, GCC 14, clang 20 + libc++ (caminho do Termux); bench 2 janelas com `tests/bench_headless.sh`, 0 erros, zero warnings com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow`.
 - Provas por remoção (tirar o mecanismo, ver o erro, restaurar):

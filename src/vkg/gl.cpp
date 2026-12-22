@@ -1,5 +1,5 @@
 #include "gl.hpp"
-#include <vkl/mutex.hpp>
+#include <owl/async/mutex.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -27,9 +27,9 @@ namespace vkg
          */
         struct Tables
         {
-            vkl::Mutex                mutex;
-            std::array<detail::Gl, 4> made VKL_GUARDED_BY(mutex){};
-            std::size_t               count VKL_GUARDED_BY(mutex) = 0;
+            owl::async::mutex<std::jthread> mutex;
+            std::array<detail::Gl, 4> made OWL_GUARDED_BY(mutex){};
+            std::size_t               count OWL_GUARDED_BY(mutex) = 0;
         };
         constinit Tables               g_tables;
         const detail::Gl               g_none{};             // before init(): every pointer null
@@ -136,7 +136,7 @@ namespace vkg
             return std::unexpected{ Error{ .kind = ErrorKind::Missing, .message = "GL functions not found (a GLES 3.2 context must be current)", .output = names } };
         }
 
-        const vkl::Lock lock{ g_tables.mutex };
+        const owl::async::lock lock{ g_tables.mutex };
         const std::span<detail::Gl> made{ g_tables.made.data(), g_tables.count };
         const auto                  same  = std::ranges::find(made, gl);
         const detail::Gl*           table = same == made.end() ? nullptr : std::to_address(same);

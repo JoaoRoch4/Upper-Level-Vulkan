@@ -4,7 +4,7 @@
 #include <vkl/gpu_global.hpp>
 #include <vkl/gpu_thread.hpp>
 #include <vkl/meta_generated.hpp>
-#include <vkl/mutex.hpp>
+#include <owl/async/mutex.h>
 #include <vkl/os_process.hpp>
 #include <chrono>
 #include <cstdlib>
@@ -23,7 +23,7 @@ namespace vkl::crash
         constexpr std::string_view file_prefix = "vkl-crash-";
 
         // Two threads failing at once would delete each other's files
-        Mutex g_write_mutex;
+        owl::async::mutex<std::jthread> g_write_mutex{ "the crash files" };
 
         auto env(const char* name) -> std::optional<std::string_view>
         {
@@ -35,21 +35,23 @@ namespace vkl::crash
         // ───────────── one field's value, whatever its type ─────────────
 
         template <typename T>
-        struct is_optional : std::false_type {};
+        concept VulkanNamed = !meta::DescribedEnum<T> && requires(const T& value) { vk::to_string(value); };
         template <typename T>
-        struct is_optional<std::optional<T>> : std::true_type {};
+        concept Text = std::convertible_to<const T&, std::string_view>;
+        template <typename T>
+        concept Named = meta::DescribedEnum<T> || VulkanNamed<T> || Text<T>;
 
+        auto value_text(const meta::DescribedEnum auto& value) -> std::string { return std::string{ meta::name(value) }; }   // the name from the AST
+        auto value_text(const VulkanNamed auto& value) -> std::string { return vk::to_string(value); }                       // vk::Result & co.
+        auto value_text(const Text auto& value) -> std::string { return std::format("\"{}\"", std::string_view{ value }); }
         template <typename T>
-        auto value_text(const T& value) -> std::string
-        {
-            if constexpr (meta::DescribedEnum<T>) return std::string{ meta::name(value) };   // the name from the AST
-            else if constexpr (requires { vk::to_string(value); }) return vk::to_string(value);   // vk::Result & co.
-            else if constexpr (is_optional<T>::value) return value ? value_text(*value) : std::string{ "(none)" };
-            else if constexpr (std::is_convertible_v<const T&, std::string_view>)
-                return std::format("\"{}\"", std::string_view{ value });
-            else if constexpr (std::formattable<T, char>) return std::format("{}", value);   // numbers, bool, durations
-            else return "(no text form)";
-        }
+            requires(!Named<T> && std::formattable<T, char>)   // numbers, bool, durations
+        auto value_text(const T& value) -> std::string { return std::format("{}", value); }
+        template <typename T>
+            requires(!Named<T> && !std::formattable<T, char>)
+        auto value_text(const T&) -> std::string { return "(no text form)"; }
+        template <typename T>
+        auto value_text(const std::optional<T>& value) -> std::string { return value ? value_text(*value) : std::string{ "(none)" }; }
 
         /**
          * One VKL_REFLECT struct, field by field: name, type as written, value,
@@ -134,7 +136,7 @@ namespace vkl::crash
         CrashFiles files{};
         try
         {
-            const Lock lock{ g_write_mutex };
+            const owl::async::lock lock{ g_write_mutex };
             const std::filesystem::path folder = directory();
             std::error_code             fs_error;
             std::filesystem::create_directories(folder, fs_error);

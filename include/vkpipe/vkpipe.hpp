@@ -122,9 +122,9 @@ namespace vkpipe
     private:
         [[nodiscard]] auto label() const -> std::string override;
 
-        mutable vkl::Mutex                   mutex_;
-        Desc                                 desc_ VKL_GUARDED_BY(mutex_);
-        vkl::ref_ptr<vkshd::detail::Program> program_ VKL_GUARDED_BY(mutex_);
+        mutable owl::async::mutex<std::jthread> mutex_;
+        Desc                                 desc_ OWL_GUARDED_BY(mutex_);
+        vkl::ref_ptr<vkshd::detail::Program> program_ OWL_GUARDED_BY(mutex_);
     };
 
     extern template class pipeline<kind::compute>;

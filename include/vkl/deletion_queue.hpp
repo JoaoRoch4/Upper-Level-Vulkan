@@ -88,16 +88,16 @@ namespace vkl
         };
 
         void destroy(const Retired& object) const noexcept;
-        [[nodiscard]] VKL_REQUIRES(mutex_) auto take_all_locked() noexcept -> std::vector<Action>;
+        [[nodiscard]] OWL_REQUIRES(mutex_) auto take_all_locked() noexcept -> std::vector<Action>;
         static void run(std::vector<Action>& ready);
 
         vk::Device         device_;
         GpuQueue&          queue_;       // flush waits for the device: takes the queue lock first
-        mutable Mutex       mutex_;       // destructors may run on any thread
-        std::deque<Entry>   entries_   VKL_GUARDED_BY(mutex_);   // tags only grow: the front is the oldest
-        std::deque<Pending> actions_   VKL_GUARDED_BY(mutex_);   // same frame tags, run outside the lock
-        std::uint64_t       recording_ VKL_GUARDED_BY(mutex_);   // number of the frame being recorded
-        std::uint64_t       completed_ VKL_GUARDED_BY(mutex_);   // every frame below this one has finished
-        std::uint32_t       rings_     VKL_GUARDED_BY(mutex_);   // live FrameRings; deferred while > 0
+        mutable owl::async::mutex<std::jthread> mutex_;   // destructors may run on any thread
+        std::deque<Entry>   entries_   OWL_GUARDED_BY(mutex_);   // tags only grow: the front is the oldest
+        std::deque<Pending> actions_   OWL_GUARDED_BY(mutex_);   // same frame tags, run outside the lock
+        std::uint64_t       recording_ OWL_GUARDED_BY(mutex_);   // number of the frame being recorded
+        std::uint64_t       completed_ OWL_GUARDED_BY(mutex_);   // every frame below this one has finished
+        std::uint32_t       rings_     OWL_GUARDED_BY(mutex_);   // live FrameRings; deferred while > 0
     };
 }

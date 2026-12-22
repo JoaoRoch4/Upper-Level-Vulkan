@@ -1,5 +1,4 @@
 #pragma once
-#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -7,30 +6,15 @@
 namespace vkl::os
 {
     /**
-     * Every thread vkl starts is named "vkl-<name>": debuggers, top -H, Nsight
-     * and Tracy sort threads by name, so all of vkl's sit together.
-     */
-    inline constexpr std::string_view thread_prefix = "vkl-";
-
-    /**
-     * Longest name the OS keeps. Linux and Android: 16 bytes with the NUL
-     * (pthread_setname_np fails with ERANGE past that). Windows'
-     * SetThreadDescription has no practical limit.
-     */
-#if defined(_WIN32)
-    inline constexpr std::size_t max_thread_name = 256;
-#else
-    inline constexpr std::size_t max_thread_name = 15;
-#endif
-
-    /**
-     * "decoder" -> "vkl-decoder": adds the prefix (unless already there) and
-     * cuts to max_thread_name. constexpr-friendly logic, so tests can predict it.
+     * What a debugger, top -H and perf show for a thread called name:
+     * "decoder" -> "decoder-owl". The stl names its threads so
+     * (owl::async::thread::create), vkl's among them; on Linux it is name that is
+     * cut to fit the 15 characters, never the mark.
      */
     [[nodiscard]] auto thread_name(std::string_view name) -> std::string;
 
-    /** Names the calling thread (pthread_setname_np / SetThreadDescription). Best effort, never fails loudly. */
-    void name_current_thread(std::string_view full_name) noexcept;
+    /** What the name of every thread of ours ends in, to tell them from the driver's. */
+    inline constexpr std::string_view thread_mark = "-owl";
 
     /**
      * The calling thread's name as the OS has it (pthread_getname_np /

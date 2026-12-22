@@ -1,6 +1,7 @@
 // Headless smoke test: no window, no SDL.
 // Creates the GPU context, uploads a texture, then makes two deliberate mistakes
 // and checks that the validation messenger catches each one by name.
+#include <owl/async/registry.h>
 #include <vkl/barrier.hpp>
 #include <vkl/log.hpp>
 #include "../common/validation_gate.hpp"
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <istream>
 #include <stdexcept>
 #include <thread>
@@ -108,9 +110,16 @@ namespace
         if (!worker || !out || !pool) return;
         vkl::GpuThread& gpu = **worker;
 
+        // create() returns before the worker has said who it is
+        const auto listed = [] {
+            const auto known = owl::async::threads();
+            return std::ranges::any_of(known, [](const owl::async::ThreadInfo& t) { return t.name == "test-gpu-worker-1" && !t.busy; });
+        };
+        for (int i = 0; i < 2000 && (gpu.info().tid == 0 || !listed()); ++i) std::this_thread::sleep_for(1ms);
         const auto names = vkl::gpu_threads();
         check.expect(names.size() == 1 && names.front().name == vkl::os::thread_name("test-gpu-worker-1")
-                         && names.front().name.starts_with("vkl-"), "registry lists it: vkl- prefix, cut to the OS limit");
+                         && names.front().name.ends_with("-owl"), "gpu_threads() lists it: -owl at its end, cut to the OS limit");
+        check.expect(listed(), "the stl's registry lists it too, idle, with its whole name");
 
         // What the OS itself reports (debuggers and top read the same file): Linux only
         if (const std::filesystem::path comm = std::format("/proc/self/task/{}/comm", names.front().tid); std::filesystem::exists(comm))
@@ -298,7 +307,7 @@ namespace
         auto job = vkl::global::submit([target](vkl::Cmd cmd) { cmd.fillBuffer(target, 0, 4, 1U); });
         check.expect(job.has_value(), "global::submit: no thread argument");
         auto old = vkl::global::start_worker({ .name = "global-2" });   // old owner handed back
-        check.expect(old.has_value() && *old && (*old)->info().name == "vkl-global-1", "exchange hands the old worker back");
+        check.expect(old.has_value() && *old && (*old)->info().name == "global-1-owl", "exchange hands the old worker back");
         check.expect(job.has_value() && job->wait(2s).has_value(), "handle still waits on the replaced worker");
         *old = nullptr;
         job = std::unexpected{ vke::JobError::Stopped };   // drop the last reference to global-1
@@ -363,6 +372,20 @@ namespace
             check.expect((*thread)->ref_count() == 1, "registry observes: it holds no reference");
             auto ticket = (*thread)->submit([](vkl::Cmd) {});
             check.expect(ticket && (*thread)->wait(*ticket, 2s).has_value(), "runs jobs like any GpuThread");
+
+            // What the watchdog would say of a job stuck while recording
+            std::promise<void> started;
+            std::promise<void> release;
+            auto               stuck = (*thread)->submit([&](vkl::Cmd) {
+                started.set_value();
+                release.get_future().wait();
+            });
+            started.get_future().wait();
+            const auto known = owl::async::threads();
+            check.expect(std::ranges::any_of(known, [](const owl::async::ThreadInfo& t) { return t.name == "unique-thread" && t.busy && t.what == "recording job 2"; }),
+                         "the stl's registry: the thread is at 'recording job 2'");
+            release.set_value();
+            check.expect(stuck && (*thread)->wait(*stuck, 2s).has_value(), "and it goes on");
         }   // stop + join here, like std::jthread
         check.expect(!named("unique-thread"), "end of scope: stopped, joined, gone from the registry");
 

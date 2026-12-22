@@ -1,6 +1,7 @@
 // vkl::exception and vkl::diagnose: provoke real failures, print the reports,
 // and check that each piece of the diagnosis is there (or absent) as it should be.
 // VKL_COLOR=always shows the colored report with clickable links even in a pipe.
+#include <owl/async/thread.h>
 #include <vkl/diagnosis.hpp>
 #include <vkl/log.hpp>
 #include "../common/validation_gate.hpp"
@@ -91,8 +92,7 @@ auto main() -> int
         vkl::ThreadInfo seen{};
         std::string     report;
         vkl::CrashFiles files{};
-        std::thread     worker{ [&] {
-            vkl::os::name_current_thread(vkl::os::thread_name("diag-worker"));
+        auto            worker = owl::async::thread<std::jthread>::create("diag-worker", [&] {
             try
             {
                 [[maybe_unused]] auto buffer = vkl::or_throw(alloc->create_buffer({ .size = 0, .usage = BufferUsage::eTransferDst, .name = "empty" }));
@@ -104,9 +104,9 @@ auto main() -> int
                 files  = e.files();
                 e.print();   // the crash files section: the paths and why a dump is missing
             }
-        } };
+        });
         worker.join();
-        expect(seen.name == vkl::os::thread_name("diag-worker"), "thread: the worker's vkl- name, read from the OS");
+        expect(seen.name == vkl::os::thread_name("diag-worker"), "thread: the worker's name, read from the OS");
         expect(seen.id != 0 && seen.id != vkl::os::current_thread_id(), "thread: the worker's id, not main's");
         expect(report.find("thread") != std::string::npos && report.find(seen.name) != std::string::npos,
                "thread: printed in the report");
@@ -119,7 +119,7 @@ auto main() -> int
             std::ifstream     text_file{ files.text };
             const std::string text{ std::istreambuf_iterator<char>{ text_file }, {} };
             expect(!text.empty(), "crash: .txt written");
-            for (const std::string_view part : { "== log", "== memory", "vkl::Diagnosis", "vkl::ThreadInfo", "vkl-diag-worker",
+            for (const std::string_view part : { "== log", "== memory", "vkl::Diagnosis", "vkl::ThreadInfo", "diag-worker-owl",
                                                  "// Kernel id" })
                 expect(text.find(part) != std::string::npos, std::format("crash .txt has: {}", part));
             if constexpr (vkl::build::debug)   // APP_LOG exists only in Debug/RelWithDebInfo

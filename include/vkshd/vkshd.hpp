@@ -1,7 +1,7 @@
 #pragma once
 #include <vkc/vkc.hpp>
 #include <vkl/gpu_factory.hpp>
-#include <vkl/mutex.hpp>
+#include <owl/async/mutex.h>
 #include <vkl/ref_ptr.hpp>
 #include <array>
 #include <cstdint>
@@ -294,9 +294,9 @@ namespace vkshd
     private:
         [[nodiscard]] auto label() const -> std::string override { return name_; }
 
-        mutable vkl::Mutex                             mutex_;
-        std::vector<vkl::ref_ptr<detail::ShaderData>>  shaders_ VKL_GUARDED_BY(mutex_);
-        vkl::ref_ptr<detail::Program>                  program_ VKL_GUARDED_BY(mutex_);
+        mutable owl::async::mutex<std::jthread> mutex_;
+        std::vector<vkl::ref_ptr<detail::ShaderData>>  shaders_ OWL_GUARDED_BY(mutex_);
+        vkl::ref_ptr<detail::Program>                  program_ OWL_GUARDED_BY(mutex_);
         std::string                                    name_;
     };
 }

@@ -431,7 +431,7 @@ namespace vkl
         }
         row("do", d.action);
         // vkl's own threads stand out (cyan): a failure on a worker is a different bug than one on main
-        const bool ours = thread_.name.starts_with(os::thread_prefix);
+        const bool ours = thread_.name.ends_with(os::thread_mark);
         row("thread", thread_.name.empty() ? std::format("id {}", thread_.id)
                                            : std::format("{}  {}", ours ? s.wrap("36", thread_.name) : thread_.name,
                                                          s.wrap("90", std::format("id {}", thread_.id))));

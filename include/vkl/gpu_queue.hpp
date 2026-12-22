@@ -1,5 +1,5 @@
 #pragma once
-#include "mutex.hpp"
+#include <owl/async/mutex.h>
 #include "vk_config.hpp"
 #include <cstdint>
 #include <mutex>
@@ -32,18 +32,18 @@ namespace vkl
          * (e.g. ImGui's backend uploading its textures): hold this
          * lock around the call.
          */
-        [[nodiscard]] VKL_NO_TSA auto lock() -> std::unique_lock<Mutex>   // held by the caller, out of the analysis' sight
+        [[nodiscard]] OWL_NO_THREAD_SAFETY_ANALYSIS auto lock() -> std::unique_lock<owl::async::mutex<std::jthread>>   // held by the caller, out of the analysis' sight
         {
             return std::unique_lock{ mutex_ };
         }
 
         /** The raw handle, unlocked on purpose: for code that locks with lock() itself (ImGui). */
-        [[nodiscard]] VKL_NO_TSA auto handle() const noexcept -> vk::Queue { return queue_; }
+        [[nodiscard]] OWL_NO_THREAD_SAFETY_ANALYSIS auto handle() const noexcept -> vk::Queue { return queue_; }
         [[nodiscard]] auto family() const noexcept -> std::uint32_t { return family_; }
 
     private:
-        Mutex         mutex_;
-        vk::Queue     queue_ VKL_GUARDED_BY(mutex_);   // every call on it must hold the lock
+        owl::async::mutex<std::jthread> mutex_;   // clang checks it on every build: queue_ touched without it is an error
+        vk::Queue     queue_ OWL_GUARDED_BY(mutex_);   // every call on it must hold the lock
         std::uint32_t family_;
     };
 }

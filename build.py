@@ -387,6 +387,7 @@ def deps_overrides(deps: Path) -> list[str]:
         "VMA": "VulkanMemoryAllocator",
         "VOLK": "volk",
         "STB": "stb",
+        "OWLSTL": "owl-stl",
         "SPIRV_HEADERS": "SPIRV-Headers",
         "SPIRV_TOOLS": "SPIRV-Tools",
         "SPIRV_REFLECT": "SPIRV-Reflect",
@@ -486,8 +487,8 @@ def collect_libs(folder: Path) -> Path:
     libs: Path = ROOT / "libs" / folder.name
     libs.mkdir(parents=True, exist_ok=True)
     print(f"\n{libs}")
-    # The last three are what libvkc.a links with
-    for name in ("libvkl.a", "libvkg.a", "libglesk.a", "libvkc.a", "libSPIRV-Tools.a", "libspirv-cross-glsl.a",
+    # libowl.a is what all of them link with, the last three what libvkc.a does
+    for name in ("libowl.a", "libvkl.a", "libvkg.a", "libglesk.a", "libvkc.a", "libSPIRV-Tools.a", "libspirv-cross-glsl.a",
                  "libspirv-cross-core.a"):
         built: Path = folder / "lib" / name
         if built.is_file():

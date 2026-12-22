@@ -20,6 +20,7 @@ import argparse
 import json
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,14 +65,14 @@ class StructDesc:
     fields: list[FieldDesc] = field(default_factory=list)
 
 
-def compile_flags(build: Path) -> list[str]:
+def compile_flags(build: Path) -> tuple[str, list[str]]:
     """
-    @brief Include paths, defines and -std of a vkl source, from compile_commands.json.
+    @brief The compiler, include paths, defines and -std of a vkl source, from compile_commands.json.
 
     Any src/*.cpp entry has the full set (library includes + third-party SYSTEM
     paths); a unity build lists unity files, which carry the same flags.
     @param build Configured build folder.
-    @return Flags to parse the headers exactly as the library build does.
+    @return The compiler, and the flags to parse the headers exactly as the library build does.
     """
     entries: list[dict[str, str]] = json.loads((build / "compile_commands.json").read_text())
     entry = next(e for e in entries if "/src/" in e["file"] or "Unity/unity_" in e["file"])
@@ -86,10 +87,11 @@ def compile_flags(build: Path) -> list[str]:
         if args[i].startswith(("-I", "-D", "-std")):
             flags.append(args[i])
         i += 1
-    return flags
+    compiler: str = next((a for a in args if Path(a).name.startswith("clang++")), "")   # ccache may come first
+    return compiler, flags
 
 
-def dump(flags: list[str], tu: Path, name_filter: str) -> list[Node]:
+def dump(compiler: str, flags: list[str], tu: Path, name_filter: str) -> list[Node]:
     """
     @brief Runs clang's JSON AST dump, filtered to declarations named *name_filter*.
 
@@ -100,8 +102,9 @@ def dump(flags: list[str], tu: Path, name_filter: str) -> list[Node]:
     """
     cmd: list[str] = ["clang++", *flags, "-x", "c++", "-fsyntax-only", "-fparse-all-comments",
                       "-Xclang", "-ast-dump=json", "-Xclang", f"-ast-dump-filter={name_filter}", str(tu)]
-    clang: str | None = next((c for c in ("clang++-21", "clang++-20", "clang++-19", "clang++-18", "clang++")
-                              if subprocess.run(["which", c], capture_output=True).returncode == 0), None)
+    # The build's own clang: its standard library is known to compile vkl. A GCC build falls back to the newest one
+    versions: list[str] = [f"clang++-{n}" for n in range(30, 17, -1)]
+    clang: str | None = next((c for c in (compiler, *versions, "clang++") if c and shutil.which(c)), None)
     if clang is None:
         sys.exit("vkl_meta: clang++ not found")
     cmd[0] = clang
@@ -299,7 +302,7 @@ def main() -> None:
     args = parser.parse_args()
 
     headers: list[Path] = sorted(p for p in (ROOT / "include" / "vkl").glob("*.hpp") if p.name not in SKIP)
-    flags: list[str] = compile_flags(Path(str(args.build)).resolve())
+    compiler, flags = compile_flags(Path(str(args.build)).resolve())
 
     with tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False) as tu:
         tu.write("".join(f'#include <vkl/{h.name}>\n' for h in headers))
@@ -308,7 +311,7 @@ def main() -> None:
     walker = Walker()
     for name_filter in ("vke", "vkl"):
         walker.file = ""
-        for node in dump(flags, tu_path, name_filter):
+        for node in dump(compiler, flags, tu_path, name_filter):
             walker.walk(node, [])
     tu_path.unlink()
 

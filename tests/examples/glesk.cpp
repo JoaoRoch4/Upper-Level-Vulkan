@@ -3,17 +3,20 @@
 //   thread:   jobs in order, a value from work handed to done when the GPU is finished, objects held for later jobs;
 //   errors:   a vkg error, an exception and a GL error each fail one job, and the thread goes on;
 //   stopping: every accepted job is answered once, and everything it captured dies on the worker;
-//   hang:     a job slower than gpu_timeout is reported;
+//   hang:     a job slower than gpu_timeout is reported, by the thread and by the stl's watchdog;
 //   together: two threads and this one's context use vkg at the same time.
 #include <glesk/glesk.hpp>
 #include <vkl/log.hpp>
 #include <vkl/os_thread.hpp>
+#include <owl/async/registry.h>
+#include <owl/async/watchdog.h>
 #include <EGL/egl.h>
 #include <atomic>
 #include <algorithm>
 #include <cstring>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -216,7 +219,7 @@ void main()
         expect(!never && never.error().kind == glesk::ErrorKind::Timeout, "wait() for a job that doesn't exist: Timeout");
 
         const auto info = gpu.info();
-        expect(info.name == "vkl-jobs" && info.submitted == 25 && info.finished == 25 && info.failed == 0 && info.in_flight == 0, "info(): 25 jobs, none failed");
+        expect(info.name == "jobs-owl" && info.submitted == 25 && info.finished == 25 && info.failed == 0 && info.in_flight == 0, "info(): 25 jobs, none failed");
     }
 
     void test_errors()
@@ -257,11 +260,11 @@ void main()
         const auto heard = [&told](std::string_view start) {
             return std::ranges::any_of(told, [start](const std::string& line) { return line.starts_with(start); });
         };
-        expect(heard("vkl-errors error "), "on_message: the driver's message, with the thread's name");
+        expect(heard("errors-owl error "), "on_message: the driver's message, with the thread's name");
 
         auto silent = gpu.submit([] { throw std::runtime_error{ "unheard" }; });
         auto thrower = gpu.submit([] {}, [](glesk::Result<void>) { throw std::runtime_error{ "in done" }; });
-        expect(ok(silent) && ok(thrower) && ok(gpu.wait(*thrower, 10s)) && heard("vkl-errors job ") && heard("vkl-errors done "),
+        expect(ok(silent) && ok(thrower) && ok(gpu.wait(*thrower, 10s)) && heard("errors-owl job ") && heard("errors-owl done "),
                "a failure with no done, and a done that throws: told to on_message");
         expect(gpu.info().failed == 4, "info(): 4 failed");
     }
@@ -300,6 +303,9 @@ void main()
             }
             started.get_future().wait();
             worker = gpu.info().tid;
+            const auto known = owl::async::threads();
+            expect(std::ranges::any_of(known, [worker](const owl::async::ThreadInfo& t) { return t.name == "stop" && static_cast<std::uint64_t>(t.id) == worker && t.busy && t.what == "job 1"; }),
+                   "the stl's registry has the thread, at its job");
             // Released a little after the destructor below has asked the worker to stop
             const auto later = std::async(std::launch::async, [&release] {
                 std::this_thread::sleep_for(100ms);
@@ -314,6 +320,13 @@ void main()
 
     void test_hang()
     {
+        std::mutex               said_mutex;
+        std::vector<std::string> said;   // "<thread>: <what>", written on the watchdog's thread
+        const auto               listener = [&](const owl::async::Report& report) {
+            const std::scoped_lock lock{ said_mutex };
+            if (report.what == owl::async::Report::What::kStalled) said.push_back(report.thread.name + ": " + report.thread.what);
+        };
+        owl::async::Watchdog watchdog{ owl::async::Watchdog::Listener::ref(listener), 1ms };
         auto made = glesk::GpuThread::create({ .name = "slow", .gpu_timeout = 1ms, .context = { .on_message = [](const glesk::Message&) {} } });
         if (!ok(made))
         {
@@ -340,6 +353,8 @@ void main()
         expect(ok(ticket) && ok(gpu.wait(*ticket, 50s)) && fine, "a job slower than gpu_timeout still finishes");
         const auto info = gpu.info();
         expect(info.hangs == 1, "and is reported once as a hang");
+        watchdog.stop();
+        expect(std::ranges::count(said, "slow: job 1 on the GPU") == 1, "the stl's watchdog names the thread and the job, once");
         vkl::println("       on the GPU for {}", info.max_gpu);
     }
 
