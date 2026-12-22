@@ -20,10 +20,12 @@ python build.py --tidy               # build/tidy/tidy.txt (.clang-tidy); sem PC
 python build.py --gcc                # GCC em vez do clang (padrão: o clang mais novo >= 18)
 python build.py --mingw --test       # .exe do Windows (MinGW-w64, cmake/mingw64.cmake); ctest roda no wine
 python build.py --meta               # regenera include/vkl/meta_generated.hpp do AST (--meta-check: falha se velho)
-python build.py --setup-vcpkg        # vcpkg em ~/.local/share/vcpkg; builds com reflect-cpp em build/<b>-vcpkg
+python build.py --setup-vcpkg        # vcpkg em ~/.local/share/vcpkg
+python build.py --reflect            # + o exemplo com reflect-cpp, do vcpkg, em build/<b>-vcpkg
 ```
 
-- Pastas: `build/clang-<tipo>`, `build/gcc-<tipo>`, `build/mingw-<tipo>`, `build/<...>-vcpkg` no PC, `build/termux-<tipo>` no Termux; saída em `lib/` e `bin/`.
+- Pastas: `build/clang-<tipo>`, `build/gcc-<tipo>`, `build/mingw-<tipo>`, `build/<...>-vcpkg` no PC, `build/termux-<tipo>` no Termux; saída em `lib/` e `bin/`. **Os `.a` prontos ficam em `libs/<pasta de build>/`** (o usuário, 2026-12-22: "Faz ele deixar o resultado em uma pasta libs").
+- O que quebrava o `build.py` até 2026-12-22 ("O vkl tem um build.py mas ta quebrado"): sem Wayland o SDL do bench parava o configure (agora o bench só liga com as bibliotecas dele; `--bench` força); os clangs 22 e 23 eram ignorados; trocar de clang na mesma pasta fazia o CMake apagar o cache e perder todas as `-D` (agora a pasta recomeça, `build-py-compiler.txt`); e ter um vcpkg ligava o reflect-cpp sozinho (agora só com `--reflect`).
 - Compilador: clang ≥ 18 no PC (o mais novo), g++ ≥ 14 com `--gcc`; clang + libc++ no Termux. Conferido em Ubuntu 24.04 e Fedora 42 (base do Nobara: clang 20, GCC 15, MinGW 14).
 - `compile_commands.json` na raiz é um link para o último build (clangd).
 - Dependências por FetchContent em commits fixos (`CMakeLists.txt`). Offline: checkouts em `deps/` (gitignored, usado automaticamente) ou `--deps <pasta>`.

@@ -74,6 +74,7 @@ python build.py --tidy               # clang-tidy report (build/tidy/tidy.txt)
 python build.py --emit ast,ir,asm    # per-source AST, LLVM IR and assembly
 python build.py --meta               # regenerate include/vkl/meta_generated.hpp
 python build.py --install ~/.local   # lib/libvkl.a + headers
+# every build leaves its .a files in libs/<build>/
 tests/bench_headless.sh build/clang-debug 60 2   # bench, 2 windows, private Weston
 ```
 
@@ -87,7 +88,7 @@ The library itself fetches its dependencies with CMake's FetchContent. `vcpkg.js
 |---|---|---|---|
 | `reflect` | yes | reflect-cpp | `vkl_example_reflect` |
 
-With `VCPKG_ROOT` set (or vcpkg in `~/.local/share/vcpkg`), `python build.py` installs the manifest through vcpkg's CMake toolchain into `build/<build>-vcpkg`. To skip the default feature: `-DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON -DVKL_REFLECT=OFF`.
+With `VCPKG_ROOT` set (or vcpkg in `~/.local/share/vcpkg`), `python build.py --reflect` installs the manifest through vcpkg's CMake toolchain into `build/<build>-vcpkg`. Without `--reflect` or `--ktx`, vcpkg is not used.
 
 ### Using it from CMake
 

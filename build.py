@@ -15,7 +15,11 @@ Examples:
     python build.py --gcc                # GCC instead of the default clang
     python build.py --mingw --test       # Windows .exe from Linux (MinGW-w64), tests run in wine
     python build.py --meta               # regenerate include/vkl/meta_generated.hpp from the AST
-    python build.py --setup-vcpkg        # clone + bootstrap vcpkg, then builds use reflect-cpp
+    python build.py --setup-vcpkg        # clone + bootstrap vcpkg
+    python build.py --reflect            # + the reflect-cpp example, from vcpkg
+
+Each build leaves its .a files in libs/<build>/, e.g. libs/clang-debug/ (the user,
+2026-12-22: "Faz ele deixar o resultado em uma pasta libs").
 
 Every configure exports compile_commands.json and links it at the repo root,
 so clangd and clang-tidy see the exact flags of the last build.
@@ -33,12 +37,16 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from enum import Enum
+from functools import cache
 from pathlib import Path
 from typing import Final
 
 ROOT: Final[Path] = Path(__file__).resolve().parent
 MIN_GCC: Final[int] = 14     # first GCC with <print> and enough C++23
 MIN_CLANG: Final[int] = 18   # first clang whose libc++ has std::ranges::contains
+CLANGS: Final[tuple[str, ...]] = tuple(f"-{major}" for major in range(30, MIN_CLANG - 1, -1))  # newest first
+# What SDL3 needs to open the bench's Wayland window; without it SDL stops the whole configure
+BENCH_LIBS: Final[tuple[str, ...]] = ("wayland-client", "wayland-cursor", "wayland-egl", "xkbcommon", "egl")
 EMIT_KINDS: Final[frozenset[str]] = frozenset({"ast", "ir", "asm"})
 VCPKG_DEFAULT: Final[Path] = Path.home() / ".local" / "share" / "vcpkg"
 
@@ -85,6 +93,7 @@ class Options:
     meta: str | None
     vcpkg: Path | None
     setup_vcpkg: Path | None
+    reflect: bool   # the reflect-cpp example (VKL_REFLECT), from vcpkg
     ktx: bool   # KTX2 textures (VKL_KTX): the libktx from vcpkg.json's ktx feature
 
 
@@ -108,6 +117,17 @@ def detect_platform() -> Platform:
     return Platform.TERMUX if in_termux else Platform.DESKTOP
 
 
+def missing_bench_libs() -> list[str]:
+    """
+    @brief The development packages the bench needs and this machine lacks.
+    @return pkg-config names; all of them without pkg-config.
+    """
+    if shutil.which("pkg-config") is None:
+        return list(BENCH_LIBS)
+    return [lib for lib in BENCH_LIBS
+            if subprocess.run(["pkg-config", "--exists", lib], check=False).returncode != 0]
+
+
 def parse_options(argv: list[str]) -> Options:
     """
     @brief Reads the command line into an Options value.
@@ -122,11 +142,13 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--platform", choices=["auto", "desktop", "termux"], default="auto")
     parser.add_argument("--no-tests", action="store_true", help="library only")
     parser.add_argument("--no-bench", action="store_true", help="skip the SDL3 + ImGui bench")
-    parser.add_argument("--bench", action="store_true", help="build the bench even in Termux")
+    parser.add_argument("--bench", action="store_true", help="build the bench even where it is off by default")
     parser.add_argument("--no-pch", action="store_true")
     parser.add_argument("--no-unity", action="store_true", help="fastest rebuilds while editing")
     parser.add_argument("--batch", default="auto", help="API sources per unity file (auto, 0 or N)")
-    parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 2)
+    # On the phone more jobs than this end with Android killing Termux for memory
+    parser.add_argument("-j", "--jobs", type=int,
+                        default=3 if detect_platform() is Platform.TERMUX else os.cpu_count() or 2)
     parser.add_argument("--cxx", help="C++ compiler to use (default: picked per platform)")
     parser.add_argument("--deps", type=Path, help="folder with local checkouts (default: ./deps if it exists)")
     parser.add_argument("--clean", action="store_true", help="delete the build folder first")
@@ -143,6 +165,8 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--meta", action="store_true", help="regenerate vkl/meta_generated.hpp (clang AST)")
     parser.add_argument("--meta-check", action="store_true", help="fail if meta_generated.hpp is stale")
     parser.add_argument("--tidy", action="store_true", help="run clang-tidy (configures build/tidy without PCH)")
+    parser.add_argument("--reflect", action="store_true",
+                        help="the reflect-cpp introspection example (VKL_REFLECT); needs vcpkg")
     parser.add_argument("--ktx", action="store_true",
                         help="KTX2 textures (VKL_KTX): vkg::Texture::from_ktx2, TextureFactory::from_ktx2; needs vcpkg")
     parser.add_argument("--vcpkg", type=Path, help="vcpkg root (default: $VCPKG_ROOT, then ~/.local/share/vcpkg)")
@@ -161,9 +185,13 @@ def parse_options(argv: list[str]) -> Options:
     platform_arg: str = str(args.platform)
     platform: Platform = detect_platform() if platform_arg == "auto" else Platform(platform_arg)
     tests: bool = not bool(args.no_tests)
-    # Bench: on with tests on the desktop, off in Termux; --bench / --no-bench override
-    bench_default: bool = tests and platform is Platform.DESKTOP
-    bench: bool = (bench_default or bool(args.bench)) and not bool(args.no_bench) and tests and not mingw
+    # Bench: on with tests on a desktop that can build its window; --bench / --no-bench override
+    bench: bool = tests and not mingw and not bool(args.no_bench)
+    if bench and not bool(args.bench):
+        lacks: list[str] = missing_bench_libs() if platform is Platform.DESKTOP else []
+        bench = platform is Platform.DESKTOP and not lacks
+        if lacks:
+            print(f"bench off: needs {', '.join(lacks)} (--doctor says how to install; --bench forces it)")
 
     build_types: dict[str, BuildType] = {
         "debug": BuildType.DEBUG,
@@ -177,16 +205,21 @@ def parse_options(argv: list[str]) -> Options:
     install: Path | None = Path(str(args.install)).expanduser().resolve() if args.install is not None else None
     cxx: str | None = str(args.cxx) if args.cxx is not None else None
 
-    # vcpkg: explicit path, then $VCPKG_ROOT, then the default install place; only if it's really there
+    # vcpkg only when something asked for comes from it: having one around used to turn reflect-cpp on
+    # by itself, with its ports to compile (and, in Termux, a triplet that needs the NDK).
+    # Explicit path, then $VCPKG_ROOT, then the default install place; only if it's really there
     candidates: list[Path] = [Path(str(args.vcpkg)).expanduser()] if args.vcpkg is not None else []
     if "VCPKG_ROOT" in os.environ:
         candidates.append(Path(os.environ["VCPKG_ROOT"]))
     candidates.append(VCPKG_DEFAULT)
     # Not for --mingw: vcpkg.json's reflect-cpp would need a Windows triplet
-    vcpkg: Path | None = None if mingw else next((c.resolve() for c in candidates if (c / "vcpkg").is_file()), None)
+    wants_vcpkg: bool = bool(args.reflect) or bool(args.ktx)
+    vcpkg: Path | None = None if mingw or not wants_vcpkg else next((c.resolve() for c in candidates if (c / "vcpkg").is_file()), None)
     setup: Path | None = Path(str(args.setup_vcpkg)).expanduser().resolve() if args.setup_vcpkg is not None else None
-    if bool(args.ktx) and vcpkg is None and setup is None:
-        parser.error("--ktx needs vcpkg (the libktx is vcpkg.json's ktx feature): --setup-vcpkg first")
+    if mingw and wants_vcpkg:
+        parser.error("--reflect and --ktx have no Windows build")
+    if wants_vcpkg and vcpkg is None and setup is None:
+        parser.error("--reflect and --ktx need vcpkg (their libraries are vcpkg.json's features): --setup-vcpkg first")
 
     return Options(
         platform=platform,
@@ -210,8 +243,9 @@ def parse_options(argv: list[str]) -> Options:
         emit=emit,
         tidy=bool(args.tidy),
         meta="check" if bool(args.meta_check) else ("write" if bool(args.meta) else None),
-        vcpkg=vcpkg if setup is None else setup,
+        vcpkg=setup if setup is not None and wants_vcpkg else vcpkg,
         setup_vcpkg=setup,
+        reflect=bool(args.reflect),
         ktx=bool(args.ktx),
     )
 
@@ -256,11 +290,11 @@ def pick_toolchain(opts: Options) -> Toolchain:
         return Toolchain(cc="clang", cxx="clang++")
 
     def find_clang() -> Toolchain | None:
-        for suffix in ("-21", "-20", "-19", "-18", ""):
-            version: int | None = compiler_major(f"clang++{suffix}")
-            if version is not None and version >= MIN_CLANG:
-                return Toolchain(cc=f"clang{suffix}", cxx=f"clang++{suffix}")
-        return None
+        # The newest, plain "clang++" included: on Fedora it is the newest one
+        found: list[tuple[int, str]] = [(version, suffix) for suffix in ("", *CLANGS)
+                                        if (version := compiler_major(f"clang++{suffix}")) is not None]
+        version, suffix = max(found, key=lambda pair: pair[0], default=(0, ""))
+        return Toolchain(cc=f"clang{suffix}", cxx=f"clang++{suffix}") if version >= MIN_CLANG else None
 
     def find_gcc() -> Toolchain | None:
         for suffix in ("", "-15", "-14"):
@@ -275,6 +309,20 @@ def pick_toolchain(opts: Options) -> Toolchain:
         if found is not None:
             return found
     sys.exit(f"error: need g++ >= {MIN_GCC} or clang++ >= {MIN_CLANG} (run: python build.py --doctor)")
+
+
+def check_print(tools: Toolchain) -> None:
+    """
+    @brief Stops with the reason when the compiler has no <print>.
+
+    clang uses the system's libstdc++: a new clang over GCC 13's library
+    fails deep in the build with "'print' file not found".
+    @param tools Chosen compilers.
+    """
+    probe = subprocess.run([tools.cxx, "-std=c++23", "-E", "-x", "c++", "-"], input="#include <print>\n",
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, check=False)
+    if probe.returncode != 0:
+        sys.exit(f"error: {tools.cxx} finds no <print>: install libstdc++ 14 or newer (g++-14), or libc++")
 
 
 def build_dir(opts: Options) -> Path:
@@ -370,7 +418,7 @@ def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, uni
         f"-DVKL_PCH={on_off(pch)}",
         f"-DVKL_UNITY={on_off(unity)}",
         f"-DVKL_UNITY_BATCH={opts.batch}",
-        f"-DVKL_REFLECT={on_off(opts.vcpkg is not None)}",
+        f"-DVKL_REFLECT={on_off(opts.reflect)}",
         f"-DVKL_KTX={on_off(opts.ktx)}",
     ]
     if opts.vcpkg is not None:
@@ -378,12 +426,58 @@ def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, uni
             f"-DCMAKE_TOOLCHAIN_FILE={opts.vcpkg / 'scripts' / 'buildsystems' / 'vcpkg.cmake'}",
             f"-DVCPKG_INSTALLED_DIR={opts.vcpkg / 'installed-vkl'}",
         ]
-        if opts.ktx:
-            # The libktx comes from vcpkg.json's ktx feature, next to reflect-cpp
-            args.append("-DVCPKG_MANIFEST_FEATURES=reflect;ktx")
+        # Only the features asked for (vcpkg.json's default is reflect)
+        features: list[str] = [name for name, on in (("reflect", opts.reflect), ("ktx", opts.ktx)) if on]
+        args += ["-DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON", f"-DVCPKG_MANIFEST_FEATURES={';'.join(features)}"]
+        # vcpkg's toolchain ignores this variable; in Termux it names the triplet that works there
+        if triplet := os.environ.get("VCPKG_DEFAULT_TRIPLET"):
+            args.append(f"-DVCPKG_TARGET_TRIPLET={triplet}")
     if opts.deps is not None:
         args += deps_overrides(opts.deps)
     return args
+
+
+def start_over_if_stale(tools: Toolchain, folder: Path) -> None:
+    """
+    @brief Empties a build folder made by another compiler.
+
+    Another path (clang++-18 -> clang++-23) makes CMake throw its cache away
+    halfway and forget every -D of the command line. The same path updated is
+    no better: ninja goes on with the old one's precompiled header, which the
+    new one refuses. A folder with no stamp is from before this check.
+    @param tools Chosen compilers.
+    @param folder Build folder.
+    """
+    # -v also names the GCC whose libstdc++ clang uses
+    key: str = tools.cxx + "\n" + subprocess.run([tools.cxx, "-v"], capture_output=True, text=True, check=False).stderr
+    stamp: Path = folder / "build-py-compiler.txt"
+    made_by: str = stamp.read_text() if stamp.is_file() else ""
+    if (folder / "CMakeCache.txt").is_file() and made_by != key:
+        print(f"the compiler changed: {folder} starts over")
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(key)
+
+
+def collect_libs(folder: Path) -> Path:
+    """
+    @brief Copies this build's vkl libraries to libs/<build folder's name>/.
+    @param folder Build folder; its lib/ holds the archives.
+    @return Where they are now.
+    """
+    libs: Path = ROOT / "libs" / folder.name
+    libs.mkdir(parents=True, exist_ok=True)
+    print(f"\n{libs}")
+    # The last three are what libvkc.a links with
+    for name in ("libvkl.a", "libvkg.a", "libvkc.a", "libSPIRV-Tools.a", "libspirv-cross-glsl.a",
+                 "libspirv-cross-core.a"):
+        built: Path = folder / "lib" / name
+        if built.is_file():
+            shutil.copy2(built, libs / name)
+            print(f"  {name:24} {built.stat().st_size / 1000:8.0f} KB")
+        else:   # turned off since: an old copy would pass for this build's
+            (libs / name).unlink(missing_ok=True)
+    return libs
 
 
 def link_compile_commands(folder: Path) -> None:
@@ -588,7 +682,8 @@ def doctor(opts: Options) -> None:
     # Best GCC among the versioned names, same search as pick_toolchain
     gcc_versions: list[int] = [v for v in (compiler_major(f"g++{s}") for s in ("", "-15", "-14")) if v is not None]
     gcc: int | None = max(gcc_versions) if gcc_versions else None
-    clang: int | None = compiler_major("clang++")
+    clangs: list[int] = [v for v in (compiler_major(f"clang++{s}") for s in ("", *CLANGS)) if v is not None]
+    clang: int | None = max(clangs) if clangs else None
     print(f"platform: {opts.platform.value}")
     for name, found in tools.items():
         print(f"  {name:6} {'ok' if found else 'MISSING'}")
@@ -648,7 +743,9 @@ def main() -> None:
         return
 
     print(f"vkl: {opts.platform.value}, {opts.build_type.value}, {tools.cxx}, bench={'on' if opts.bench else 'off'}, "
-          f"reflect={'on' if opts.vcpkg is not None else 'off'}")
+          f"reflect={'on' if opts.reflect else 'off'}")
+    check_print(tools)
+    start_over_if_stale(tools, folder)
     if opts.configure_only:
         # setup.py: the database for clangd without building (the user, 2026-12-19:
         # "Cria um setup.py por projeto")
@@ -666,6 +763,7 @@ def main() -> None:
         run([sys.executable, str(ROOT / "tools" / "vkl_results.py"), "--headers", str(headers), *check])
         run([sys.executable, str(ROOT / "tools" / "vkl_meta.py"), "--build", str(folder), *check])
     configure_and_build(opts, tools, folder)
+    collect_libs(folder)   # before the tests: a failed one doesn't unmake the libraries
     if opts.emit:
         emit(opts, tools, folder)
 
@@ -675,8 +773,6 @@ def main() -> None:
         run(["cmake", "--install", str(folder), "--prefix", str(opts.install)])
     if opts.run_bench and opts.bench:
         run([str(folder / "bin" / "vkl_bench")], cwd=folder / "bin")
-
-    print(f"\ndone: {folder / 'lib' / 'libvkl.a'}")
 
 
 if __name__ == "__main__":

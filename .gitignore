@@ -1,4 +1,5 @@
 build*/
+libs/
 deps/
 compile_commands.json
 vcpkg_installed/
