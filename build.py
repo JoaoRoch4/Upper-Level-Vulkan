@@ -763,7 +763,8 @@ def main() -> None:
 
     print(f"vkl: {opts.platform.value}, {opts.build_type.value}, {tools.cxx}, bench={'on' if opts.bench else 'off'}, "
           f"reflect={'on' if opts.reflect else 'off'}")
-    check_print(tools)
+    if not opts.mingw:   # Ubuntu's MinGW is GCC 13, without <print>: vkl/log.hpp has its own println for it
+        check_print(tools)
     start_over_if_stale(opts, tools, folder)
     if opts.configure_only:
         # setup.py: the database for clangd without building (the user, 2026-12-19:
