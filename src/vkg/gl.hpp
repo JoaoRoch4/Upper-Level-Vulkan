@@ -68,6 +68,8 @@ namespace vkg::detail
         PFNGLDRAWARRAYSPROC               DrawArrays{};
         PFNGLDRAWARRAYSINSTANCEDPROC      DrawArraysInstanced{};
         PFNGLDISPATCHCOMPUTEPROC          DispatchCompute{};
+
+        auto operator==(const Gl&) const -> bool = default;   // init() again with the same driver: the same table
     };
 
     [[nodiscard]] auto gl() noexcept -> const Gl&;

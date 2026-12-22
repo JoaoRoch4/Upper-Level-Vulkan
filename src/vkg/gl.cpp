@@ -1,7 +1,12 @@
 #include "gl.hpp"
+#include <vkl/mutex.hpp>
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
-#include <optional>
+#include <cstdint>
+#include <memory>
+#include <span>
 #include <string_view>
 #include <format>
 #include <string>
@@ -11,19 +16,37 @@ namespace vkg
 {
     namespace
     {
-        detail::Gl g_gl;           // GL functions are the same for every context of one driver
-        bool       g_ready = false;
-        // What supports() answered, per Format: asked once (GL is one thread), forgotten by init()
-        std::array<std::optional<bool>, 2> g_supported{};
+        /**
+         * Tables of GL functions, one per distinct loader answer. A published table
+         * is never written again: a glesk::GpuThread and Qt's render thread both call
+         * init(), and each may be calling through the current table while the other
+         * does. One driver gives one answer, so in practice one slot is used; a few
+         * more cover a second loader (eglGetProcAddress and Qt's may give different
+         * stubs for the same function). Plain arrays: nothing to destroy at exit,
+         * when GL objects may still be calling through them.
+         */
+        struct Tables
+        {
+            vkl::Mutex                mutex;
+            std::array<detail::Gl, 4> made VKL_GUARDED_BY(mutex){};
+            std::size_t               count VKL_GUARDED_BY(mutex) = 0;
+        };
+        constinit Tables               g_tables;
+        const detail::Gl               g_none{};             // before init(): every pointer null
+        constinit std::atomic<const detail::Gl*> g_current{ &g_none };
+
+        // What supports() answered, per Format: asked once, forgotten when another table is published
+        enum class Known : std::uint8_t { Unasked, Yes, No };
+        std::array<std::atomic<Known>, 2> g_supported{};
 
         /** Whether the current context lists extension (glGetStringi, GLES 3's way: no one long string). */
         auto has_extension(std::string_view extension) -> bool
         {
             GLint count = 0;
-            g_gl.GetIntegerv(GL_NUM_EXTENSIONS, &count);
+            detail::gl().GetIntegerv(GL_NUM_EXTENSIONS, &count);
             for (GLint i = 0; i < count; ++i)
             {
-                const GLubyte* name = g_gl.GetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
+                const GLubyte* name = detail::gl().GetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
                 // GLubyte* is unsigned char*: the API's own character type, read as text
                 if (name != nullptr && std::string_view{ std::bit_cast<const char*>(name) } == extension) return true;
             }
@@ -41,9 +64,9 @@ namespace vkg
         }
     }
 
-    auto detail::gl() noexcept -> const Gl& { return g_gl; }
+    auto detail::gl() noexcept -> const Gl& { return *g_current.load(std::memory_order_acquire); }
 
-    auto ready() noexcept -> bool { return g_ready; }
+    auto ready() noexcept -> bool { return g_current.load(std::memory_order_acquire) != &g_none; }
 
     auto init(GetProc get) -> Result<void>
     {
@@ -112,9 +135,21 @@ namespace vkg
             for (const auto& n : missing) names += (names.empty() ? "" : ", ") + n;
             return std::unexpected{ Error{ .kind = ErrorKind::Missing, .message = "GL functions not found (a GLES 3.2 context must be current)", .output = names } };
         }
-        g_gl        = gl;
-        g_ready     = true;
-        g_supported = {};
+
+        const vkl::Lock lock{ g_tables.mutex };
+        const std::span<detail::Gl> made{ g_tables.made.data(), g_tables.count };
+        const auto                  same  = std::ranges::find(made, gl);
+        const detail::Gl*           table = same == made.end() ? nullptr : std::to_address(same);
+        if (table == nullptr)
+        {
+            if (g_tables.count == g_tables.made.size())
+                return std::unexpected{ Error{ .kind = ErrorKind::Limit, .message = "vkg::init: too many different GL loaders in one process" } };
+            g_tables.made[g_tables.count] = gl;
+            table                         = &g_tables.made[g_tables.count++];
+        }
+        // The same table again (a second context of the same driver) changes nothing for whoever is using it
+        if (g_current.exchange(table, std::memory_order_acq_rel) != table)
+            for (auto& known : g_supported) known.store(Known::Unasked, std::memory_order_relaxed);
         return {};
     }
 
@@ -122,15 +157,16 @@ namespace vkg
     {
         if (!ready()) return false;
         auto& known = g_supported.at(static_cast<std::size_t>(format));
-        if (!known)
+        if (const Known answer = known.load(std::memory_order_relaxed); answer != Known::Unasked) return answer == Known::Yes;
+        bool has = false;
+        switch (format)
         {
-            switch (format)
-            {
-                case Format::rgba8:    known = true; break;
-                case Format::astc_4x4: known = has_extension("GL_KHR_texture_compression_astc_ldr"); break;
-            }
+            case Format::rgba8:    has = true; break;
+            case Format::astc_4x4: has = has_extension("GL_KHR_texture_compression_astc_ldr"); break;
         }
-        return *known;
+        // Two threads asking at once both get the driver's one answer
+        known.store(has ? Known::Yes : Known::No, std::memory_order_relaxed);
+        return has;
     }
 
     auto Error::report() const -> std::string

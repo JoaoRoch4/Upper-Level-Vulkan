@@ -82,7 +82,9 @@ namespace vkg
     /**
      * Loads every GL function vkg calls, through the context's own loader.
      * Call once, with a GLES 3.2 context current (Qt: in the render node).
-     * A missing function is an error naming it.
+     * A missing function is an error naming it. Safe to call again and from
+     * any thread, even while another one is using vkg (glesk's worker beside
+     * Qt's render thread): the functions in use are never overwritten.
      */
     [[nodiscard]] auto init(GetProc get_proc) -> Result<void>;
     [[nodiscard]] auto ready() noexcept -> bool;
