@@ -44,6 +44,10 @@ from typing import Final
 ROOT: Final[Path] = Path(__file__).resolve().parent
 MIN_GCC: Final[int] = 14     # first GCC with <print> and enough C++23
 MIN_CLANG: Final[int] = 18   # first clang whose libc++ has std::ranges::contains
+# Termux's clang targets API 24, whose headers hide what the phone's own libc has
+# (pthread_getname_np is API 26): build for the phone's Android 16 (the user,
+# 2026-12-22: "configura para o Android 36, que é o que eu tenho aqui")
+TERMUX_TARGET: Final[str] = "--target=aarch64-unknown-linux-android36"
 CLANGS: Final[tuple[str, ...]] = tuple(f"-{major}" for major in range(30, MIN_CLANG - 1, -1))  # newest first
 # What SDL3 needs to open the bench's Wayland window; without it SDL stops the whole configure
 BENCH_LIBS: Final[tuple[str, ...]] = ("wayland-client", "wayland-cursor", "wayland-egl", "xkbcommon", "egl")
@@ -412,6 +416,8 @@ def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, uni
         # The MinGW toolchain file names its own compilers (and sysroot, and wine)
         *([f"-DCMAKE_TOOLCHAIN_FILE={ROOT / 'cmake' / 'mingw64.cmake'}"] if opts.mingw
           else [f"-DCMAKE_C_COMPILER={tools.cc}", f"-DCMAKE_CXX_COMPILER={tools.cxx}"]),
+        *([f"-DCMAKE_C_FLAGS={TERMUX_TARGET}", f"-DCMAKE_CXX_FLAGS={TERMUX_TARGET}"]
+          if opts.platform is Platform.TERMUX else []),
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         f"-DVKL_BUILD_TESTS={on_off(opts.tests)}",
         f"-DVKL_BUILD_BENCH={on_off(opts.bench)}",
@@ -437,19 +443,23 @@ def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, uni
     return args
 
 
-def start_over_if_stale(tools: Toolchain, folder: Path) -> None:
+def start_over_if_stale(opts: Options, tools: Toolchain, folder: Path) -> None:
     """
     @brief Empties a build folder made by another compiler.
 
     Another path (clang++-18 -> clang++-23) makes CMake throw its cache away
     halfway and forget every -D of the command line. The same path updated is
     no better: ninja goes on with the old one's precompiled header, which the
-    new one refuses. A folder with no stamp is from before this check.
+    new one refuses. A folder with no stamp is from before this check. In Termux
+    the target counts too: CMake keeps what its checks found for another API.
+    @param opts Parsed options (platform).
     @param tools Chosen compilers.
     @param folder Build folder.
     """
     # -v also names the GCC whose libstdc++ clang uses
     key: str = tools.cxx + "\n" + subprocess.run([tools.cxx, "-v"], capture_output=True, text=True, check=False).stderr
+    if opts.platform is Platform.TERMUX:
+        key += TERMUX_TARGET
     stamp: Path = folder / "build-py-compiler.txt"
     made_by: str = stamp.read_text() if stamp.is_file() else ""
     if (folder / "CMakeCache.txt").is_file() and made_by != key:
@@ -745,7 +755,7 @@ def main() -> None:
     print(f"vkl: {opts.platform.value}, {opts.build_type.value}, {tools.cxx}, bench={'on' if opts.bench else 'off'}, "
           f"reflect={'on' if opts.reflect else 'off'}")
     check_print(tools)
-    start_over_if_stale(tools, folder)
+    start_over_if_stale(opts, tools, folder)
     if opts.configure_only:
         # setup.py: the database for clangd without building (the user, 2026-12-19:
         # "Cria um setup.py por projeto")
