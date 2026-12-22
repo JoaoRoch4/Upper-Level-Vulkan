@@ -157,6 +157,19 @@ namespace vkshd
     // ───────────── layout: the descriptor sets + push constants of a whole program ─────────────
 
     /**
+     * What a recording needs to allocate its descriptor sets: the same for every
+     * draw of a layout, so Layout::create works it out once.
+     */
+    struct SetPlan
+    {
+        static constexpr std::size_t max_sets = 32;   ///< Layout::create refuses more; maxBoundDescriptorSets is 32 at most on the drivers known
+
+        std::vector<vk::DescriptorPoolSize>  sizes{};     ///< One pool with exactly these holds one recording's sets
+        std::vector<std::uint32_t>           indices{};   ///< The set numbers in use, in order; the shaders may skip some
+        std::vector<vk::DescriptorSetLayout> layouts{};   ///< Theirs, one per index
+    };
+
+    /**
      * Set layouts and the pipeline layout, merged from every stage's
      * reflection: a binding two stages use gets both stage bits; the same
      * set/binding with two types is an error. Pipelines and shader objects
@@ -172,7 +185,7 @@ namespace vkshd
             -> Result<vkl::ref_ptr<Layout>>;
 
         Layout(Key, vkl::ref_ptr<vkl::GpuContext> ctx, std::vector<Binding> bindings, std::optional<PushConstants> push,
-               std::vector<vk::DescriptorSetLayout> sets, vk::PipelineLayout layout) noexcept;
+               std::vector<vk::DescriptorSetLayout> sets, SetPlan plan, vk::PipelineLayout layout) noexcept;
         ~Layout();
         Layout(const Layout&)                    = delete;
         auto operator=(const Layout&) -> Layout& = delete;
@@ -181,6 +194,7 @@ namespace vkshd
         [[nodiscard]] auto set_layouts() const noexcept -> std::span<const vk::DescriptorSetLayout> { return sets_; }
         [[nodiscard]] auto bindings() const noexcept -> std::span<const Binding> { return bindings_; }
         [[nodiscard]] auto push_constants() const noexcept -> const std::optional<PushConstants>& { return push_; }
+        [[nodiscard]] auto plan() const noexcept -> const SetPlan& { return plan_; }
         [[nodiscard]] auto context() const noexcept -> const vkl::ref_ptr<vkl::GpuContext>& { return ctx_; }
 
         /** The binding called 'name' (variable or block name), or nullptr. */
@@ -191,6 +205,7 @@ namespace vkshd
         std::vector<Binding>                 bindings_;
         std::optional<PushConstants>         push_;
         std::vector<vk::DescriptorSetLayout> sets_;   // one per set index 0..max, empty ones included
+        SetPlan                              plan_;
         vk::PipelineLayout                   layout_;
     };
 
@@ -199,6 +214,8 @@ namespace vkshd
     /** How a graphics program rasterizes. Pipelines bake it; shader objects set it as dynamic state. */
     struct DrawState
     {
+        static constexpr std::uint32_t max_colors = 8;   ///< maxColorAttachments of the desktop drivers
+
         vk::PrimitiveTopology topology      = vk::PrimitiveTopology::eTriangleList;
         vk::CullModeFlags     cull          = vk::CullModeFlagBits::eNone;
         vk::FrontFace         front         = vk::FrontFace::eCounterClockwise;

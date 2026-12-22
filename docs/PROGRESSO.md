@@ -32,6 +32,7 @@ Estado em 2026-12-22. Uma etapa por commit: `git log` conta a história; `git sh
 | Thread safety + meta | `526a4e7` | `-Werror=thread-safety` com `Mutex`/`Lock` anotados (achou `next_` lido sem lock); `tools/vkl_meta.py` gera `meta_generated.hpp` do AST (enums, structs `VKL_REFLECT`, docs, padrões) |
 | Diagnóstico | `a99b128` | `vkl::exception` + `or_throw` + `diagnose()`; `tools/vkl_results.py` lê o `vk.xml` (50 códigos, 330 comandos); 37 pontos de falha com `detail::fail`; relatório colorido com links (`docs/diagnosis.png`) |
 | Threads da owl-stl | 2026-12-22 | `GpuThread` e `glesk::GpuThread` sobre o `owl::async::thread`; registro e watchdog da stl veem os jobs; nomes `<nome>-owl`; `vkl::Mutex`/`Lock` e as macros `VKL_GUARDED_BY` saíram pelas da stl; as escadas de `if constexpr` viraram conceitos; `vkl_meta.py` lê o AST com o clang do próprio build; a bancada ganhou as janelas "three ways" e "owl::async threads" |
+| Menos alocações | 2026-12-22 | `JobLabel` (rótulo por template), `SetPlan` (pool e sets calculados uma vez por layout), arrays `consteval` dos shader objects: 2,1 → 0,2 alocações por job, 8,4 → 3,4 por desenho |
 
 ## Verificado
 

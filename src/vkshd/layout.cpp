@@ -59,6 +59,24 @@ namespace vkshd
         }
     }
 
+    namespace
+    {
+        auto plan_sets(std::span<const Binding> bindings, std::span<const vk::DescriptorSetLayout> layouts) -> SetPlan
+        {
+            SetPlan plan;
+            for (const Binding& b : bindings)
+            {
+                const auto size = std::ranges::find(plan.sizes, b.type, &vk::DescriptorPoolSize::type);
+                if (size != plan.sizes.end()) size->descriptorCount += b.count;
+                else plan.sizes.emplace_back(b.type, b.count);
+                if (!plan.indices.empty() && plan.indices.back() == b.set) continue;   // sorted by set
+                plan.indices.push_back(b.set);
+                plan.layouts.push_back(layouts[b.set]);
+            }
+            return plan;
+        }
+    }
+
     auto Layout::create(std::span<const Reflection* const> stages, std::string_view name) -> Result<vkl::ref_ptr<Layout>>
     {
         if (!vkl::global::gpu)
@@ -71,6 +89,8 @@ namespace vkshd
 
         // Set indices 0..max all need a layout, even unused ones in the middle
         const std::uint32_t set_count = bindings->empty() ? 0 : bindings->back().set + 1;
+        if (set_count > SetPlan::max_sets)
+            return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("set {} is out of reach: {} sets at most", set_count - 1, SetPlan::max_sets) } };
         std::vector<vk::UniqueDescriptorSetLayout> owned;   // unique until handed to Layout: an error midway leaks nothing
         for (std::uint32_t set = 0; set < set_count; ++set)
         {
@@ -94,15 +114,17 @@ namespace vkshd
         vkl::debug::name(device, *pipeline_layout, "{} layout", name);
 
         for (auto& layout : owned) static_cast<void>(layout.release());   // Layout owns them now (retired in its destructor)
-        return vkl::make_ref<Layout>(Key{}, vkl::global::gpu, std::move(*bindings), push, std::move(sets), pipeline_layout.release());
+        SetPlan plan = plan_sets(*bindings, sets);
+        return vkl::make_ref<Layout>(Key{}, vkl::global::gpu, std::move(*bindings), push, std::move(sets), std::move(plan), pipeline_layout.release());
     }
 
     Layout::Layout(Key, vkl::ref_ptr<vkl::GpuContext> ctx, std::vector<Binding> bindings, std::optional<PushConstants> push,
-                   std::vector<vk::DescriptorSetLayout> sets, vk::PipelineLayout layout) noexcept
+                   std::vector<vk::DescriptorSetLayout> sets, SetPlan plan, vk::PipelineLayout layout) noexcept
         : ctx_{ std::move(ctx) }
         , bindings_{ std::move(bindings) }
         , push_{ push }
         , sets_{ std::move(sets) }
+        , plan_{ std::move(plan) }
         , layout_{ layout }
     {
     }

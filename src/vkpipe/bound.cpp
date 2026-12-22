@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <format>
-#include <map>
 
 namespace vkpipe
 {
@@ -19,6 +18,22 @@ namespace vkpipe
                 || t == vk::DescriptorType::eStorageImage;
         }
         static_assert(is_buffer(vk::DescriptorType::eUniformBuffer) && !is_image(vk::DescriptorType::eUniformBuffer));
+
+        /** The same value for each color attachment a draw may have: shader objects set it on every draw, so the compiler lays it out. */
+        template <typename T>
+        consteval auto for_every_color(T value) -> std::array<T, vkshd::DrawState::max_colors>
+        {
+            std::array<T, vkshd::DrawState::max_colors> all{};
+            all.fill(value);
+            return all;
+        }
+        constexpr auto never         = for_every_color(vk::Bool32{ vk::False });
+        constexpr auto always        = for_every_color(vk::Bool32{ vk::True });
+        constexpr auto every_channel = for_every_color(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG
+                                                       | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
+        constexpr auto alpha_over    = for_every_color(vk::ColorBlendEquationEXT{   // src alpha, 1 - src alpha
+            vk::BlendFactor::eSrcAlpha, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd,
+            vk::BlendFactor::eOne, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd });
 
         /**
          * One recording's descriptor pool. Kept by the command buffer, so it
@@ -139,14 +154,7 @@ namespace vkpipe
         if (program.pipeline) cmd_.bindPipeline(program.point, program.pipeline);
         else
         {
-            std::vector<vk::ShaderStageFlagBits> stages;
-            std::vector<vk::ShaderEXT>           shaders;
-            for (const auto& [stage, object] : program.objects)
-            {
-                stages.push_back(stage);
-                shaders.push_back(object);
-            }
-            cmd_.bindShadersEXT(stages, shaders);
+            for (const auto& [stage, object] : program.objects) cmd_.bindShadersEXT(stage, object);
         }
 
         // ── dynamic state: viewport and scissor; with shader objects, everything a pipeline would have baked ──
@@ -183,19 +191,14 @@ namespace vkpipe
                 cmd_.setPrimitiveTopology(s.topology);
                 cmd_.setPrimitiveRestartEnable(vk::False);
                 cmd_.setVertexInputEXT({}, {});   // no vertex buffers: same as the pipelines' empty vertex input
-                const std::vector<vk::Bool32> enables(s.colors, s.blend ? vk::True : vk::False);
-                const std::vector<vk::ColorComponentFlags> masks(
-                    s.colors, vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
                 if (s.colors > 0)
                 {
-                    cmd_.setColorBlendEnableEXT(0, enables);
-                    cmd_.setColorWriteMaskEXT(0, masks);
+                    const auto& blends = s.blend ? always : never;
+                    cmd_.setColorBlendEnableEXT(0, vk::ArrayProxy{ s.colors, blends.data() });
+                    cmd_.setColorWriteMaskEXT(0, vk::ArrayProxy{ s.colors, every_channel.data() });
                     // Set even with blending off: the validation layer requires it for every
                     // attachment a fragment shader writes (VUID-vkCmdDraw-rasterizerDiscardEnable-09418)
-                    const std::vector<vk::ColorBlendEquationEXT> equations(
-                        s.colors, vk::ColorBlendEquationEXT{ vk::BlendFactor::eSrcAlpha, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd,
-                                                             vk::BlendFactor::eOne, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd });
-                    cmd_.setColorBlendEquationEXT(0, equations);
+                    cmd_.setColorBlendEquationEXT(0, vk::ArrayProxy{ s.colors, alpha_over.data() });
                 }
             }
         }
@@ -204,39 +207,32 @@ namespace vkpipe
         if (!layout.bindings().empty())
         {
             const vk::Device device = layout.context()->device();
-            std::map<vk::DescriptorType, std::uint32_t> counts;
-            std::vector<std::uint32_t>                  used_sets;
-            for (const vkshd::Binding& b : layout.bindings())
-            {
-                counts[b.type] += b.count;
-                if (used_sets.empty() || used_sets.back() != b.set) used_sets.push_back(b.set);   // bindings are sorted by set
-            }
-            std::vector<vk::DescriptorPoolSize> sizes;
-            for (const auto& [type, count] : counts) sizes.emplace_back(type, count);
+            const vkshd::SetPlan& plan = layout.plan();   // which sets and how many descriptors: worked out once, with the layout
             auto [pool_result, pool] = device.createDescriptorPool(
-                vk::DescriptorPoolCreateInfo{}.setMaxSets(static_cast<std::uint32_t>(used_sets.size())).setPoolSizes(sizes));
+                vk::DescriptorPoolCreateInfo{}.setMaxSets(static_cast<std::uint32_t>(plan.indices.size())).setPoolSizes(plan.sizes));
             if (pool_result != vk::Result::eSuccess)
                 return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = std::format("vkCreateDescriptorPool: {}", vk::to_string(pool_result)) } };
             cmd_.keep(vkl::make_ref<DescriptorPool>(layout.context(), pool));   // retired after the GPU is done
 
-            std::vector<vk::DescriptorSetLayout> set_layouts;
-            for (const std::uint32_t set : used_sets) set_layouts.push_back(layout.set_layouts()[set]);
-            auto [sets_result, sets] = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo{ pool, set_layouts });
+            std::array<vk::DescriptorSet, vkshd::SetPlan::max_sets> sets{};   // Layout::create refused more
+            const vk::DescriptorSetAllocateInfo info{ pool, plan.layouts };
+            const vk::Result sets_result = device.allocateDescriptorSets(&info, sets.data());
             if (sets_result != vk::Result::eSuccess)
                 return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = std::format("vkAllocateDescriptorSets: {}", vk::to_string(sets_result)) } };
 
             std::vector<vk::WriteDescriptorSet> writes;
+            writes.reserve(writes_.size());
             for (const Write& w : writes_)
             {
-                const auto index = static_cast<std::size_t>(std::ranges::find(used_sets, w.binding->set) - used_sets.begin());
+                const auto index = static_cast<std::size_t>(std::ranges::find(plan.indices, w.binding->set) - plan.indices.begin());
                 auto write = vk::WriteDescriptorSet{ sets[index], w.binding->binding, 0, 1, w.binding->type };
                 if (is_buffer(w.binding->type)) write.setPBufferInfo(&w.buffer);
                 else write.setPImageInfo(&w.image);
                 writes.push_back(write);
             }
             device.updateDescriptorSets(writes, {});
-            for (std::size_t i = 0; i < used_sets.size(); ++i)   // sets may skip numbers: bind each at its own index
-                cmd_.bindDescriptorSets(program.point, layout.pipeline_layout(), used_sets[i], sets[i], {});
+            for (std::size_t i = 0; i < plan.indices.size(); ++i)   // sets may skip numbers: bind each at its own index
+                cmd_.bindDescriptorSets(program.point, layout.pipeline_layout(), plan.indices[i], sets[i], {});
         }
 
         if (!push_.empty())

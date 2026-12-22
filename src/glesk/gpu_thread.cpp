@@ -1,5 +1,6 @@
 #include "context_state.hpp"
 #include "../gpu_watch.hpp"
+#include "../job_label.hpp"
 #include "../vkg/gl.hpp"
 #include <vkl/os_thread.hpp>
 #include <algorithm>
@@ -177,7 +178,7 @@ namespace glesk
             return;
         }
         context_.state_->last_error.clear();
-        const owl::async::Busy busy{ std::format("job {}", job.ticket.value) };
+        const owl::async::Busy busy{ vkl::detail::JobLabel<"job ">{ job.ticket.value } };
         Result<void>           outcome;
         try
         {
@@ -293,7 +294,7 @@ namespace glesk
         auto&               state  = *context_.state_;
         if (job.done)
         {
-            const owl::async::Busy busy{ std::format("the done of job {}", ticket) };
+            const owl::async::Busy busy{ vkl::detail::JobLabel<"the done of job ">{ ticket } };
             try
             {
                 job.done(std::move(outcome));

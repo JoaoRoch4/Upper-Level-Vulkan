@@ -1,5 +1,6 @@
 #include <vkl/gpu_thread.hpp>
 #include "gpu_watch.hpp"
+#include "job_label.hpp"
 #include <vkl/os_thread.hpp>
 #include <vkl/diagnosis.hpp>
 #include <vkl/debug.hpp>
@@ -8,7 +9,6 @@
 #include <owl/async/worker.h>
 #include <algorithm>
 #include <exception>
-#include <print>
 #include <ranges>
 
 namespace
@@ -370,7 +370,7 @@ namespace vkl
     void GpuThread::execute(Job job)
     {
         state_.store(vke::GpuThreadState::Busy, std::memory_order_relaxed);
-        const owl::async::Busy busy{ std::format("recording job {}", job.ticket.value) };
+        const owl::async::Busy busy{ detail::JobLabel<"recording job ">{ job.ticket.value } };
         Slot& slot = *std::ranges::find_if(slots_, [](const Slot& s) { return !s.job; });   // next_job checked one exists
 
         if (!record(slot, job.record))
@@ -595,7 +595,7 @@ namespace vkl
     {
         (result ? completed_ : failed_).fetch_add(1, std::memory_order_relaxed);
         if (!done) return;
-        const owl::async::Busy busy{ std::format("the done of job {}", ticket.value) };
+        const owl::async::Busy busy{ detail::JobLabel<"the done of job ">{ ticket.value } };
         try
         {
             done(result);

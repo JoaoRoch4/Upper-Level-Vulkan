@@ -38,6 +38,8 @@ namespace vkshd
         {
             if (!vkl::global::gpu || !vkl::global::gpu->shader_objects())
                 return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = "VK_EXT_shader_object is not enabled on this GPU (GpuContext::shader_objects())" } };
+            if (state.colors > DrawState::max_colors)
+                return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("{} color attachments: {} at most", state.colors, DrawState::max_colors) } };
             const vk::Device device = vkl::global::gpu->device();
 
             std::vector<const Reflection*> reflections;

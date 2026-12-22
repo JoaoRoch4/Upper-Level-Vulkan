@@ -202,6 +202,57 @@ auto main() -> int
         expect(!as_draw, "draw() on a compute pipeline: refused");
     }
 
+    // ── 3b. several sets, one number skipped, two kinds of buffer: each binding reaches its own set ──
+    if (glslang)
+    {
+        edit(dir / "sets.comp.glsl", R"(#version 460
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 3) buffer Out { uint v[4]; } result;
+layout(set = 2, binding = 0) uniform Scale { uint by; } scale;
+layout(set = 2, binding = 1) buffer In { uint v[4]; } source;
+void main() { for (uint i = 0u; i < 4u; ++i) result.v[i] = source.v[i] * scale.by; }
+)");
+        const auto numbers = [](vkl::BufferUsage usage, std::array<std::uint32_t, 4> values) {
+            auto buffer = vkl::global::alloc->create_buffer({ .size = sizeof(values), .usage = usage, .memory = vke::Memory::Readback, .name = "sets test" });
+            if (buffer) std::memcpy((*buffer)->mapped().data(), values.data(), sizeof(values));
+            return buffer ? std::move(*buffer) : vkl::ref_ptr<vkl::GpuBuffer>{};
+        };
+        const auto runs = [&](const auto& program) -> bool {
+            const auto result = numbers(vkl::BufferUsage::eStorageBuffer, {});
+            const auto scale  = numbers(vkl::BufferUsage::eUniformBuffer, { 7 });
+            const auto source = numbers(vkl::BufferUsage::eStorageBuffer, { 1, 2, 3, 4 });
+            vkl::CmdBuffer cmd;
+            if (!ok(vkpipe::use(cmd, program).bind("source", source).bind("scale", scale).bind("result", result).dispatch(1))) return false;   // not in set order
+            cmd.to_host();
+            if (!std::move(cmd).run()) return false;
+            std::array<std::uint32_t, 4> got{};
+            std::memcpy(got.data(), result->mapped().data(), sizeof(got));
+            return got == std::array<std::uint32_t, 4>{ 7, 14, 21, 28 };
+        };
+        auto sets = vkshd::shader<Stage::compute>::compile(dir / "sets.comp.glsl");
+        if (ok(sets))
+        {
+            auto program = vkpipe::pipeline<vkpipe::kind::compute>::create({ .shader = *sets });
+            expect(ok(program) && runs(**program), "sets 0 and 2, storage and uniform: every buffer where the shader reads it");
+            if (vkl::global::gpu->shader_objects())
+            {
+                auto objects = vkshd::Objects::compute(*sets);
+                expect(ok(objects) && runs(**objects), "the same sets through shader objects");
+            }
+        }
+        else expect(false, "sets.comp.glsl compiles");
+
+        edit(dir / "far.comp.glsl", R"(#version 460
+layout(local_size_x = 1) in;
+layout(set = 32, binding = 0) buffer Out { uint v; } far;
+void main() { far.v = 1u; }
+)");
+        auto far  = vkshd::shader<Stage::compute>::compile(dir / "far.comp.glsl");
+        auto none = far ? vkpipe::pipeline<vkpipe::kind::compute>::create({ .shader = *far })
+                        : vkc::Result<vkl::ref_ptr<vkpipe::pipeline<vkpipe::kind::compute>>>{};
+        expect(ok(far) && !none && none.error().message.find("set 32 is out of reach") != std::string::npos, "set 32: refused before Vulkan sees it");
+    }
+
     // ── 4. graphics: pipeline and shader objects draw the same pixels ──
     if (glslang)
     {
@@ -219,6 +270,10 @@ auto main() -> int
             {
                 auto objects = vkshd::Objects::graphics(*vs, *fs);
                 expect(ok(objects) && run_graphics(**objects), "shader objects (graphics): same pixels, state set at bind");
+                auto blended = vkshd::Objects::graphics(*vs, *fs, { .blend = true });   // the fragments' alpha is 1: over anything, the same pixels
+                expect(ok(blended) && run_graphics(**blended), "shader objects with blending: the same pixels");
+                auto many = vkshd::Objects::graphics(*vs, *fs, { .colors = vkshd::DrawState::max_colors + 1 });
+                expect(!many && many.error().kind == vkc::ErrorKind::WrongType, "nine color attachments: refused");
             }
             auto no_viewport = draw ? vkpipe::use(vkl::CmdBuffer{}, **draw).draw(3) : vkc::Result<void>{};
             expect(!no_viewport, "draw() without viewport(): refused");

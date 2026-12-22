@@ -1,8 +1,8 @@
 #pragma once
+#include "job_label.hpp"
 #include <owl/async/registry.h>
 #include <chrono>
 #include <cstdint>
-#include <format>
 #include <optional>
 
 namespace vkl::detail
@@ -24,7 +24,7 @@ namespace vkl::detail
             if (ticket == ticket_) return;
             busy_.reset();
             ticket_ = ticket;
-            if (ticket != 0) busy_.emplace(std::format("job {} on the GPU", ticket), limit_);
+            if (ticket != 0) busy_.emplace(JobLabel<"job ", " on the GPU">{ ticket }, limit_);
         }
 
     private:
