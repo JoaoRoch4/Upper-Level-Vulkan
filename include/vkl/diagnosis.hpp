@@ -140,12 +140,12 @@ namespace vkl
         exception(Diagnosis diagnosis, std::source_location call, std::optional<Failure> inside, ThreadInfo thread,
                   std::vector<std::string> validation, std::vector<std::string> heap, std::vector<Frame> stack);
 
-        [[nodiscard]] auto diagnosis() const noexcept -> const Diagnosis& { return diagnosis_; }
-        [[nodiscard]] auto call() const noexcept -> const std::source_location& { return call_; }
-        [[nodiscard]] auto inside() const noexcept -> const std::optional<Failure>& { return inside_; }
-        [[nodiscard]] auto thread() const noexcept -> const ThreadInfo& { return thread_; }
-        [[nodiscard]] auto files() const noexcept -> const CrashFiles& { return files_; }
-        [[nodiscard]] auto validation() const noexcept -> const std::vector<std::string>& { return validation_; }
+        [[nodiscard]] auto diagnosis() const noexcept OWL_LIFETIMEBOUND -> const Diagnosis& { return diagnosis_; }
+        [[nodiscard]] auto call() const noexcept OWL_LIFETIMEBOUND -> const std::source_location& { return call_; }
+        [[nodiscard]] auto inside() const noexcept OWL_LIFETIMEBOUND -> const std::optional<Failure>& { return inside_; }
+        [[nodiscard]] auto thread() const noexcept OWL_LIFETIMEBOUND -> const ThreadInfo& { return thread_; }
+        [[nodiscard]] auto files() const noexcept OWL_LIFETIMEBOUND -> const CrashFiles& { return files_; }
+        [[nodiscard]] auto validation() const noexcept OWL_LIFETIMEBOUND -> const std::vector<std::string>& { return validation_; }
 
         /**
          * The full report. 'styled' adds colors and clickable editor links

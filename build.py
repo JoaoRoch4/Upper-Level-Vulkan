@@ -628,8 +628,8 @@ def tidy(opts: Options, tools: Toolchain) -> None:
     @param opts Parsed options.
     @param tools Chosen compilers.
     """
-    tidy_bin: str | None = next((t for t in ("clang-tidy-21", "clang-tidy-20", "clang-tidy-19", "clang-tidy-18",
-                                             "clang-tidy") if shutil.which(t) is not None), None)
+    tidy_bin: str | None = next((t for t in ("clang-tidy-23", "clang-tidy-22", "clang-tidy-21", "clang-tidy-20",
+                                             "clang-tidy-19", "clang-tidy-18", "clang-tidy") if shutil.which(t) is not None), None)
     if tidy_bin is None:
         sys.exit("error: clang-tidy not found")
     folder: Path = ROOT / "build" / "tidy"

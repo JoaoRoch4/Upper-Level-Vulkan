@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -86,7 +87,7 @@ namespace vkl::file
     public:
         explicit address(std::filesystem::path path) : path_{ std::move(path) } {}
 
-        [[nodiscard]] auto path() const noexcept -> const std::filesystem::path& { return path_; }
+        [[nodiscard]] auto path() const noexcept OWL_LIFETIMEBOUND -> const std::filesystem::path& { return path_; }
         [[nodiscard]] auto str() const -> std::string { return path_.string(); }
         /** The editor link the error reports use ($VKL_EDITOR_URL, VS Code by default). */
         [[nodiscard]] auto url(std::uint32_t line = 1) const -> std::string;

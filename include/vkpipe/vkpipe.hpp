@@ -2,6 +2,7 @@
 #include <vkshd/vkshd.hpp>
 #include <vkl/alloc.hpp>
 #include <vkl/cmd.hpp>
+#include <owl/attributes.h>
 #include <cstddef>
 #include <filesystem>
 #include <optional>
@@ -56,7 +57,7 @@ namespace vkpipe
         [[nodiscard]] auto save() const -> Result<std::size_t>;
 
         [[nodiscard]] auto handle() const noexcept -> vk::PipelineCache { return cache_; }
-        [[nodiscard]] auto file() const noexcept -> const std::filesystem::path& { return file_; }
+        [[nodiscard]] auto file() const noexcept OWL_LIFETIMEBOUND -> const std::filesystem::path& { return file_; }
         /** Bytes read at open: 0 = cold start. */
         [[nodiscard]] auto loaded() const noexcept -> std::size_t { return loaded_; }
 
@@ -144,24 +145,24 @@ namespace vkpipe
         Bound(vkl::Cmd cmd, vkl::ref_ptr<vkshd::detail::Program> program);
 
         /** A whole buffer; the command buffer keeps it alive until the GPU is done. */
-        auto bind(std::string_view name, const vkl::ref_ptr<vkl::GpuBuffer>& buffer) -> Bound&;
+        auto bind(std::string_view name, const vkl::ref_ptr<vkl::GpuBuffer>& buffer) OWL_LIFETIMEBOUND -> Bound&;
         /** Part of a buffer; its lifetime is the caller's. */
-        auto bind(std::string_view name, vk::Buffer buffer, vk::DeviceSize offset = 0, vk::DeviceSize size = vk::WholeSize) -> Bound&;
+        auto bind(std::string_view name, vk::Buffer buffer, vk::DeviceSize offset = 0, vk::DeviceSize size = vk::WholeSize) OWL_LIFETIMEBOUND -> Bound&;
         /** A sampled or storage image (layout as it will be when the GPU reads it), or an image + sampler. */
-        auto bind(std::string_view name, vk::ImageView view, vk::ImageLayout layout, vk::Sampler sampler = {}) -> Bound&;
+        auto bind(std::string_view name, vk::ImageView view, vk::ImageLayout layout, vk::Sampler sampler = {}) OWL_LIFETIMEBOUND -> Bound&;
         /** A sampler of its own (Slang's and HLSL's SamplerState); its lifetime is the caller's. */
-        auto bind(std::string_view name, vk::Sampler sampler) -> Bound&;
+        auto bind(std::string_view name, vk::Sampler sampler) OWL_LIFETIMEBOUND -> Bound&;
 
         /** Push constants: any trivially copyable struct, checked against the reflected block size. */
         template <typename T>
-        auto push(const T& value) -> Bound&
+        auto push(const T& value) OWL_LIFETIMEBOUND -> Bound&
         {
             static_assert(std::is_trivially_copyable_v<T>, "push constants are copied as bytes");
             return push_bytes(std::as_bytes(std::span{ &value, 1 }));
         }
 
         /** Graphics: viewport and scissor covering 'extent' (the render area). */
-        auto viewport(vk::Extent2D extent) -> Bound&;
+        auto viewport(vk::Extent2D extent) OWL_LIFETIMEBOUND -> Bound&;
 
         [[nodiscard]] auto dispatch(std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) -> Result<void>;
         [[nodiscard]] auto draw(std::uint32_t vertices, std::uint32_t instances = 1) -> Result<void>;
@@ -174,8 +175,8 @@ namespace vkpipe
             vk::DescriptorImageInfo  image{};
         };
 
-        auto push_bytes(std::span<const std::byte> bytes) -> Bound&;
-        auto fail(Error error) -> Bound&;
+        auto push_bytes(std::span<const std::byte> bytes) OWL_LIFETIMEBOUND -> Bound&;
+        auto fail(Error error) OWL_LIFETIMEBOUND -> Bound&;
         [[nodiscard]] auto find(std::string_view name) -> const vkshd::Binding*;
         [[nodiscard]] auto flush(vk::PipelineBindPoint expected) -> Result<void>;
 

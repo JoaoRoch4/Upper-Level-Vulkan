@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "command_pool.hpp"
 #include "swapchain.hpp"
 
@@ -25,8 +26,8 @@ namespace vkl
         auto operator=(const Frame&) -> Frame& = delete;
         ~Frame();
 
-        [[nodiscard]] auto cmd() const noexcept -> const Cmd& { return cmd_; }
-        [[nodiscard]] auto target() -> ImageState& { return swap_.state(index_); }
+        [[nodiscard]] auto cmd() const noexcept OWL_LIFETIMEBOUND -> const Cmd& { return cmd_; }
+        [[nodiscard]] auto target() OWL_LIFETIMEBOUND -> ImageState& { return swap_.state(index_); }
         [[nodiscard]] auto view() const -> vk::ImageView { return swap_.view(index_); }
         [[nodiscard]] auto extent() const noexcept -> vk::Extent2D { return swap_.extent(); }
         /** The swapchain image as a render target: cmd().render(f.render_target()) draws into it. */

@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "cmd.hpp"
 #include "gpu_factory.hpp"
 #include "ref_ptr.hpp"
@@ -55,7 +56,7 @@ namespace vkl
 
         [[nodiscard]] auto queue() const noexcept -> GpuQueue& { return ctx_->queue(); }
         [[nodiscard]] auto device() const noexcept -> vk::Device { return ctx_->device(); }
-        [[nodiscard]] auto context() const noexcept -> const ref_ptr<GpuContext>& { return ctx_; }
+        [[nodiscard]] auto context() const noexcept OWL_LIFETIMEBOUND -> const ref_ptr<GpuContext>& { return ctx_; }
 
     private:
         [[nodiscard]] auto begin_immediate() -> std::expected<void, vk::Result>;
