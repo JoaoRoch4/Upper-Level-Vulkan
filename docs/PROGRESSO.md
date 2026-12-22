@@ -89,6 +89,8 @@ O usuário: "Adiciona suporte a slang spirv". O vkc já chamava o `slangc`, mas 
 - Sem o `shaderDrawParameters`, a validação acusou o `SV_VertexID` do Slang ("SPIR-V Capability DrawParameters was declared"); a `GpuFactory` passou a ligá-lo.
 - Sem o `slangc` no PATH, esses testes viram `[SKIP]`.
 
+- Achado no caminho: um `.mesh.hlsl` ou `.task.hlsl` nunca compilava pelo dxc, porque o vkc pedia `ms_6_0`; os mesh shaders só existem a partir do shader model 6.5. O perfil agora vem inteiro da tabela de estágios.
+
 ## Próximos passos
 
 1. **Fila separada para o `GpuThread`** (família transfer ou compute, quando a GPU tiver): hoje ele divide a fila gráfica, e um job longo atrasa o quadro.

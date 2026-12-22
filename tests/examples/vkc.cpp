@@ -270,6 +270,22 @@ auto main() -> int
         auto opened = vkc::file<type::hlsl>::open(dir / "other.comp.glsl");
         expect(!opened && opened.error().kind == vkc::ErrorKind::WrongType, "open a .glsl as HLSL: WrongType");
 
+        // Mesh shaders need shader model 6.5: dxc knows no ms_6_0
+        if (vkc::find(vkc::tool::dxc))
+        {
+            rewrite(dir / "tri.mesh.hlsl", "struct V { float4 p : SV_Position; };\n"
+                                           "[outputtopology(\"triangle\")] [numthreads(1, 1, 1)]\n"
+                                           "void main(out indices uint3 t[1], out vertices V v[3])\n"
+                                           "{\n"
+                                           "    SetMeshOutputCounts(3, 1);\n"
+                                           "    t[0] = uint3(0, 1, 2);\n"
+                                           "    for (int i = 0; i < 3; ++i) v[i].p = float4(i, i * i, 0, 1);\n"
+                                           "}\n");
+            expect(ok(vkc::build_file(dir / "tri.mesh.hlsl", { .with = vkc::tool::dxc })), "dxc: an HLSL mesh shader");
+            fs::remove(dir / "tri.mesh.hlsl");
+        }
+        else vkl::println("[SKIP] HLSL mesh shader (no dxc)");
+
         // Slang: runs if slangc is installed, else the error says where to get it
         auto slang = vkc::file<type::slang>::create("double", dir);
         expect(ok(slang), "Slang: create the starter");

@@ -109,7 +109,7 @@ namespace vkc
                     break;
                 case tool::dxc:
                     add("-spirv", "-fspv-target-env=" + vulkan_env(desc.target.vulkan),
-                        std::string{ "-T" }, std::format("{}_6_0", info(*stage).hlsl), "-E", desc.entry);
+                        std::string{ "-T" }, std::string{ info(*stage).hlsl }, "-E", desc.entry);
                     if (desc.debug_info) add("-Zi");
                     for (const auto& dir : desc.includes) add("-I", dir.string());
                     add("-Fo", output.string(), source.string());
