@@ -4,6 +4,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 /**
  * SPIR-V -> GLSL ES 3.20 for vkg (the GLES runtime): the same shader source
@@ -40,7 +41,21 @@ namespace vkc::gles
         bool highp  = true;   ///< Default float precision in fragment shaders; mediump is faster on Adreno, at fp16
     };
 
-    /** 'source' is the original text, read only for the // vkg:external lines. */
+    /** One entry point as GLSL ES: a GL shader has only one. */
+    struct Text
+    {
+        std::string entry;   ///< Its name in the module ("main", or Slang's "vertexMain")
+        std::string text;
+    };
+
+    /**
+     * Every entry point of the module: one from GLSL and HLSL, as many as the
+     * file has from Slang, sorted by name. 'source' is the original text, read only for the
+     * // vkg:external lines.
+     */
     [[nodiscard]] auto translate(std::span<const std::uint32_t> words, std::string_view source, const Options& options = {})
-        -> Result<std::string>;
+        -> Result<std::vector<Text>>;
+
+    /** The entry points' names, sorted: what translate() writes, in its order. */
+    [[nodiscard]] auto entry_points(std::span<const std::uint32_t> words) -> Result<std::vector<std::string>>;
 }

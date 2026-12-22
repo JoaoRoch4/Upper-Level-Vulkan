@@ -47,7 +47,7 @@ Estado em 2026-12-22. Uma etapa por commit: `git log` conta a história; `git sh
 - Relatório de erro: linha `thread` (nome do SO + id; ciano para as `vkl-`), links com caminhos do Windows, console do Windows por `os_console` (VT + `WriteConsoleW`). Achado no caminho: `thread_local` com destrutor derruba threads com o libstdc++ estático do MinGW; `t_recent` virou anel fixo (`RecentRing`), 8/8 execuções limpas no wine.
 - Arquivos de crash (`crash.hpp`): `.txt` (relatório, log, memória, threads da GPU, structs pelo meta), `.vram.json`, `.core`/`.dmp`; o anterior é apagado. Core conferido no gdb (thread parada no `or_throw`); minidump de ~1 MB no wine, que leva 3–11 s por dump. Histórico do `APP_LOG` num `TextRing` global (64 linhas), sem destrutor.
 - Fedora 42 (base do Nobara) num container: clang 20.1.8 e GCC 15.2 com ctest 4/4 (core por gcore, pilha no relatório), MinGW 14 compilando. Consertos: `libstdc++exp` pelo compilador (era erro de link), mensagens do loader fora da contagem de validação, `--doctor` reconhece o Nobara (`ID_LIKE` com fedora), toolchain do MinGW sem `-posix` e com o sysroot do Fedora.
-- vkc (`libvkc.a`): `vkl::file` + `vkc::file<T>` (create/open/build/validate/disassemble/load), `build`/`build<T>`/`build<tool>`/`clean`/`rebuild` incrementais, `vkc::spirv` (SPIRV-Tools), `os::run_program` (posix_spawn / CreateProcessW). `vkl_example_vkc`: GLSL, HLSL (glslang) e SPIR-V à mão rodam no lavapipe (1000 valores dobrados), incremental, clean/rebuild e cada erro; clang, GCC, Release e MinGW+wine (SPIR-V + `cmd` pelo executor) verdes. Falta testar slangc, dxc e clspv numa máquina com eles.
+- vkc (`libvkc.a`): `vkl::file` + `vkc::file<T>` (create/open/build/validate/disassemble/load), `build`/`build<T>`/`build<tool>`/`clean`/`rebuild` incrementais, `vkc::spirv` (SPIRV-Tools), `os::run_program` (posix_spawn / CreateProcessW). `vkl_example_vkc`: GLSL, HLSL (glslang) e SPIR-V à mão rodam no lavapipe (1000 valores dobrados), incremental, clean/rebuild e cada erro; clang, GCC, Release e MinGW+wine (SPIR-V + `cmd` pelo executor) verdes. O slangc e o dxc foram testados em 2026-12-22 (SDK 1.4.363.0); falta o clspv.
 - vkshd + vkpipe: reflexão (SPIRV-Reflect `vulkan-sdk-1.4.363.0`), `Layout` mesclado, shader objects (`VK_EXT_shader_object` ligado pela `GpuFactory`), pipelines compute/gráfico com dynamic rendering, bind por nome com pools por gravação, push constants, cache em disco, hot reload. `vkl_example_pipe` (24 checagens): compute e gráfico por pipeline e por shader object no lavapipe com pixels conferidos, reload *2→*3 e edição quebrada mantendo o código, cache; clang, GCC, Release e MinGW+wine (compute + shader objects + cache) verdes. Próximo: vertex buffers (hoje só vertex pulling), arrays de descriptors, reaproveitar pools entre quadros.
 - `vkl_triangle`: o triângulo numa janela (SDL3 + Presenter + vkpipe + push constant), 8601 quadros no Weston headless com 0 erros de validação; shader de fragmento editado com o programa rodando e trocado no quadro seguinte (`docs/triangle.png`).
 - vkg (`libvkg.a`): runtime GLES 3.2 com a forma do vkpipe, shaders do mesmo `.glsl` traduzidos no build pelo `vkc` (SPIRV-Cross, `// vkg ...` como reflexão). `vkl_example_gles` (17 checagens) no Mesa llvmpipe por EGL surfaceless: compute, push constant como UBO com offsets conferidos, triângulo em FBO com os mesmos pixels do teste Vulkan, readback por PBO + fence, EGLImage → `samplerExternalOES` (o caminho do MediaCodec), textura 2D. Compila com libstdc++ e libc++. Próximo: ligar num `QSGRenderNode` do player e medir no Adreno 610.
@@ -78,6 +78,16 @@ O usuário: "Da mesma forma que tem glk faça glesk", "Faz a glesk", "Mas você 
 - `vkg::init` e `vkg::supports` podem ser chamados de várias threads. Com o `gl.cpp` antigo, o TSan acusa a corrida no mesmo teste.
 - `vkl_example_glesk` no llvmpipe: Debug, Release, GCC 14, libc++, ASan + UBSan e TSan. **Sem teste:** a perda do contexto (o llvmpipe nunca reinicia) e o Adreno 610.
 - Próximo: `owl::glesk` na owl-stl (subir o `OWL_VKL_COMMIT`) e o `gpuastc.cpp` do OwlView em cima dela.
+
+## Slang inteiro (2026-12-22)
+
+O usuário: "Adiciona suporte a slang spirv". O vkc já chamava o `slangc`, mas só um arquivo com uma função passava pelo resto. Agora um `.slang` com o pipeline inteiro vai do fonte ao pixel: vkc, vkshd, vkpipe e os textos do GLES (resumo no `CLAUDE.md`).
+
+- `vkl_example_pipe`: vertex e fragment do mesmo arquivo, por pipeline e por shader object, com os pixels do teste em GLSL; compute escolhido pelo nome; `import` editado e recarregado; `ParameterBlock` com textura e sampler separados.
+- `vkl_example_vkc`: pasta com um módulo, dependências com espaço no caminho, uma função por arquivo, o que o `clean` deixa.
+- `vkl_example_gles`: um arquivo com cinco funções, cinco textos, no llvmpipe.
+- Sem o `shaderDrawParameters`, a validação acusou o `SV_VertexID` do Slang ("SPIR-V Capability DrawParameters was declared"); a `GpuFactory` passou a ligá-lo.
+- Sem o `slangc` no PATH, esses testes viram `[SKIP]`.
 
 ## Próximos passos
 

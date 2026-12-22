@@ -49,25 +49,63 @@ namespace vkshd
             if (count != 0) fn(&count, items.data());
             return items;
         }
+
+        /** SpvReflectShaderStageFlagBits holds VkShaderStageFlagBits values. */
+        auto flag_of(const SpvReflectEntryPoint& point) -> vk::ShaderStageFlagBits { return static_cast<vk::ShaderStageFlagBits>(point.shader_stage); }
+
+        /** "vertexMain (vertex), fragmentMain (fragment)": what an error offers. */
+        auto listed(std::span<const SpvReflectEntryPoint> points) -> std::string
+        {
+            std::string text;
+            for (const SpvReflectEntryPoint& p : points)
+            {
+                const auto stage = stage_of(flag_of(p));
+                text += std::format("{}{} ({})", text.empty() ? "" : ", ", p.name, stage ? vkc::info(*stage).slang_name : "unsupported stage");
+            }
+            return text;
+        }
+
+        /** The entry point of that stage (any, when not given) and name. The default name, "main", also takes the only one there is. */
+        auto choose(const SpvReflectShaderModule& m, std::optional<Stage> stage, std::string_view entry) -> Result<const SpvReflectEntryPoint*>
+        {
+            const auto refuse = [](std::string message) { return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::move(message) } }; };
+            const std::span<const SpvReflectEntryPoint> all{ m.entry_points, m.entry_point_count };
+            const std::string_view                      kind = stage ? vkc::info(*stage).slang_name : "supported";
+
+            std::vector<const SpvReflectEntryPoint*> fit;
+            for (const SpvReflectEntryPoint& p : all)
+                if (const auto s = stage_of(flag_of(p)); s && (!stage || s == stage)) fit.push_back(&p);
+            if (fit.empty()) return refuse(std::format("no {} shader in it, only {}", kind, all.empty() ? "nothing" : listed(all)));
+
+            const auto named = std::ranges::find_if(fit, [entry](const SpvReflectEntryPoint* p) { return entry == p->name; });
+            if (named != fit.end()) return *named;
+            if (entry != "main") return refuse(std::format("no {} shader called \"{}\", only {}", kind, entry, listed(all)));
+            if (fit.size() > 1) return refuse(std::format("more than one {} shader: name one in BuildDesc::entry. It has {}", kind, listed(all)));
+            return fit.front();
+        }
     }
 
-    auto reflect(std::span<const std::uint32_t> words) -> Result<Reflection>
+    auto reflect(std::span<const std::uint32_t> words, std::optional<Stage> stage, std::string_view entry) -> Result<Reflection>
     {
         ReflectModule module{ words };
         if (!module.ok()) return std::unexpected{ Error{ .kind = ErrorKind::InvalidSpirv, .message = "SPIRV-Reflect couldn't parse the module" } };
         SpvReflectShaderModule& m = module.get();
 
-        // SpvReflectShaderStageFlagBits holds VkShaderStageFlagBits values
-        const auto flag  = static_cast<vk::ShaderStageFlagBits>(m.shader_stage);
-        const auto stage = stage_of(flag);
-        if (!stage) return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("unsupported stage {}", vk::to_string(flag)) } };
+        const auto chosen = choose(m, stage, entry);
+        if (!chosen) return std::unexpected{ chosen.error() };
+        const SpvReflectEntryPoint& point = **chosen;
+        const auto                  flag  = flag_of(point);
 
-        Reflection out{ .stage = *stage, .entry = m.entry_point_name != nullptr ? m.entry_point_name : "main", .bindings = {}, .push = {} };
-        if (*stage == Stage::compute && m.entry_point_count > 0)
-            out.local_size = { m.entry_points[0].local_size.x, m.entry_points[0].local_size.y, m.entry_points[0].local_size.z };
+        Reflection out{ .stage = *stage_of(flag), .entry = point.name, .bindings = {}, .push = {} };   // choose() refused unknown stages
+        if (out.stage == Stage::compute) out.local_size = { point.local_size.x, point.local_size.y, point.local_size.z };
 
+        // Several entry points: what the others use isn't this one's to bind
+        const bool several = m.entry_point_count > 1;
         const auto bindings = enumerate<SpvReflectDescriptorBinding>(
-            [&m](std::uint32_t* n, SpvReflectDescriptorBinding** items) { spvReflectEnumerateDescriptorBindings(&m, n, items); });
+            [&](std::uint32_t* n, SpvReflectDescriptorBinding** items) {
+                if (several) spvReflectEnumerateEntryPointDescriptorBindings(&m, point.name, n, items);
+                else spvReflectEnumerateDescriptorBindings(&m, n, items);
+            });
         for (const SpvReflectDescriptorBinding* b : bindings)
         {
             const char* block = b->type_description != nullptr ? b->type_description->type_name : nullptr;
@@ -84,7 +122,10 @@ namespace vkshd
         std::ranges::sort(out.bindings, {}, [](const Binding& b) { return std::pair{ b.set, b.binding }; });
 
         const auto blocks = enumerate<SpvReflectBlockVariable>(
-            [&m](std::uint32_t* n, SpvReflectBlockVariable** items) { spvReflectEnumeratePushConstantBlocks(&m, n, items); });
+            [&](std::uint32_t* n, SpvReflectBlockVariable** items) {
+                if (several) spvReflectEnumerateEntryPointPushConstantBlocks(&m, point.name, n, items);
+                else spvReflectEnumeratePushConstantBlocks(&m, n, items);
+            });
         if (!blocks.empty()) out.push = PushConstants{ blocks.front()->offset, blocks.front()->size, flag };
         return out;
     }
@@ -111,13 +152,12 @@ namespace vkshd
         {
             auto words = vkc::load<>(spv, build);   // read + validated
             if (!words) return std::unexpected{ std::move(words.error()) };
-            auto reflection = reflect(*words);
-            if (!reflection) return std::unexpected{ std::move(reflection.error()) };
-            if (reflection->stage != expected)
-                return std::unexpected{ Error{ .kind    = ErrorKind::WrongType,
-                                               .message = std::format("a {} shader, asked as {}", vkc::info(reflection->stage).slang_name,
-                                                                      vkc::info(expected).slang_name),
-                                               .file    = spv } };
+            auto reflection = reflect(*words, expected, build.entry);
+            if (!reflection)
+            {
+                reflection.error().file = spv;
+                return std::unexpected{ std::move(reflection.error()) };
+            }
             auto module = vkc::load<vk::ShaderModule>(spv, { .validate = false });   // validated just above
             if (!module) return std::unexpected{ std::move(module.error()) };
             return vkl::make_ref<ShaderData>(vkl::global::gpu, std::move(*words), std::move(*reflection), std::move(*module), spv, std::move(source), build);

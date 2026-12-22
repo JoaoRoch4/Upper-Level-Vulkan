@@ -14,6 +14,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2ext.h>
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -337,6 +338,86 @@ void main() { pixel = textureLod(picture, uv, 2.0); }
                 }
             return true;
         };
+
+        // ── 4b. Slang: one file with five entry points, each a GLES text of its own ──
+        if (!vkc::find(vkc::tool::slangc)) vkl::println("[SKIP] Slang (no slangc)");
+        else
+        {
+            const fs::path slang = dir / "slang";
+            fs::create_directories(slang);
+            write(slang / "all.slang", R"(// vkg:external frame
+[[vk::binding(0, 0)]] RWStructuredBuffer<uint> values;
+[[vk::binding(1, 0)]] Texture2D<float4>        picture;
+[[vk::binding(2, 0)]] SamplerState             smooth;
+[[vk::binding(3, 0)]] Sampler2D                frame;
+
+struct Varyings
+{
+    float4 position : SV_Position;
+    float2 uv;
+};
+
+[shader("vertex")]
+Varyings vertexMain(uint id : SV_VulkanVertexID)
+{
+    Varyings o;
+    o.uv       = float2((id << 1) & 2, id & 2);
+    o.position = float4(o.uv * 2.0 - 1.0, 0.0, 1.0);
+    return o;
+}
+
+[shader("fragment")] float4 gradient(Varyings i) : SV_Target { return float4(i.uv, 0.5, 1.0); }
+[shader("fragment")] float4 textured(Varyings i) : SV_Target { return picture.Sample(smooth, i.uv); }
+[shader("fragment")] float4 video(Varyings i) : SV_Target { return frame.Sample(i.uv); }
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void scaled(uint3 id : SV_DispatchThreadID, uniform uint factor)
+{
+    uint count, stride;
+    values.GetDimensions(count, stride);
+    if (id.x < count) values[id.x] *= factor;
+}
+)");
+            const auto     one     = vkc::build(slang, { .gles = true });
+            const fs::path spv     = slang / "spv" / "all.slang.spv";
+            const auto     file    = [&spv](std::string_view entry) { return vkc::gles_of(spv, entry); };
+            const auto     texts   = { "vertexMain", "gradient", "textured", "video", "scaled" };
+            expect(ok(one) && std::ranges::all_of(texts, [&](const char* entry) { return fs::exists(file(entry)); }) && !fs::exists(vkc::gles_of(spv)),
+                   "Slang: five entry points, five .gles, named after them");
+            expect(text(file("video")).contains("samplerExternalOES frame") && !text(file("textured")).contains("OES"),
+                   "Slang: // vkg:external reaches the entry point that uses it, and only that one");
+
+            auto slang_vs = vkg::shader<vkg::Stage::vertex>::load(file("vertexMain"));
+            auto gradient = vkg::shader<vkg::Stage::fragment>::load(file("gradient"));
+            auto textured = vkg::shader<vkg::Stage::fragment>::load(file("textured"));
+            expect(ok(slang_vs) && ok(gradient) && ok(textured) && slang_vs->bindings().empty() && gradient->bindings().empty()
+                       && textured->bindings().size() == 1 && textured->bindings()[0].name == "picture",
+                   "Slang: each text declares only what its entry point uses");
+            auto painted = slang_vs && textured ? vkg::pipeline<vkg::kind::graphics>::create({ .vertex = *slang_vs, .fragment = *textured })
+                                                : skipped<vkg::pipeline<vkg::kind::graphics>>();
+            const std::vector<std::uint32_t> orange(4, 0xFF0A78FA);   // 250, 120, 10, 255 in memory order
+            auto swatch = vkg::Texture::create({ .width = 2, .height = 2, .pixels = bytes_of(orange) });
+            expect(ok(painted) && ok(swatch) && every_pixel(*painted, *swatch, 8, { 250, 120, 10, 255 }),
+                   "Slang: Texture2D + SamplerState, joined for GLES, sampled by the texture's name");
+
+            auto scaled  = vkg::shader<vkg::Stage::compute>::load(file("scaled"));
+            auto program = scaled ? vkg::pipeline<vkg::kind::compute>::create({ .shader = *scaled }) : skipped<vkg::pipeline<vkg::kind::compute>>();
+            const std::vector<std::uint32_t> before{ 1, 2, 3, 4 };
+            auto numbers = vkg::Buffer::create({ .size = 16, .usage = vkg::Usage::storage, .data = bytes_of(before) });
+            const std::uint32_t factor = 7;
+            const bool ran = ok(program) && ok(numbers) && ok(vkg::use(*program).bind("values", *numbers).push(factor).dispatch(1));
+            expect(ran && as_uints(numbers->read()) == std::vector<std::uint32_t>{ 7, 14, 21, 28 }, "Slang: compute with a uniform parameter, pushed");
+
+            expect(vkc::build(slang, { .gles = true }).transform([](const auto& b) { return !b[0].compiled; }).value_or(false), "Slang: again, nothing to do");
+            fs::remove(file("video"));
+            expect(vkc::build(slang, { .gles = true }).transform([](const auto& b) { return b[0].compiled; }).value_or(false) && fs::exists(file("video")),
+                   "Slang: one text missing, built again");
+            expect(vkc::clean(slang).has_value() && !fs::exists(slang / "spv"), "Slang: clean leaves no .gles behind");
+
+            write(slang / "all.slang", "[shader(\"vertex\")] float4 main(uint id : SV_VertexID) : SV_Position { return float4(id); }\n");
+            const auto es = vkc::build(slang, { .gles = true });
+            expect(!es && es.error().message.contains("SV_VulkanVertexID"), "Slang: SV_VertexID has no GLES form, and the error says what to write");
+        }
 
         // astc_void_extent_block_samples_its_colour: one ASTC "void-extent" block, written by hand.
         // Bytes 0-7 say "LDR void extent, the whole block" (0x1FC, then all coordinates 1);

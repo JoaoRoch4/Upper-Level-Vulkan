@@ -115,6 +115,16 @@ namespace vkpipe
         return *this;
     }
 
+    auto Bound::bind(std::string_view name, vk::Sampler sampler) -> Bound&
+    {
+        const vkshd::Binding* b = find(name);
+        if (b == nullptr) return *this;
+        if (b->type != vk::DescriptorType::eSampler)
+            return fail(Error{ .kind = ErrorKind::WrongType, .message = std::format("{} is not a sampler of its own", describe(*b)) });
+        writes_.push_back(Write{ .binding = b, .image = vk::DescriptorImageInfo{ sampler, {}, vk::ImageLayout::eUndefined } });
+        return *this;
+    }
+
     auto Bound::push_bytes(std::span<const std::byte> bytes) -> Bound&
     {
         const auto& range = program_->layout->push_constants();

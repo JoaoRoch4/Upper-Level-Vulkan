@@ -24,6 +24,11 @@
  * The stage is part of the type: a pipeline that wants shader<Stage::vertex>
  * doesn't compile with a fragment shader, and load() checks the SPIR-V says
  * the same thing.
+ *
+ * One Slang file can be the whole program, compiled once:
+ *   auto vs = vkshd::shader<vkc::Stage::vertex>::compile("tri.slang");      // its [shader("vertex")] function
+ *   auto fs = vkshd::shader<vkc::Stage::fragment>::compile("tri.slang");    // same .spv, the other one
+ *   auto a  = vkshd::shader<vkc::Stage::compute>::compile("blur.slang", { .entry = "horizontal" });   // one of several
  */
 namespace vkshd
 {
@@ -54,7 +59,7 @@ namespace vkshd
         vk::ShaderStageFlags stages;
     };
 
-    /** What SPIRV-Reflect read out of one module. */
+    /** What SPIRV-Reflect read out of one entry point. */
     struct Reflection
     {
         Stage                        stage;
@@ -64,7 +69,14 @@ namespace vkshd
         std::array<std::uint32_t, 3> local_size{};   ///< Compute only: the workgroup size
     };
 
-    [[nodiscard]] auto reflect(std::span<const std::uint32_t> words) -> Result<Reflection>;
+    /**
+     * One entry point of the module. GLSL and HLSL modules have only one. A
+     * Slang file has as many as it declares: 'stage' picks among them, and
+     * 'entry' (BuildDesc::entry) when several have that stage. The bindings are
+     * those this entry point uses, not the whole file's.
+     */
+    [[nodiscard]] auto reflect(std::span<const std::uint32_t> words, std::optional<Stage> stage = {}, std::string_view entry = "main")
+        -> Result<Reflection>;
 
     namespace detail
     {
@@ -110,7 +122,7 @@ namespace vkshd
     public:
         static constexpr Stage stage = S;
 
-        /** A .spv; its entry point must be of stage S. */
+        /** A .spv with an entry point of stage S; several of that stage: build.entry says which. */
         [[nodiscard]] static auto load(const std::filesystem::path& spv, const vkc::BuildDesc& build = {}) -> Result<shader>
         {
             auto data = detail::load_shader(S, spv, std::nullopt, build);

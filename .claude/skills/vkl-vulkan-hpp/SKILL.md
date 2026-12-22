@@ -151,6 +151,7 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 ## Shaders e pipelines (vkc, vkshd, vkpipe)
 
 - Fonte de shader é arquivo do vkc (`blur.comp.glsl`: o estágio vai no nome); `vkshd::shader<Stage>::compile` lembra o fonte para o hot reload.
+- Um `.slang` leva o pipeline inteiro: o estágio vem do `[shader("...")]`, e `compile` escolhe a função pelo tipo (ou por `BuildDesc::entry`). `import` conta para o hot reload. Vértice que também vai para o GLES usa `SV_VulkanVertexID`.
 - Nenhum layout à mão: `vkshd::Layout` sai da reflexão. Recurso novo no shader = só o `bind("nome", ...)` novo.
 - Gravar sempre por `vkpipe::use(cmd, prog)...dispatch/draw` e checar o `Result`: ele aloca os sets, segura pool e programa no `keep` e recusa binding esquecido.
 - Shader object e pipeline têm a mesma interface de gravação; o estado de raster do shader object vem do `DrawState` e é todo setado no bind.

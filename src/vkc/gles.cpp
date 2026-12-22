@@ -1,5 +1,6 @@
 #include <vkc/gles.hpp>
 #include <spirv_glsl.hpp>
+#include <algorithm>
 #include <format>
 #include <regex>
 #include <set>
@@ -30,11 +31,30 @@ namespace vkc::gles
                 default:                           return "";
             }
         }
-    }
 
-    auto translate(std::span<const std::uint32_t> words, std::string_view source, const Options& options) -> Result<std::string>
-    {
-        try   // SPIRV-Cross reports by exception (CompilerError)
+        auto cross_error(const spirv_cross::CompilerError& e) -> std::unexpected<Error>
+        {
+            const std::string_view what = e.what();
+            // Slang's and HLSL's SV_VertexID counts from the draw's first vertex: Vulkan's index minus BaseVertex, which ES lacks
+            const bool base_vertex = what.contains("BaseVertex");
+            return std::unexpected{ Error{ .kind    = ErrorKind::ToolFailed,
+                                           .message = base_vertex ? "GLES has no BaseVertex: use SV_VulkanVertexID instead of SV_VertexID"
+                                                                  : "SPIRV-Cross couldn't translate the module",
+                                           .output  = std::string{ what } } };
+        }
+
+        /** The module's entry points by name: SPIRV-Cross lists them in a hash map's order. */
+        auto entries(const spirv_cross::Compiler& compiler) -> std::vector<spirv_cross::EntryPoint>
+        {
+            const auto listed = compiler.get_entry_points_and_stages();
+            std::vector<spirv_cross::EntryPoint> all{ listed.begin(), listed.end() };
+            std::ranges::sort(all, {}, &spirv_cross::EntryPoint::name);
+            return all;
+        }
+
+        /** 'entry' as GLSL ES. The names in 'externals' that it declares go into 'found'. */
+        auto translate_entry(std::span<const std::uint32_t> words, const spirv_cross::EntryPoint& entry, const Options& options,
+                             const std::set<std::string>& externals, std::set<std::string>& found) -> Result<Text>
         {
             spirv_cross::CompilerGLSL glsl{ std::vector<std::uint32_t>{ words.begin(), words.end() } };
             auto opts                                  = glsl.get_common_options();
@@ -49,16 +69,33 @@ namespace vkc::gles
             opts.fragment.default_int_precision        = spirv_cross::CompilerGLSL::Options::Highp;
             glsl.set_common_options(opts);
 
-            const std::string_view stage = stage_name(glsl.get_execution_model());
-            if (stage.empty()) return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = "vkg handles vertex, fragment and compute shaders" } };
+            const std::string_view stage = stage_name(entry.execution_model);
+            if (stage.empty())
+                return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("{}: vkg handles vertex, fragment and compute shaders", entry.name) } };
 
-            // HLSL and Slang keep textures and samplers apart; GLES only has combined samplers
+            // Several entry points: only what this one uses, or it would declare the others' resources too
+            const bool several = glsl.get_entry_points_and_stages().size() > 1;
+            glsl.set_entry_point(entry.name, entry.execution_model);
+            spirv_cross::ShaderResources resources;
+            if (several)
+            {
+                auto active = glsl.get_active_interface_variables();
+                resources   = glsl.get_shader_resources(active);
+                glsl.set_enabled_interface_variables(std::move(active));
+            }
+            else
+                resources = glsl.get_shader_resources();
+
+            // HLSL and Slang keep textures and samplers apart; GLES only has combined samplers. They take the
+            // texture's name and binding, and join the list by hand: the resources above are the module's own
             glsl.build_combined_image_samplers();
             for (const auto& combined : glsl.get_combined_image_samplers())
             {
                 glsl.set_name(combined.combined_id, glsl.get_name(combined.image_id));
                 glsl.set_decoration(combined.combined_id, spv::DecorationDescriptorSet, glsl.get_decoration(combined.image_id, spv::DecorationDescriptorSet));
                 glsl.set_decoration(combined.combined_id, spv::DecorationBinding, glsl.get_decoration(combined.image_id, spv::DecorationBinding));
+                const spirv_cross::TypeID type = glsl.get_type_from_variable(combined.combined_id).self;
+                resources.sampled_images.push_back({ combined.combined_id, type, type, glsl.get_name(combined.combined_id) });
             }
 
             std::string header = std::format("// vkg 1\n// vkg stage {}\n", stage);
@@ -67,9 +104,8 @@ namespace vkc::gles
                                       glsl.get_execution_mode_argument(spv::ExecutionModeLocalSize, 1),
                                       glsl.get_execution_mode_argument(spv::ExecutionModeLocalSize, 2));
 
-            const std::set<std::string> externals = external_names(source);
-            std::set<std::string>       found_externals;
-            std::optional<Error>        error;
+            std::set<std::string> mine;   // the externals this entry point declares
+            std::optional<Error>  error;
             // (set, binding) -> one flat GL binding, written into the shader and into the header
             const auto flatten = [&](const spirv_cross::Resource& r, std::string_view kind) {
                 const std::uint32_t set     = glsl.get_decoration(r.id, spv::DecorationDescriptorSet);
@@ -87,20 +123,16 @@ namespace vkc::gles
                 if (kind == "texture" && externals.contains(name))
                 {
                     final_kind = "external";
-                    found_externals.insert(name);
+                    mine.insert(name);
                 }
                 header += std::format("// vkg binding {} {} {} {}\n", name, final_kind, gl, block.empty() ? "-" : block);
             };
 
-            const spirv_cross::ShaderResources resources = glsl.get_shader_resources();
             for (const auto& r : resources.storage_buffers) flatten(r, "storage_buffer");
             for (const auto& r : resources.uniform_buffers) flatten(r, "uniform_buffer");
             for (const auto& r : resources.sampled_images) flatten(r, "texture");
             for (const auto& r : resources.storage_images) flatten(r, "storage_image");
             if (error) return std::unexpected{ std::move(*error) };
-            for (const std::string& name : externals)
-                if (!found_externals.contains(name))
-                    return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("// vkg:external {}: no sampler2D called \"{}\" in the shader", name, name) } };
 
             // Push constants: one UBO at push_binding, members with their SPIR-V offsets (vkg checks GL's std140 agrees)
             if (!resources.push_constant_buffers.empty())
@@ -117,9 +149,9 @@ namespace vkc::gles
             std::string text = glsl.compile();
 
             // External samplers: the type, and the extension right after #version (it must precede any declaration)
-            if (!externals.empty())
+            if (!mine.empty())
             {
-                for (const std::string& name : externals)
+                for (const std::string& name : mine)
                 {
                     const std::regex declaration{ std::format(R"((uniform\s+(?:highp\s+|mediump\s+|lowp\s+)?)sampler2D(\s+{}\s*;))", name) };
                     text = std::regex_replace(text, declaration, "$1samplerExternalOES$2");
@@ -127,11 +159,49 @@ namespace vkc::gles
                 const std::size_t version_end = text.find('\n') + 1;
                 text.insert(version_end, "#extension GL_OES_EGL_image_external_essl3 : require\n");
             }
-            return header + text;
+            found.merge(mine);
+            return Text{ .entry = entry.name, .text = header + text };
+        }
+    }
+
+    auto entry_points(std::span<const std::uint32_t> words) -> Result<std::vector<std::string>>
+    {
+        try   // SPIRV-Cross reports by exception (CompilerError)
+        {
+            const spirv_cross::Compiler compiler{ std::vector<std::uint32_t>{ words.begin(), words.end() } };
+            std::vector<std::string>    names;
+            for (const spirv_cross::EntryPoint& entry : entries(compiler)) names.push_back(entry.name);
+            return names;
         }
         catch (const spirv_cross::CompilerError& e)
         {
-            return std::unexpected{ Error{ .kind = ErrorKind::ToolFailed, .message = "SPIRV-Cross couldn't translate the module", .output = e.what() } };
+            return cross_error(e);
+        }
+    }
+
+    auto translate(std::span<const std::uint32_t> words, std::string_view source, const Options& options) -> Result<std::vector<Text>>
+    {
+        try
+        {
+            const std::set<std::string> externals = external_names(source);
+            std::set<std::string>       found;
+            std::vector<Text>           texts;
+            const spirv_cross::Compiler compiler{ std::vector<std::uint32_t>{ words.begin(), words.end() } };
+            for (const spirv_cross::EntryPoint& entry : entries(compiler))
+            {
+                auto text = translate_entry(words, entry, options, externals, found);
+                if (!text) return std::unexpected{ std::move(text.error()) };
+                texts.push_back(std::move(*text));
+            }
+            for (const std::string& name : externals)
+                if (!found.contains(name))
+                    return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("// vkg:external {}: no sampler2D called \"{}\" in the shader", name, name) } };
+            return texts;
+        }
+        catch (const spirv_cross::CompilerError& e)
+        {
+            return cross_error(e);
         }
     }
 }
+

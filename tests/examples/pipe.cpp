@@ -3,7 +3,9 @@
 //   graphics: pipeline and shader objects both draw the full-screen triangle into
 //   an offscreen image, and the pixels are read back and checked;
 //   hot reload (*2 -> *3, then a broken edit that keeps the old code), the disk
-//   cache, and the errors (wrong stage, unknown name, missing binding).
+//   cache, and the errors (wrong stage, unknown name, missing binding);
+//   Slang: a whole pipeline in one file, entry points by name, imports, a
+//   ParameterBlock with a texture and a sampler, push constants.
 #include <vkpipe/vkpipe.hpp>
 #include <vkl/cmd.hpp>
 #include <vkl/debug.hpp>
@@ -138,6 +140,154 @@ namespace
     {
         std::ofstream{ path, std::ios::trunc } << text;
         fs::last_write_time(path, fs::file_time_type::clock::now() + std::chrono::seconds{ 5 });
+    }
+
+    /** One .slang with both stages draws the triangle, through a pipeline and through shader objects. */
+    void draws_from_one_file(const fs::path& source, std::string_view what)
+    {
+        auto vs = vkshd::shader<Stage::vertex>::compile(source);
+        auto fs = vkshd::shader<Stage::fragment>::compile(source);
+        expect(ok(vs) && ok(fs) && vs->file() == fs->file() && vs->entry() == "vertexMain" && fs->entry() == "fragmentMain",
+               std::format("{}: vertex and fragment out of one .spv, by stage", what));
+        if (!vs || !fs) return;
+        auto draw = vkpipe::pipeline<vkpipe::kind::graphics>::create({ .vertex = *vs, .fragment = *fs, .colors = { vk::Format::eR8G8B8A8Unorm } });
+        expect(ok(draw) && run_graphics(**draw), std::format("{}: graphics pipeline, every checked pixel right", what));
+        if (!vkl::global::gpu->shader_objects()) return;
+        auto objects = vkshd::Objects::graphics(*vs, *fs);
+        expect(ok(objects) && run_graphics(**objects), std::format("{}: shader objects, the same pixels", what));
+    }
+
+    /** values * texel * factor: the texture and its sampler in a ParameterBlock, the factor pushed. */
+    auto run_material(const vkpipe::pipeline<vkpipe::kind::compute>& program) -> bool
+    {
+        constexpr vk::Extent2D extent{ 4, 4 };
+        auto image = vkl::global::alloc->create_image({ .extent = extent, .format = vk::Format::eR8G8B8A8Unorm,
+                                                        .usage  = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+                                                        .name   = "slang test texture" });
+        if (!image) return false;
+        const vk::Device device          = vkl::global::gpu->device();
+        const auto [view_result, view]   = device.createImageViewUnique({ {}, (*image)->image(), vk::ImageViewType::e2D, vk::Format::eR8G8B8A8Unorm, {}, vkl::color_range });
+        const auto [made, sampler]       = device.createSamplerUnique({});
+        const auto buffer                = make_values();
+        if (view_result != vk::Result::eSuccess || made != vk::Result::eSuccess || !buffer) return false;
+
+        vkl::CmdBuffer cmd;
+        cmd.use((*image)->state(), vke::Use::ClearDst);
+        cmd.clearColorImage((*image)->image(), Layout::eCopyDst, vk::ClearColorValue{ 5.0F / 255.0F, 0.0F, 0.0F, 1.0F }, vkl::color_range);
+        cmd.use((*image)->state(), vke::Use::ShaderRead);
+        const std::uint32_t factor   = 3;
+        auto                recorded = vkpipe::use(cmd, program)
+                                           .bind("values", buffer)
+                                           .bind("material.albedo", *view, Layout::eShaderRead)
+                                           .bind("material.smooth", *sampler)
+                                           .push(factor)
+                                           .dispatch((count + 63) / 64);
+        if (!ok(recorded)) return false;
+        cmd.to_host();
+        if (!std::move(cmd).run()) return false;
+
+        vkl::CmdBuffer other;
+        auto wrong = vkpipe::use(other, program).bind("values", *sampler).dispatch(1);
+        return multiplied(*buffer, 15) && !wrong && wrong.error().message.contains("not a sampler");
+    }
+
+    void test_slang(const fs::path& dir)
+    {
+        // ── one file, the whole pipeline ──
+        const auto starter = vkc::file<type::slang>::create("tri", dir, { .stage = Stage::vertex });
+        expect(ok(starter) && !vkc::file<type::slang>::create("tri", dir, { .stage = Stage::fragment }),
+               "Slang starter: vertex and fragment are the same file");
+        draws_from_one_file(dir / "tri.slang", "Slang starter");
+
+        // SV_VertexID is what everyone writes: slangc makes it VertexIndex - BaseVertex, which needs shaderDrawParameters
+        std::string classic = read(dir / "tri.slang");
+        classic.replace(classic.find("SV_VulkanVertexID"), std::string_view{ "SV_VulkanVertexID" }.size(), "SV_VertexID");
+        edit(dir / "classic.slang", classic);
+        draws_from_one_file(dir / "classic.slang", "SV_VertexID");
+
+        // ── two compute shaders in a file: each with its own bindings, named in BuildDesc::entry ──
+        edit(dir / "many.slang", R"([[vk::binding(0, 0)]] RWStructuredBuffer<uint> values;
+[[vk::binding(1, 0)]] RWStructuredBuffer<uint> unrelated;
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void twice(uint3 id : SV_DispatchThreadID)
+{
+    uint count, stride;
+    values.GetDimensions(count, stride);
+    if (id.x < count) values[id.x] *= 2;
+}
+
+[shader("compute")] [numthreads(8, 1, 1)]
+void other(uint3 id : SV_DispatchThreadID) { unrelated[id.x] = values[id.x]; }
+)");
+        auto twice = vkshd::shader<Stage::compute>::compile(dir / "many.slang", { .entry = "twice" });
+        auto other = vkshd::shader<Stage::compute>::compile(dir / "many.slang", { .entry = "other" });
+        expect(ok(twice) && ok(other) && twice->bindings().size() == 1 && other->bindings().size() == 2,
+               "two compute shaders in one .slang: each one lists only what it uses");
+        expect(twice && other && twice->local_size()[0] == 64 && other->local_size()[0] == 8, "and has its own workgroup size");
+        if (twice)
+        {
+            auto program = vkpipe::pipeline<vkpipe::kind::compute>::create({ .shader = *twice });
+            expect(ok(program) && run_compute(**program, 2), "the one asked by name runs");
+        }
+        const auto refused = [&dir](std::string entry, std::string_view why) {
+            const auto result = vkshd::shader<Stage::compute>::compile(dir / "many.slang", { .entry = std::move(entry) });
+            return !result && result.error().kind == vkc::ErrorKind::WrongType && result.error().message.contains(why)
+                && result.error().message.contains("twice (compute)");
+        };
+        expect(refused("main", "BuildDesc::entry"), "no name given and two that fit: the error lists them");
+        expect(refused("thrice", "\"thrice\""), "a name that isn't there: the same");
+        const auto no_vertex = vkshd::shader<Stage::vertex>::compile(dir / "many.slang");
+        expect(!no_vertex && no_vertex.error().message.contains("no vertex shader"), "a stage it doesn't have: refused");
+
+        // ── import: editing the module reloads the shader that imports it ──
+        edit(dir / "math.slang", "module math;\n\npublic uint scaled(uint value) { return value * 2; }\n");
+        edit(dir / "uses.slang", R"(import math;
+RWStructuredBuffer<uint> values;
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    uint count, stride;
+    values.GetDimensions(count, stride);
+    if (id.x < count) values[id.x] = scaled(values[id.x]);
+}
+)");
+        auto uses = vkshd::shader<Stage::compute>::compile(dir / "uses.slang");
+        auto live = uses ? vkpipe::pipeline<vkpipe::kind::compute>::create({ .shader = *uses })
+                         : vkc::Result<vkl::ref_ptr<vkpipe::pipeline<vkpipe::kind::compute>>>{ std::unexpected{ uses.error() } };
+        expect(ok(live) && run_compute(**live, 2), "import: the module's function runs");
+        edit(dir / "math.slang", "module math;\n\npublic uint scaled(uint value) { return value * 3; }\n");
+        const auto report = vkpipe::reload_all();
+        expect(report.errors.empty() && live && run_compute(**live, 3), "the imported file edited: hot reload sees it");
+
+        // ── ParameterBlock, a sampler of its own, and a uniform parameter of the function (a push constant) ──
+        edit(dir / "material.slang", R"(struct Material
+{
+    Texture2D<float4> albedo;
+    SamplerState      smooth;
+};
+ParameterBlock<Material> material;
+RWStructuredBuffer<uint> values;
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID, uniform uint factor)
+{
+    uint count, stride;
+    values.GetDimensions(count, stride);
+    float texel = material.albedo.SampleLevel(material.smooth, float2(0.5), 0).r;
+    if (id.x < count) values[id.x] *= factor * uint(round(texel * 255.0));
+}
+)");
+        auto material = vkshd::shader<Stage::compute>::compile(dir / "material.slang");
+        if (ok(material))
+        {
+            for (const vkshd::Binding& b : material->bindings())
+                vkl::println("       {} (set {}, binding {}, {})", b.name, b.set, b.binding, vk::to_string(b.type));
+            auto program = vkpipe::pipeline<vkpipe::kind::compute>::create({ .shader = *material });
+            expect(ok(program) && run_material(**program), "ParameterBlock: texture and sampler bound apart, the uniform parameter pushed");
+        }
+        else expect(false, "material.slang compiles");
     }
 }
 
@@ -302,6 +452,10 @@ void main() { far.v = 1u; }
         expect(run_compute(**pipe, 3), "broken edit: the old code keeps running");
         edit(source, text);   // back to *2 for whoever runs this next
     }
+
+    // ── 5b. Slang ──
+    if (vkc::find(vkc::tool::slangc)) test_slang(dir / "slang");
+    else vkl::println("[SKIP] Slang (no slangc)");
 
     // ── 6. disk cache: saved, and read back by a second open ──
     if (cache && *cache)

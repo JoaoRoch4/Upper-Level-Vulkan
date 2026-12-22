@@ -89,28 +89,27 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 )";
 
-        constexpr std::string_view slang_vertex = R"(// Full-screen triangle: no vertex buffer, draw 3 vertices
-struct Out
+        // Both stages: one file, one .spv. SV_VulkanVertexID and not SV_VertexID: it needs no device feature, and GLES has it
+        constexpr std::string_view slang_graphics = R"(// Full-screen triangle with its uv as a color: no vertex buffer, draw 3 vertices
+struct Varyings
 {
     float4 position : SV_Position;
     float2 uv;
 };
 
 [shader("vertex")]
-Out main(uint id : SV_VertexID)
+Varyings vertexMain(uint id : SV_VulkanVertexID)
 {
-    Out o;
+    Varyings o;
     o.uv       = float2((id << 1) & 2, id & 2);
     o.position = float4(o.uv * 2.0 - 1.0, 0.0, 1.0);
     return o;
 }
-)";
 
-        constexpr std::string_view slang_fragment = R"(// The uv of the full-screen triangle as a color
 [shader("fragment")]
-float4 main(float2 uv) : SV_Target
+float4 fragmentMain(Varyings i) : SV_Target
 {
-    return float4(uv, 0.5, 1.0);
+    return float4(i.uv, 0.5, 1.0);
 }
 )";
 
@@ -182,7 +181,7 @@ kernel void main_kernel(global uint* values)
             {
                 case type::glsl:   return pick(glsl_compute, glsl_vertex, glsl_fragment);
                 case type::hlsl:   return pick(hlsl_compute, hlsl_vertex, hlsl_fragment);
-                case type::slang:  return pick(slang_compute, slang_vertex, slang_fragment);
+                case type::slang:  return pick(slang_compute, slang_graphics, slang_graphics);
                 case type::opencl: return stage == Stage::compute ? opencl_compute : "";   // OpenCL is compute only
                 case type::spirv:  return stage == Stage::compute ? spirv_compute : "";
             }

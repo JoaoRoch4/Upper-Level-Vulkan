@@ -44,6 +44,13 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
   auto mod = spv->load<vk::ShaderModule>();
   vkc::build<type::slang>("shaders");  vkc::clean();  vkc::rebuild();
   ```
+- **Slang**: one `.slang` can hold a whole pipeline. slangc writes one `.spv` with every entry point, and each stage is picked by type, or by name when two fit. Imported modules count for incremental builds and hot reload; separate textures and samplers, `ParameterBlock` and `uniform` parameters are reflected; for GLES, every entry point gets a text of its own:
+  ```cpp
+  auto vs = vkshd::shader<vkc::Stage::vertex>::compile("tri.slang");     // vertexMain
+  auto fs = vkshd::shader<vkc::Stage::fragment>::compile("tri.slang");   // fragmentMain, the same .spv
+  auto a  = vkshd::shader<vkc::Stage::compute>::compile("many.slang", { .entry = "twice" });
+  vkpipe::use(cmd, *pipe).bind("material.albedo", view, layout).bind("material.smooth", sampler).push(factor);
+  ```
 - **Shaders and pipelines (vkshd, vkpipe)**: shaders reflect themselves (SPIRV-Reflect), so pipeline layouts are never written by hand; resources are bound by name, descriptor sets are managed per recording; compute and graphics (dynamic rendering) pipelines, or `VK_EXT_shader_object` with no pipeline at all; a disk pipeline cache; hot reload of edited sources:
   ```cpp
   auto cs   = vkshd::shader<vkc::Stage::compute>::compile("double.comp.glsl");

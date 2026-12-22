@@ -107,6 +107,49 @@ namespace
         std::ofstream out{ path, std::ios::trunc };
         out << text;
     }
+
+    /** Two shaders, one of them importing a module: what a folder build compiles, when, and what clean leaves. */
+    void slang_folder(const fs::path& dir)   // a space in the path: slangc escapes it in the list of dependencies
+    {
+        fs::create_directories(dir);
+        const auto write = [&dir](std::string_view name, std::string_view text, int seconds) {
+            rewrite(dir / name, text);
+            fs::last_write_time(dir / name, fs::file_time_type::clock::now() + std::chrono::seconds{ seconds });
+        };
+        constexpr std::string_view body = "[shader(\"compute\")] [numthreads(1, 1, 1)]\nvoid main() { values[0] = ";
+        write("math.slang", "// shader(\"none\") here, only a module\nmodule math;\npublic uint one() { return 1; }\n", -10);
+        write("alone.slang", std::format("RWStructuredBuffer<uint> values;\n{}1; }}\n", body), -10);
+        write("uses.slang", std::format("import math;\nRWStructuredBuffer<uint> values;\n{}one(); }}\n", body), -10);
+
+        const auto compiled = [&dir] {   // "alone uses": the names built by this pass
+            auto        built = vkc::build(dir);
+            std::string names;
+            if (!ok(built)) return std::string{ "error" };
+            for (const vkc::Built& b : *built)
+                if (b.compiled) names += b.source.stem().string() + " ";
+            return names;
+        };
+        expect(compiled() == "alone uses ", "Slang folder: the shaders compiled, the module with no shader skipped");
+        expect(compiled().empty(), "again: nothing to do");
+        write("math.slang", "module math;\npublic uint one() { return 2; }\n", 2);
+        expect(compiled() == "uses ", "the module edited: only the shader that imports it compiled");
+        fs::remove(dir / "math.slang");
+        expect(compiled() == "error", "the module gone: compiled again, and the compiler says so");
+        write("math.slang", "module math;\npublic uint one() { return 2; }\n", -10);
+
+        const auto by_name = vkc::build_file(dir / "alone.slang", { .stage = vkc::Stage::compute });
+        write("pair.slang", "[shader(\"compute\")] [numthreads(1, 1, 1)] void first() {}\n[shader(\"compute\")] [numthreads(1, 1, 1)] void second() {}\n", -10);
+        const auto first  = vkc::build_file(dir / "pair.slang", { .entry = "first", .stage = vkc::Stage::compute });
+        const auto second = vkc::build_file(dir / "pair.slang", { .entry = "second", .stage = vkc::Stage::compute });
+        expect(ok(by_name) && ok(first) && ok(second) && first->output != second->output && fs::exists(first->output),
+               "one function by name and stage: a .spv of its own");
+        const auto cleaned = vkc::clean(dir);
+        expect(cleaned && *cleaned == 3 && !fs::exists(dir / "spv"), "clean: every .spv, stamp and dependency list gone");
+
+        rewrite(dir / "broken.slang", "[shadr(\"compute\")] void main() {}\n");
+        const auto broken = vkc::build(dir);
+        expect(!broken && broken.error().file.filename() == "broken.slang", "a shader with a typo in its attribute: an error, not skipped");
+    }
 }
 
 auto main() -> int
@@ -237,6 +280,7 @@ auto main() -> int
             {
                 auto module = built ? built->load<vk::ShaderModule>() : vkc::Result<vk::UniqueShaderModule>{ std::unexpected{ built.error() } };
                 expect(ok(module) && doubles(**module), "Slang: built with slangc, runs on the GPU");
+                slang_folder(dir / "a slang folder");
             }
             else
                 expect(!built && built.error().kind == vkc::ErrorKind::ToolMissing && built.error().output.starts_with("install:"),
