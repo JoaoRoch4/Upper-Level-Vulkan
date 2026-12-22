@@ -26,7 +26,7 @@ python build.py --reflect            # + o exemplo com reflect-cpp, do vcpkg, em
 
 - Pastas: `build/clang-<tipo>`, `build/gcc-<tipo>`, `build/mingw-<tipo>`, `build/<...>-vcpkg` no PC, `build/termux-<tipo>` no Termux; saída em `lib/` e `bin/`. **Os `.a` prontos ficam em `libs/<pasta de build>/`** (o usuário, 2026-12-22: "Faz ele deixar o resultado em uma pasta libs").
 - O que quebrava o `build.py` até 2026-12-22 ("O vkl tem um build.py mas ta quebrado"): sem Wayland o SDL do bench parava o configure (agora o bench só liga com as bibliotecas dele; `--bench` força); os clangs 22 e 23 eram ignorados; trocar de clang na mesma pasta fazia o CMake apagar o cache e perder todas as `-D` (agora a pasta recomeça, `build-py-compiler.txt`); e ter um vcpkg ligava o reflect-cpp sozinho (agora só com `--reflect`).
-- Compilador: clang ≥ 18 no PC (o mais novo), g++ ≥ 14 com `--gcc`; clang + libc++ no Termux. Conferido em Ubuntu 24.04 e Fedora 42 (base do Nobara: clang 20, GCC 15, MinGW 14).
+- Compilador: clang ≥ 18 no PC (o mais novo), g++ ≥ 14 com `--gcc`; clang + libc++ no Termux, para o Android 16 do celular (`--target=…-android36`, o usuário, 2026-12-22: "configura para o Android 36"; o padrão do clang de lá, a API 24, esconde o `pthread_getname_np`). Conferido em Ubuntu 24.04 e Fedora 42 (base do Nobara: clang 20, GCC 15, MinGW 14).
 - `compile_commands.json` na raiz é um link para o último build (clangd).
 - Dependências por FetchContent em commits fixos (`CMakeLists.txt`). Offline: checkouts em `deps/` (gitignored, usado automaticamente) ou `--deps <pasta>`.
 - O `build.py` passa todas as opções a cada configure: o cache nunca guarda valor velho (o `VKL_UNITY_BATCH` já ficou preso em 0 assim).
