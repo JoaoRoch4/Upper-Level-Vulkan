@@ -51,6 +51,13 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
   vkpipe::use(cmd, **pipe).bind("values", buffer).dispatch(16);
   vkpipe::reload_all();   // once a frame: edited shaders swap in
   ```
+- **OpenGL ES context and thread (glesk)**: what vkl's `GpuThread` is, for GLES, on top of vkg. A GLES 3.2 context with no window, a thread that owns it, fences behind every job and the driver's debug messages. `libglesk.a` links EGL and GLES only (no Vulkan, no Qt).
+  ```cpp
+  auto gpu = glesk::GpuThread::create({ .name = "blur" });   // thread "vkl-blur"
+  (*gpu)->submit(
+      [](glesk::Worker& worker) -> vkg::Result<vkg::Buffer> { /* dispatch */ return blocks; },
+      [](glesk::Result<vkg::Buffer> blocks) { /* the GPU is done: blocks->read() doesn't wait */ });
+  ```
 - **OpenGL ES (vkg)**: the same shaders and the same way of binding on GLES 3.2, for platforms that draw through GLES (the Android player, inside Qt Quick). vkc translates each shader at build time (`BuildDesc::gles`, SPIRV-Cross) into GLSL ES with its reflection in a comment header; `libvkg.a` loads it with nothing but the context's own `getProcAddress`. Video frames from MediaCodec are external textures: mark the sampler `// vkg:external frame` in the shader.
   ```cpp
   vkg::init(get_proc_address);

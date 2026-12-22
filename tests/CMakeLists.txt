@@ -31,6 +31,15 @@ target_compile_options(vkl_meta_test PRIVATE ${VKL_WARNINGS})
 target_link_libraries(vkl_meta_test PRIVATE vkl::vkl)
 add_test(NAME meta COMMAND vkl_meta_test)
 
+# glesk: its own GLES 3.2 context, jobs in order, errors, stopping. No Vulkan, no shader compiler: the .gles is inline
+if(VKL_GLESK)
+    add_executable(vkl_example_glesk examples/glesk.cpp)
+    target_compile_options(vkl_example_glesk PRIVATE ${VKL_WARNINGS})
+    target_link_libraries(vkl_example_glesk PRIVATE vkl::glesk)
+    add_test(NAME example_glesk COMMAND vkl_example_glesk)
+    set_tests_properties(example_glesk PROPERTIES TIMEOUT 60)   # a deadlock shows up as a timeout
+endif()
+
 # vkc: create, compile (glslang from PATH), validate, load and run every starter shader
 if(VKL_VKC)
     add_executable(vkl_example_vkc examples/vkc.cpp)
@@ -39,8 +48,7 @@ if(VKL_VKC)
     add_test(NAME example_vkc COMMAND vkl_example_vkc)
     set_tests_properties(example_vkc PROPERTIES TIMEOUT 120)
 
-    # vkg: the same shaders on GLES 3.2 (EGL surfaceless here; Qt's context on the phone)
-    find_library(VKL_EGL_LIBRARY EGL)
+    # vkg: the same shaders on GLES 3.2 (EGL surfaceless here; Qt's context on the phone). VKL_EGL_LIBRARY: ../CMakeLists.txt
     if(VKL_VKG AND VKL_EGL_LIBRARY)
         add_executable(vkl_example_gles examples/gles.cpp)
         target_compile_options(vkl_example_gles PRIVATE ${VKL_WARNINGS})

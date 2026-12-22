@@ -195,6 +195,31 @@ if(VKL_VKG)
     endif()
 endif()
 
+# ── libglesk.a: a GLES 3.2 context of its own, a thread that owns it and the driver's messages, over vkg ──
+# (the user, 2026-12-22: "Faz a glesk"). Links EGL and GLES, never Vulkan or Qt.
+find_path(VKL_EGL_INCLUDE EGL/egl.h)
+find_library(VKL_EGL_LIBRARY EGL)
+find_library(VKL_GLES_LIBRARY NAMES GLESv3 GLESv2)   # Android names it v3; Mesa's and glvnd's v2 has all of 3.2
+if(VKL_VKG AND VKL_EGL_INCLUDE AND VKL_EGL_LIBRARY AND VKL_GLES_LIBRARY)
+    set(vkl_glesk_default ON)
+else()
+    set(vkl_glesk_default OFF)
+endif()
+option(VKL_GLESK "glesk: GLES 3.2 context and GPU thread over vkg (libglesk.a, needs EGL and GLES)" ${vkl_glesk_default})
+if(VKL_GLESK)
+    if(NOT VKL_VKG)
+        message(FATAL_ERROR "VKL_GLESK needs VKL_VKG")
+    endif()
+    # os_thread.cpp again: thread names without linking libvkl.a, which brings Vulkan. A program with both
+    # archives still gets one copy: the linker takes an archive member only for symbols it still misses.
+    add_library(glesk STATIC src/glesk/context.cpp src/glesk/gpu_thread.cpp src/os_thread.cpp)
+    add_library(vkl::glesk ALIAS glesk)
+    target_include_directories(glesk SYSTEM PRIVATE ${VKL_EGL_INCLUDE})   # vkg brings the GLES headers
+    target_compile_options(glesk PRIVATE ${VKL_WARNINGS})
+    target_compile_definitions(glesk PUBLIC $<$<CONFIG:Debug,RelWithDebInfo>:APP_LOGGING>)   # vkl::build::debug
+    target_link_libraries(glesk PUBLIC vkg ${VKL_EGL_LIBRARY} ${VKL_GLES_LIBRARY} ${CMAKE_DL_LIBS} Threads::Threads)
+endif()
+
 # ── libvkc.a: shader files, compilers and SPIR-V tools (namespace vkc), on top of libvkl ──
 if(VKL_VKC)
     # vkc (files, compilers), vkshd (shaders, reflection, shader objects), vkpipe (pipelines, binding by name)
@@ -217,6 +242,10 @@ install(DIRECTORY include/vkl DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 if(VKL_VKG)
     install(TARGETS vkg ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(DIRECTORY include/vkg DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
+if(VKL_GLESK)
+    install(TARGETS glesk ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})   # its vkl/*.hpp come with include/vkl above
+    install(DIRECTORY include/glesk DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()
 if(VKL_VKC)
     install(TARGETS vkc ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})

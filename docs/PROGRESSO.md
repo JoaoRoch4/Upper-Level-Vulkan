@@ -66,6 +66,15 @@ Para as miniaturas do OwlView em ASTC 4×4 (o desenho mora no OwlView: `docs/sup
 - Antes de qualquer chamada GL, a textura recusa: um nível que não é a metade do anterior (`next_level`), bytes diferentes de `level_bytes(format, w, h)` (`constexpr`, com `static_assert`), e ASTC onde `vkg::supports(astc_4x4)` é falso (a extensão `GL_KHR_texture_compression_astc_ldr`, lida uma vez pelo `glGetStringi`).
 - Testes no `vkl_example_gles`: um bloco ASTC void-extent escrito à mão amostrado de volta com a cor dele, uma pirâmide RGBA8 lida no nível 2 pelo `textureLod`, e as duas recusas. **O llvmpipe do Mesa daqui (Ubuntu 24.04) tem a extensão e decodifica o ASTC**, então o teste roda, sem `[SKIP]`. Tirar o filtro trilinear faz o teste da pirâmide falhar (conferido).
 
+## glesk: contexto e thread de GLES (2026-12-22)
+
+O usuário: "Da mesma forma que tem glk faça glesk", "Faz a glesk", "Mas você não vai incluir o GLEs no include?".
+
+- `libglesk.a`, por cima do vkg: `Context`, `Current`, `GpuThread`, `Worker` e as mensagens do driver (resumo no `CLAUDE.md`). Preenche o que o vkg deixava para quem usa: o OwlView monta o EGL à mão no `gpuastc.cpp`.
+- `vkg::init` e `vkg::supports` podem ser chamados de várias threads. Com o `gl.cpp` antigo, o TSan acusa a corrida no mesmo teste.
+- `vkl_example_glesk` no llvmpipe: Debug, Release, GCC 14, libc++, ASan + UBSan e TSan. **Sem teste:** a perda do contexto (o llvmpipe nunca reinicia) e o Adreno 610.
+- Próximo: `owl::glesk` na owl-stl (subir o `OWL_VKL_COMMIT`) e o `gpuastc.cpp` do OwlView em cima dela.
+
 ## Próximos passos
 
 1. **Fila separada para o `GpuThread`** (família transfer ou compute, quando a GPU tiver): hoje ele divide a fila gráfica, e um job longo atrasa o quadro.

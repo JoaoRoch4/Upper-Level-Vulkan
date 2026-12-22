@@ -162,6 +162,8 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 - Quadro de vídeo: `sampler2D` no fonte + `// vkg:external nome`; no Android vira `samplerExternalOES`. Textura externa é adotada (`adopt_external`), nunca apagada pelo vkg.
 - Readback no GLES é sempre `vkg::Readback` (PBO + fence, ler no quadro seguinte); `Buffer::read()` trava e é só para teste.
 
+- Fora do contexto do Qt, o contexto e a thread são da `glesk` (`glesk::GpuThread`): nenhum EGL à mão. O que um job reusa vai no `worker.hold()`; o resultado é o valor devolvido pelo `work`, lido no `done`.
+
 ## Ferramentas
 
 - `build.py`: clang mais novo por padrão (`--gcc` para GCC), `compile_commands.json` linkado na raiz, `--emit ast,ir,asm` (refaz o comando exato de cada .cpp, sem unity, `-g0`), `--tidy` (configure próprio sem PCH: .pch de um clang não abre em outro clang-tidy), `--setup-vcpkg` + `vcpkg.json` (reflect-cpp, só para o exemplo).

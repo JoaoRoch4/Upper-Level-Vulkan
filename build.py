@@ -487,7 +487,7 @@ def collect_libs(folder: Path) -> Path:
     libs.mkdir(parents=True, exist_ok=True)
     print(f"\n{libs}")
     # The last three are what libvkc.a links with
-    for name in ("libvkl.a", "libvkg.a", "libvkc.a", "libSPIRV-Tools.a", "libspirv-cross-glsl.a",
+    for name in ("libvkl.a", "libvkg.a", "libglesk.a", "libvkc.a", "libSPIRV-Tools.a", "libspirv-cross-glsl.a",
                  "libspirv-cross-core.a"):
         built: Path = folder / "lib" / name
         if built.is_file():
