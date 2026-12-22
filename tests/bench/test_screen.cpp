@@ -4,13 +4,17 @@
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
 #include <vkl/meta_generated.hpp>
+#include <owl/async/registry.h>
 #include <vkl/vk_names.hpp>
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 #include <format>
+#include <ranges>
+#include <span>
 
 namespace
 {
@@ -75,12 +79,27 @@ namespace
     }
 
     /** A described field's value as text: enums by their source name, the rest through std::format. */
+    auto field_text(const vkl::meta::DescribedEnum auto& value) -> std::string { return std::string{ vkl::meta::name(value) }; }
     template <typename T>
-    auto field_text(const T& value) -> std::string
+        requires(!vkl::meta::DescribedEnum<T> && std::formattable<T, char>)
+    auto field_text(const T& value) -> std::string { return std::format("{}", value); }
+    template <typename T>
+        requires(!vkl::meta::DescribedEnum<T> && !std::formattable<T, char>)
+    auto field_text(const T&) -> std::string { return "-"; }
+
+    /** How far a picture is from Vulkan's: the two APIs may round an edge's pixels differently. */
+    auto compare(std::span<const std::uint8_t> vulkan, std::span<const std::uint8_t> other) -> std::string
     {
-        if constexpr (vkl::meta::DescribedEnum<T>) return std::string{ vkl::meta::name(value) };
-        else if constexpr (std::formattable<T, char>) return std::format("{}", value);
-        else return "-";
+        if (vulkan.size() != other.size() || other.empty()) return "nothing to compare";
+        std::size_t different = 0;
+        int         worst     = 0;
+        for (const auto [a, b] : std::views::zip(vulkan, other))
+        {
+            const int distance = std::abs(int{ a } - int{ b });
+            different += distance != 0 ? 1U : 0U;
+            worst      = std::max(worst, distance);
+        }
+        return different == 0 ? "same pixels as Vulkan" : std::format("{} bytes differ, by {} at most", different, worst);
     }
 
     /** ImGui draws user textures through a descriptor set; the handle is the texture id. */
@@ -105,6 +124,9 @@ namespace vkl
         , selected_{}
         , gradient_side_{ 512 }
         , background_{ vke::Background::Clear }
+        , three_ways_{}
+        , ways_{}
+        , angle_{ 0.35F }
         , break_layout_{ false }
         , worker_buffer_{}
         , jobs_per_tick_{ 4 }
@@ -121,6 +143,8 @@ namespace vkl
     TestScreen::~TestScreen()
     {
         for (const Shown& s : shown_) ImGui_ImplVulkan_RemoveTexture(s.set);
+        for (const Way& way : ways_)
+            if (way.shown) ImGui_ImplVulkan_RemoveTexture(way.shown->set);
     }
 
     /**
@@ -133,6 +157,7 @@ namespace vkl
         switch (frame)
         {
             case 2:  load_png(); break;
+            case 3:  draw_three_ways(); break;                                 // Vulkan, vkg and glesk, the same triangle
             case 4:  add_gradient(); break;
             case 6:
                 selected_   = 0;
@@ -146,7 +171,9 @@ namespace vkl
             case 24: background_ = vke::Background::Clear; break;
             case 8:  start_worker(); break;                                    // GPU jobs from another thread
             case 16: assign_body(true); break;                                 // new block of code, old one dropped
+            case 26: angle_ = 0.6F; draw_three_ways(); break;                  // their pictures replaced while in flight
             case 28: worker_ = nullptr; break;                                 // stop with jobs still queued
+            case 29: start_worker(); assign_body(true); break;                 // a new one: the final state shows it at work
             case 30: background_ = vke::Background::Blit; break;               // back on: final state shows it
             default: break;
         }
@@ -163,6 +190,18 @@ namespace vkl
         ui_memory();
         ui_validation();
         ui_threads();
+        ImGui::End();
+
+        ImGui::SetNextWindowPos(ImVec2{ 510.0F, 60.0F }, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2{ 560.0F, 300.0F }, ImGuiCond_FirstUseEver);
+        ImGui::Begin("three ways");
+        ui_three_ways();
+        ImGui::End();
+
+        ImGui::SetNextWindowPos(ImVec2{ 510.0F, 380.0F }, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2{ 560.0F, 290.0F }, ImGuiCond_FirstUseEver);
+        ImGui::Begin("owl::async threads");
+        ui_registry();
         ImGui::End();
     }
 
@@ -213,21 +252,47 @@ namespace vkl
     void TestScreen::release(std::size_t index)
     {
         if (index >= shown_.size()) return;
-        Shown& s = shown_.at(index);
+        drop(std::move(shown_.at(index)));
+        shown_.erase(shown_.begin() + static_cast<std::ptrdiff_t>(index));   // iterator offset, not pointer math
+
+        if (selected_ == index) selected_.reset();
+        else if (selected_ && *selected_ > index) --*selected_;   // keep pointing at the same texture
+    }
+
+    /** The deferred half of release(): the set and the texture go once this frame is done. */
+    void TestScreen::drop(Shown shown)
+    {
         // The action runs during some later frame, maybe while another window's
         // ImGui context is current: each context has its own Vulkan backend and
         // descriptor pool, so the set must go back to the one that made it
-        ctx_->deletion().defer([set = s.set, texture = std::move(s.texture), owner = ImGui::GetCurrentContext()]() mutable {
+        ctx_->deletion().defer([set = shown.set, texture = std::move(shown.texture), owner = ImGui::GetCurrentContext()]() mutable {
             ImGuiContext* const current = ImGui::GetCurrentContext();
             ImGui::SetCurrentContext(owner);
             ImGui_ImplVulkan_RemoveTexture(set);
             ImGui::SetCurrentContext(current);
             texture = nullptr;   // last reference: retire() runs here, outside the queue's lock
         });
-        shown_.erase(shown_.begin() + static_cast<std::ptrdiff_t>(index));   // iterator offset, not pointer math
+    }
 
-        if (selected_ == index) selected_.reset();
-        else if (selected_ && *selected_ > index) --*selected_;   // keep pointing at the same texture
+    void TestScreen::draw_three_ways() { three_ways_.draw(angle_); }
+
+    /** Every drawing that arrived becomes a texture, in place of that way's last one. */
+    void TestScreen::take_three_ways()
+    {
+        for (Drawing& drawing : three_ways_.take())
+        {
+            if (!drawing.error.empty()) vkl::println(stderr, "[bench] {}: {}", drawing.way, drawing.error);
+            auto way = std::ranges::find(ways_, drawing.way, [](const Way& w) { return w.drawing.way; });
+            if (way == ways_.end()) way = ways_.insert(ways_.end(), Way{});
+            if (way->shown) drop(std::move(*way->shown));
+            way->shown.reset();
+            way->drawing = std::move(drawing);
+            if (way->drawing.pixels.empty()) continue;
+            auto texture = textures_.from_rgba(way->drawing.pixels, ThreeWays::extent, vke::ColorSpace::Srgb, way->drawing.way);
+            if (!texture) continue;
+            const VkDescriptorSet set = ImGui_ImplVulkan_AddTexture(c((*texture)->view()), c<VkImageLayout>(Layout::eShaderRead));
+            way->shown.emplace(Shown{ std::string{ way->drawing.way }, std::move(*texture), set });
+        }
     }
 
     void TestScreen::load_png()
@@ -433,6 +498,54 @@ namespace vkl
             });
             ImGui::EndTable();
         }
+    }
+
+    /** The same triangle by Vulkan, by GLES on this thread and by GLES on a thread of its own. */
+    void TestScreen::ui_three_ways()
+    {
+        take_three_ways();
+        if (ImGui::Button("Draw")) draw_three_ways();
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(200.0F);
+        if (ImGui::SliderAngle("angle", &angle_, 0.0F, 360.0F)) draw_three_ways();
+        if (ways_.empty())
+        {
+            ImGui::TextDisabled("nothing drawn yet (needs vkc, vkg and glesk in the build)");
+            return;
+        }
+        if (!ImGui::BeginTable("ways", static_cast<int>(ways_.size()))) return;
+        for (const Way& way : ways_)
+        {
+            const Drawing& d = way.drawing;
+            ImGui::TableNextColumn();
+            text("{}", d.way);
+            if (way.shown)
+                ImGui::Image(texture_id(way.shown->set), ImVec2{ static_cast<float>(ThreeWays::extent.width), static_cast<float>(ThreeWays::extent.height) });
+            text("{}", d.thread);
+            text("{:.1f} ms", d.ms);
+            text("{}", d.error.empty() ? compare(ways_.front().drawing.pixels, d.pixels) : d.error);
+        }
+        ImGui::EndTable();
+    }
+
+    /** Every thread the stl's registry knows, and what each one is doing: what its watchdog sees. */
+    void TestScreen::ui_registry() const
+    {
+        if (!ImGui::BeginTable("registry", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) return;
+        ImGui::TableSetupColumn("thread");
+        ImGui::TableSetupColumn("doing");
+        ImGui::TableSetupColumn("for");
+        ImGui::TableHeadersRow();
+        for (const owl::async::ThreadInfo& t : owl::async::threads())
+        {
+            ImGui::TableNextColumn();
+            text("{}", t.name);
+            ImGui::TableNextColumn();
+            text("{}", t.busy ? t.what : "idle");
+            ImGui::TableNextColumn();
+            text("{}", t.busy ? t.working : t.alive);
+        }
+        ImGui::EndTable();
     }
 
     void TestScreen::ui_validation()

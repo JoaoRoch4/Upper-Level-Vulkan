@@ -118,6 +118,16 @@ target_link_libraries(imgui PUBLIC vkl::vkl SDL3::SDL3-static)
 add_executable(vkl_bench bench/main.cpp bench/test_screen.cpp)
 target_compile_options(vkl_bench PRIVATE ${VKL_WARNINGS})
 target_link_libraries(vkl_bench PRIVATE vkl::vkl imgui)
+# Its "three ways" window: one GLSL triangle drawn by vkl, vkg and glesk
+if(TARGET vkc AND TARGET glesk)
+    target_sources(vkl_bench PRIVATE bench/three_ways.cpp)
+    target_link_libraries(vkl_bench PRIVATE vkl::vkc vkl::glesk)
+    target_compile_definitions(vkl_bench PRIVATE
+        VKL_BENCH_SHADERS="${CMAKE_CURRENT_SOURCE_DIR}/examples/triangle"
+        VKL_BENCH_SPV="${CMAKE_CURRENT_BINARY_DIR}/bench-spv")
+else()
+    target_sources(vkl_bench PRIVATE bench/three_ways_none.cpp)
+endif()
 # The hello triangle: SDL3 window + Presenter + vkpipe, shaders compiled from GLSL by vkc, hot reload
 if(VKL_VKC)
     add_executable(vkl_triangle examples/triangle/main.cpp)
