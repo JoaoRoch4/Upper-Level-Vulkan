@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "gpu_factory.hpp"
 #include "image_state.hpp"
 #include "ref_ptr.hpp"
@@ -24,9 +25,9 @@ namespace vkl
         ~GpuBuffer();
 
         [[nodiscard]] auto buffer() const noexcept -> vk::Buffer { return buffer_; }
-        [[nodiscard]] auto mapped() const noexcept -> std::span<std::byte> { return mapped_; }   ///< Empty if not mapped
+        [[nodiscard]] auto mapped() const noexcept OWL_LIFETIMEBOUND -> std::span<std::byte> { return mapped_; }   ///< Empty if not mapped
         [[nodiscard]] auto size() const noexcept -> vk::DeviceSize { return size_; }               ///< As requested (allocation may be bigger)
-        [[nodiscard]] auto owner() const noexcept -> const ref_ptr<Allocator>& { return owner_; }
+        [[nodiscard]] auto owner() const noexcept OWL_LIFETIMEBOUND -> const ref_ptr<Allocator>& { return owner_; }
 
     private:
         ref_ptr<Allocator>   owner_;   // the allocator can't die while this buffer lives
@@ -46,8 +47,8 @@ namespace vkl
         ~GpuImage();
 
         [[nodiscard]] auto image() const noexcept -> vk::Image { return state_.image(); }
-        [[nodiscard]] auto state() noexcept -> ImageState& { return state_; }
-        [[nodiscard]] auto owner() const noexcept -> const ref_ptr<Allocator>& { return owner_; }
+        [[nodiscard]] auto state() noexcept OWL_LIFETIMEBOUND -> ImageState& { return state_; }
+        [[nodiscard]] auto owner() const noexcept OWL_LIFETIMEBOUND -> const ref_ptr<Allocator>& { return owner_; }
 
     private:
         ref_ptr<Allocator> owner_;
@@ -83,7 +84,7 @@ namespace vkl
          * it into a picture of the heaps (fragmentation, who holds what).
          */
         [[nodiscard]] auto stats_json(bool detailed = true) const -> std::string;
-        [[nodiscard]] auto context() const noexcept -> const ref_ptr<GpuContext>& { return ctx_; }
+        [[nodiscard]] auto context() const noexcept OWL_LIFETIMEBOUND -> const ref_ptr<GpuContext>& { return ctx_; }
 
     private:
         ref_ptr<GpuContext> ctx_;   // keeps the device alive while the allocator exists

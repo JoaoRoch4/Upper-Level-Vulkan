@@ -91,6 +91,15 @@ O usuário: "Adiciona suporte a slang spirv". O vkc já chamava o `slangc`, mas 
 
 - Achado no caminho: um `.mesh.hlsl` ou `.task.hlsl` nunca compilava pelo dxc, porque o vkc pedia `ms_6_0`; os mesh shaders só existem a partir do shader model 6.5. O perfil agora vem inteiro da tabela de estágios.
 
+## Os atributos do clang (2026-12-22)
+
+O usuário: "Usa o clang 23 com as flags", "Incluse adiciona no codigo os atributos do clang". A owl-stl passou para a 0.27.0, e as macros são as dela.
+
+- `OWL_LIFETIMEBOUND` nos métodos que devolvem uma referência, um `std::span` ou `*this`, e nos parâmetros que o objeto guarda (o `Bound` do vkg, o `Cmd`). As travas já tinham `OWL_GUARDED_BY`.
+- `-Wlifetime-safety-permissive` do clang 23 em diante. O `-Wlifetime-safety` inteiro fica de fora: ele dá dois alarmes falsos aqui, em lambdas que capturam um contêiner por referência (`finish` no `vkc/build.cpp`, `drop` no `vkg/program.cpp`), porque os trata como se guardassem um elemento dele.
+- Conferido com três erros de propósito (o `path()` de um `address` local, a `GpuFactory` local devolvida pelo builder, um `Bound` local devolvido pelo `push`): o clang acusa os três. No código da vkl, nenhum aviso.
+- O `--tidy` do `build.py` passou a achar o clang-tidy 22 e o 23.
+
 ## Próximos passos
 
 1. **Fila separada para o `GpuThread`** (família transfer ou compute, quando a GPU tiver): hoje ele divide a fila gráfica, e um job longo atrasa o quadro.

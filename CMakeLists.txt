@@ -58,7 +58,7 @@ FetchContent_MakeAvailable(vulkan_headers vma volk stb)
 # (owl::vk, owl::gl, owl::glesk) the target is already there and this commit isn't used.
 if(NOT TARGET owl::owl)
     FetchContent_Declare(owlstl
-        URL https://github.com/JoaoRoch4/owl-stl/archive/231ccc52a4c7d67eef1dbc32947417b1897d6317.tar.gz   # 0.26.0
+        URL https://github.com/JoaoRoch4/owl-stl/archive/680c605601984d1587614e91ddfb6aed89719e6a.tar.gz   # 0.27.0
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         SYSTEM)   # its headers aren't held to our warnings
     FetchContent_MakeAvailable(owlstl)
@@ -95,7 +95,11 @@ set(VKL_WARNINGS
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow
                               -Wno-missing-field-initializers>   # designated initializers zero the rest on purpose
     # clang only: an OWL_GUARDED_BY member touched without its lock is a build error, not a review comment
-    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:Clang>>:-Wthread-safety -Werror=thread-safety>)
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:Clang>>:-Wthread-safety -Werror=thread-safety>
+    # clang 23 on: a reference or view used after what it points into is gone, followed along a whole
+    # function. Only the permissive half (the sure ones), as the stl: the rest takes a lambda that
+    # captures a container by reference for a use of its elements
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:Clang>,$<VERSION_GREATER_EQUAL:$<CXX_COMPILER_VERSION>,23>>:-Wlifetime-safety-permissive>)
 
 # ── libvkl.a: the API, plus the third-party code it needs, in one archive ──
 set(VKL_API_SOURCES

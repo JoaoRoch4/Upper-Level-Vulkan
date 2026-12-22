@@ -24,7 +24,7 @@ namespace vkshd
             auto operator=(const ReflectModule&) -> ReflectModule& = delete;
 
             [[nodiscard]] auto ok() const noexcept -> bool { return result_ == SPV_REFLECT_RESULT_SUCCESS; }
-            [[nodiscard]] auto get() noexcept -> SpvReflectShaderModule& { return module_; }
+            [[nodiscard]] auto get() noexcept OWL_LIFETIMEBOUND -> SpvReflectShaderModule& { return module_; }
 
         private:
             SpvReflectShaderModule module_{};

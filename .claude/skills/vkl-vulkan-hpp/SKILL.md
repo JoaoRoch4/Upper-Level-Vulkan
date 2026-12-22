@@ -120,6 +120,7 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
   - Recurso usado por um job: o lambda de record pega o handle cru, o `done` segura o `ref_ptr` (vive até a GPU terminar).
   - Sem jobs, o loop dorme até o próximo. Cada passo se declara com um `owl::async::Busy` ("recording job 2", "job 2 on the GPU" com o `gpu_timeout` de limite), e o `owl::async::Watchdog` do app avisa quando um passa do limite.
   - Travas: `owl::async::mutex<std::jthread>` com nome e `owl::async::lock`, membros com `OWL_GUARDED_BY`. Nenhum alias da vkl.
+  - Método que devolve referência, `std::span` ou `*this`: `OWL_LIFETIMEBOUND` antes do `->`.
   - GPU lenta vira `Hung` e conta em `hangs`, mas **não reinicia**: o trabalho está na fila do hardware, e hang de verdade vira `DEVICE_LOST` do device inteiro, que falha todos os jobs.
   - `gpu_threads()` devolve o snapshot de todas as vivas (painel do bench).
 - `condition_variable_any::wait_for(lock, stop_token, ...)`: o `request_stop()` do `jthread` acorda a espera sozinho.

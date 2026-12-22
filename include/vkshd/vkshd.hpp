@@ -2,6 +2,7 @@
 #include <vkc/vkc.hpp>
 #include <vkl/gpu_factory.hpp>
 #include <owl/async/mutex.h>
+#include <owl/attributes.h>
 #include <vkl/ref_ptr.hpp>
 #include <array>
 #include <cstdint>
@@ -147,7 +148,7 @@ namespace vkshd
         [[nodiscard]] auto words() const noexcept -> std::span<const std::uint32_t> { return data_->words; }
         [[nodiscard]] auto file() const noexcept -> const std::filesystem::path& { return data_->spv; }
         [[nodiscard]] auto source() const noexcept -> const std::optional<std::filesystem::path>& { return data_->source; }
-        [[nodiscard]] auto data() const noexcept -> const vkl::ref_ptr<detail::ShaderData>& { return data_; }
+        [[nodiscard]] auto data() const noexcept OWL_LIFETIMEBOUND -> const vkl::ref_ptr<detail::ShaderData>& { return data_; }
 
         /** This shader with the newest code: itself if the source is unchanged, rebuilt if it changed. */
         [[nodiscard]] auto refreshed() const -> Result<shader>
@@ -203,14 +204,14 @@ namespace vkshd
         auto operator=(const Layout&) -> Layout& = delete;
 
         [[nodiscard]] auto pipeline_layout() const noexcept -> vk::PipelineLayout { return layout_; }
-        [[nodiscard]] auto set_layouts() const noexcept -> std::span<const vk::DescriptorSetLayout> { return sets_; }
-        [[nodiscard]] auto bindings() const noexcept -> std::span<const Binding> { return bindings_; }
-        [[nodiscard]] auto push_constants() const noexcept -> const std::optional<PushConstants>& { return push_; }
-        [[nodiscard]] auto plan() const noexcept -> const SetPlan& { return plan_; }
-        [[nodiscard]] auto context() const noexcept -> const vkl::ref_ptr<vkl::GpuContext>& { return ctx_; }
+        [[nodiscard]] auto set_layouts() const noexcept OWL_LIFETIMEBOUND -> std::span<const vk::DescriptorSetLayout> { return sets_; }
+        [[nodiscard]] auto bindings() const noexcept OWL_LIFETIMEBOUND -> std::span<const Binding> { return bindings_; }
+        [[nodiscard]] auto push_constants() const noexcept OWL_LIFETIMEBOUND -> const std::optional<PushConstants>& { return push_; }
+        [[nodiscard]] auto plan() const noexcept OWL_LIFETIMEBOUND -> const SetPlan& { return plan_; }
+        [[nodiscard]] auto context() const noexcept OWL_LIFETIMEBOUND -> const vkl::ref_ptr<vkl::GpuContext>& { return ctx_; }
 
         /** The binding called 'name' (variable or block name), or nullptr. */
-        [[nodiscard]] auto find(std::string_view name) const noexcept -> const Binding*;
+        [[nodiscard]] auto find(std::string_view name) const noexcept OWL_LIFETIMEBOUND -> const Binding*;
 
     private:
         vkl::ref_ptr<vkl::GpuContext>        ctx_;   // the device outlives every layout made on it

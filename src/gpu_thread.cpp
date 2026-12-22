@@ -15,7 +15,6 @@ namespace
 {
     using vkl::CmdUsage;
     using vkl::PoolFlag;
-    using vkl::Access;
     using vkl::Stage;
     using namespace std::chrono_literals;
     using Clock = std::chrono::steady_clock;

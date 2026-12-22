@@ -22,6 +22,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
 | Frame order (wait → acquire → record → present) | `Frame::begin(...)` / `std::move(frame).present()`: the type only allows that order |
 | One thread per command pool, one submitter per queue | `GpuThread` owns its pool; `GpuQueue` locks every submit, present and wait |
 | Every guarded member accessed under its lock | clang `-Werror=thread-safety` with `OWL_GUARDED_BY`, on `owl::async::mutex` |
+| No reference kept past its owner | `OWL_LIFETIMEBOUND` on what returns one: clang warns, and clang 23 follows it along the whole function |
 | Ownership | intrusive `ref_ptr`, `unique_ref` / `vram_unique_ptr` / `unique_thread_ptr`, passkey constructors |
 | No macros where a template works | `vk_meta.hpp`: `c()`, `result()`, `failed()`, `vke::Ext`, `ext_names<...>`, `is_srgb` |
 

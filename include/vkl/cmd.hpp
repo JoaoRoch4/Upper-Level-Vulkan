@@ -124,7 +124,7 @@ namespace vkl
     {
     public:
         Cmd() noexcept = default;   // null, like vk::CommandBuffer{}
-        Cmd(vk::CommandBuffer cmd, KeepList* keep) noexcept : vk::CommandBuffer{ cmd }, keep_{ keep } {}
+        Cmd(vk::CommandBuffer cmd, KeepList* keep OWL_LIFETIMEBOUND) noexcept : vk::CommandBuffer{ cmd }, keep_{ keep } {}
 
         /** Barrier from the image's tracked use to 'next' (if one is needed). */
         auto use(ImageState& image, vke::Use next) const -> bool { return image.use(*this, next); }

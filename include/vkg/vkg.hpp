@@ -1,5 +1,6 @@
 #pragma once
 #include <GLES3/gl32.h>   // types and enums only: every function is loaded through vkg::init
+#include <owl/attributes.h>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -372,7 +373,7 @@ namespace vkg
 
         [[nodiscard]] auto reflection() const noexcept -> const Reflection& { return data_->reflection; }
         [[nodiscard]] auto bindings() const noexcept -> std::span<const Binding> { return data_->reflection.bindings; }
-        [[nodiscard]] auto data() const noexcept -> const std::shared_ptr<const detail::ShaderData>& { return data_; }
+        [[nodiscard]] auto data() const noexcept OWL_LIFETIMEBOUND -> const std::shared_ptr<const detail::ShaderData>& { return data_; }
 
     private:
         explicit shader(std::shared_ptr<const detail::ShaderData> data) : data_{ std::move(data) } {}
@@ -464,7 +465,7 @@ namespace vkg
             return pipeline{ std::move(*linked) };
         }
 
-        [[nodiscard]] auto data() const noexcept -> const detail::ProgramData& { return *program_; }
+        [[nodiscard]] auto data() const noexcept OWL_LIFETIMEBOUND -> const detail::ProgramData& { return *program_; }
 
     private:
         explicit pipeline(std::unique_ptr<detail::ProgramData> program) : program_{ std::move(program) } {}
@@ -479,21 +480,21 @@ namespace vkg
     class Bound
     {
     public:
-        explicit Bound(const detail::ProgramData& program) noexcept : program_{ &program } {}
+        explicit Bound(const detail::ProgramData& program OWL_LIFETIMEBOUND) noexcept : program_{ &program } {}
 
-        auto bind(std::string_view name, const Buffer& buffer) -> Bound&;
-        auto bind(std::string_view name, const Texture& texture) -> Bound&;
+        auto bind(std::string_view name, const Buffer& buffer) OWL_LIFETIMEBOUND -> Bound&;
+        auto bind(std::string_view name, const Texture& texture) OWL_LIFETIMEBOUND -> Bound&;
 
         template <typename T>
-        auto push(const T& value) -> Bound&
+        auto push(const T& value) OWL_LIFETIMEBOUND -> Bound&
         {
             static_assert(std::is_trivially_copyable_v<T>, "push constants are copied as bytes");
             return push_bytes(std::as_bytes(std::span{ &value, 1 }));
         }
 
         /** Graphics: where to draw. Without into(), the framebuffer bound now (Qt's, in a render node). */
-        auto into(const Target& target) -> Bound&;
-        auto viewport(std::uint32_t width, std::uint32_t height) -> Bound&;
+        auto into(const Target& target) OWL_LIFETIMEBOUND -> Bound&;
+        auto viewport(std::uint32_t width, std::uint32_t height) OWL_LIFETIMEBOUND -> Bound&;
 
         [[nodiscard]] auto dispatch(std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) -> Result<void>;
         [[nodiscard]] auto draw(std::uint32_t vertices, std::uint32_t instances = 1) -> Result<void>;
@@ -506,8 +507,8 @@ namespace vkg
             GLenum         target;   // texture target (2D or external)
         };
 
-        auto fail(Error error) -> Bound&;
-        auto push_bytes(std::span<const std::byte> bytes) -> Bound&;
+        auto fail(Error error) OWL_LIFETIMEBOUND -> Bound&;
+        auto push_bytes(std::span<const std::byte> bytes) OWL_LIFETIMEBOUND -> Bound&;
         [[nodiscard]] auto apply(bool graphics) -> Result<void>;
 
         const detail::ProgramData*  program_;
@@ -519,7 +520,7 @@ namespace vkg
     };
 
     template <kind K>
-    [[nodiscard]] auto use(const pipeline<K>& p) -> Bound
+    [[nodiscard]] auto use(const pipeline<K>& p OWL_LIFETIMEBOUND) -> Bound
     {
         return Bound{ p.data() };
     }

@@ -1,4 +1,5 @@
 #pragma once
+#include "annotations.hpp"
 #include "deletion_queue.hpp"
 #include "gpu_queue.hpp"
 #include "ref_ptr.hpp"
@@ -91,9 +92,9 @@ namespace vkl
         [[nodiscard]] auto queue_family() const noexcept -> std::uint32_t { return queue_family_; }
         /** VK_EXT_shader_object is on: vkshd::Objects can bind shaders without pipelines. */
         [[nodiscard]] auto shader_objects() const noexcept -> bool { return shader_objects_; }
-        [[nodiscard]] auto deletion() noexcept -> DeletionQueue& { return deletion_; }
-        [[nodiscard]] auto queue() noexcept -> GpuQueue& { return queue_; }
-        [[nodiscard]] auto cmd_cache() noexcept -> CmdCache& { return cmd_cache_; }
+        [[nodiscard]] auto deletion() noexcept OWL_LIFETIMEBOUND -> DeletionQueue& { return deletion_; }
+        [[nodiscard]] auto queue() noexcept OWL_LIFETIMEBOUND -> GpuQueue& { return queue_; }
+        [[nodiscard]] auto cmd_cache() noexcept OWL_LIFETIMEBOUND -> CmdCache& { return cmd_cache_; }
 
         /** vkDeviceWaitIdle also needs every queue externally synchronized: takes the queue lock. */
         [[nodiscard]] auto wait_idle() -> vk::Result;
@@ -117,11 +118,11 @@ namespace vkl
     public:
         GpuFactory();
 
-        auto app_name(std::string_view name) -> GpuFactory&;
-        auto min_api(vke::Api api) noexcept -> GpuFactory&;
-        auto validation(bool enabled) noexcept -> GpuFactory&;        ///< Ignored in Release: no layers there
-        auto sync_validation(bool enabled) noexcept -> GpuFactory&;   ///< Hazard detection (barriers); slower
-        auto presentation(std::span<const char* const> surface_extensions) -> GpuFactory&;
+        auto app_name(std::string_view name) OWL_LIFETIMEBOUND -> GpuFactory&;
+        auto min_api(vke::Api api) noexcept OWL_LIFETIMEBOUND -> GpuFactory&;
+        auto validation(bool enabled) noexcept OWL_LIFETIMEBOUND -> GpuFactory&;        ///< Ignored in Release: no layers there
+        auto sync_validation(bool enabled) noexcept OWL_LIFETIMEBOUND -> GpuFactory&;   ///< Hazard detection (barriers); slower
+        auto presentation(std::span<const char* const> surface_extensions) OWL_LIFETIMEBOUND -> GpuFactory&;
 
         [[nodiscard]] auto build() const -> std::expected<ref_ptr<GpuContext>, vke::GpuError>;
 
