@@ -34,13 +34,18 @@ namespace
 {
     /** Any described field value as text: enums by name, the rest through std::format. */
     template <typename T>
-    auto text(const T& value) -> std::string
-    {
-        if constexpr (meta::DescribedEnum<T>) return std::string{ meta::name(value) };
-        else if constexpr (requires { vk::to_string(value); }) return vk::to_string(value);   // Vulkan enums and flags
-        else if constexpr (std::formattable<T, char>) return std::format("{}", value);
-        else return "(no text form)";
-    }
+    concept VulkanNamed = !meta::DescribedEnum<T> && requires(const T& value) { vk::to_string(value); };   // enums and flags
+    template <typename T>
+    concept Named = meta::DescribedEnum<T> || VulkanNamed<T>;
+
+    auto text(const meta::DescribedEnum auto& value) -> std::string { return std::string{ meta::name(value) }; }
+    auto text(const VulkanNamed auto& value) -> std::string { return vk::to_string(value); }
+    template <typename T>
+        requires(!Named<T> && std::formattable<T, char>)
+    auto text(const T& value) -> std::string { return std::format("{}", value); }
+    template <typename T>
+        requires(!Named<T> && !std::formattable<T, char>)
+    auto text(const T&) -> std::string { return "(no text form)"; }
 }
 
 auto main() -> int

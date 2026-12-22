@@ -1,4 +1,6 @@
 #include "context_state.hpp"
+#include "../gpu_watch.hpp"
+#include "../job_label.hpp"
 #include "../vkg/gl.hpp"
 #include <vkl/os_thread.hpp>
 #include <algorithm>
@@ -68,21 +70,21 @@ namespace glesk
         , name_{ vkl::os::thread_name(desc.name) }
         , max_in_flight_{ std::max(desc.in_flight, 1U) }   // 0 would never run anything
         , timeout_{ desc.gpu_timeout }
+        , mutex_{ "a GPU thread's queue" }
         , info_{ .name = name_ }
-        , thread_{ [this](const std::stop_token& stop) { run(stop); } }
+        , thread_{ owl::async::thread<std::jthread>::create(desc.name, [this](const std::stop_token& stop) { run(stop); }) }
     {
     }
 
-    /** jthread's own destructor would do, but the join must come before any member dies: said out loud. */
+    /** The thread's own destructor would do, but the join must come before any member dies: said out loud. */
     GpuThread::~GpuThread()
     {
-        thread_.request_stop();   // also wakes the condition variable: its wait holds the token
-        if (thread_.joinable()) thread_.join();
+        thread_.finish();   // asks it to die, which wakes the condition variable (its wait holds the token), and joins
     }
 
     auto GpuThread::post(Job job) -> Result<Ticket>
     {
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         if (refusing_) return std::unexpected{ Error{ .kind = *refusing_, .message = std::format("{} takes no more jobs", name_) } };
         job.ticket = Ticket{ ++info_.submitted };
         const Ticket ticket = job.ticket;
@@ -93,23 +95,23 @@ namespace glesk
 
     auto GpuThread::wait(Ticket ticket, std::chrono::nanoseconds timeout) const -> Result<void>
     {
-        vkl::UniqueLock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         if (vkl::os::current_thread_id() == info_.tid)
             return std::unexpected{ Error{ .kind = ErrorKind::WrongThread, .message = std::format("wait() inside a job of {}", name_) } };
-        const bool there = changed_.wait_for(lock, timeout, [&]() VKL_REQUIRES(mutex_) { return info_.finished >= ticket.value; });
+        const bool there = changed_.wait_for(mutex_, timeout, [&]() OWL_REQUIRES(mutex_) { return info_.finished >= ticket.value; });
         if (there) return {};
         return std::unexpected{ Error{ .kind = ErrorKind::Timeout, .message = std::format("{}: job {} not done yet", name_, ticket.value) } };
     }
 
     auto GpuThread::finished(Ticket ticket) const -> bool
     {
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         return info_.finished >= ticket.value;
     }
 
     auto GpuThread::info() const -> GpuThreadInfo
     {
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         return info_;
     }
 
@@ -118,9 +120,8 @@ namespace glesk
     /** Never touches thread_: it may still be being assigned while this already runs. */
     void GpuThread::run(const std::stop_token& stop)
     {
-        vkl::os::name_current_thread(name_);
         {
-            const vkl::Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             info_.tid = vkl::os::current_thread_id();
         }
         {
@@ -128,9 +129,11 @@ namespace glesk
             Worker     worker;   // after current: what jobs hold() dies with the context still current
             if (!current) lose(current.error().message);
 
+            vkl::detail::GpuWatch watch{ timeout_ };
             while (!stop.stop_requested())
             {
                 collect();
+                watch.follow(in_flight_.empty() ? 0 : in_flight_.front().job.ticket.value);
                 if (auto job = next_job(stop)) execute(std::move(*job), worker);
             }
             drain();
@@ -150,10 +153,10 @@ namespace glesk
             static_cast<void>(reached(in_flight_.front().fence, poll));   // collect() looks at it again
             return std::nullopt;
         }
-        vkl::UniqueLock lock{ mutex_ };
-        const auto      has_job = [this]() VKL_REQUIRES(mutex_) { return !queue_.empty(); };
-        if (in_flight_.empty()) changed_.wait(lock, stop, has_job);
-        else changed_.wait_for(lock, stop, poll, has_job);
+        const owl::async::lock lock{ mutex_ };
+        const auto      has_job = [this]() OWL_REQUIRES(mutex_) { return !queue_.empty(); };
+        if (in_flight_.empty()) changed_.wait(mutex_, stop, has_job);
+        else changed_.wait_for(mutex_, stop, poll, has_job);
         if (queue_.empty() || stop.stop_requested()) return std::nullopt;
 
         Job job = std::move(queue_.front());
@@ -175,7 +178,8 @@ namespace glesk
             return;
         }
         context_.state_->last_error.clear();
-        Result<void> outcome;
+        const owl::async::Busy busy{ vkl::detail::JobLabel<"job ">{ job.ticket.value } };
+        Result<void>           outcome;
         try
         {
             outcome = job.work(worker);
@@ -196,7 +200,7 @@ namespace glesk
         const GLsync fence = gl().FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         in_flight_.push_back(InFlight{ .job = std::move(job), .outcome = std::move(outcome), .fence = fence, .since = Clock::now(), .reported = false });
         {
-            const vkl::Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             info_.in_flight = static_cast<std::uint32_t>(in_flight_.size());
         }
         // Null: out of memory or a lost context. reached() would then call the job done with no proof
@@ -223,7 +227,7 @@ namespace glesk
         if (job.fence != nullptr) gl().DeleteSync(job.fence);
         const auto gpu = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - job.since);
         {
-            const vkl::Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             info_.in_flight = static_cast<std::uint32_t>(in_flight_.size());
             info_.last_gpu  = gpu;
             info_.max_gpu   = std::max(info_.max_gpu, gpu);
@@ -253,7 +257,7 @@ namespace glesk
             context_.state_->tell(Severity::High, "hang", 0,
                                   std::format("job {} has been on the GPU for more than {}", in_flight_.front().job.ticket.value, timeout_));
         }
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         if (news) ++info_.hangs;
         if (lost_) info_.state = ThreadState::Lost;
         else if (late) info_.state = ThreadState::Hung;
@@ -264,7 +268,7 @@ namespace glesk
     void GpuThread::drain()
     {
         {
-            const vkl::Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             if (!refusing_) refusing_ = ErrorKind::Stopped;   // a done running below can't add to the queue
         }
         while (!in_flight_.empty() && !lost_)
@@ -276,7 +280,7 @@ namespace glesk
         }
         std::deque<Job> left;
         {
-            const vkl::Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             left.swap(queue_);
         }
         for (Job& job : left) finish(std::move(job), std::unexpected{ Error{ .kind = ErrorKind::Stopped, .message = name_ } });
@@ -290,6 +294,7 @@ namespace glesk
         auto&               state  = *context_.state_;
         if (job.done)
         {
+            const owl::async::Busy busy{ vkl::detail::JobLabel<"the done of job ">{ ticket } };
             try
             {
                 job.done(std::move(outcome));
@@ -308,7 +313,7 @@ namespace glesk
         if (!lost_) static_cast<void>(pending_gl_errors());   // done may call GL too: not the next job's fault
         job = Job{};   // captures die here, before anyone waiting is told
 
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         info_.finished = ticket;
         if (!ok) ++info_.failed;
         changed_.notify_all();
@@ -321,7 +326,7 @@ namespace glesk
         lost_ = true;
         context_.state_->tell(Severity::High, "lost", 0, why);
         {
-            const vkl::Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             refusing_   = ErrorKind::Lost;
             info_.state = ThreadState::Lost;
         }

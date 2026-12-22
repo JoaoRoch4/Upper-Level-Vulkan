@@ -1,4 +1,5 @@
 #pragma once
+#include "three_ways.hpp"
 #include <vkl/frame.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/gpu_thread.hpp>
@@ -49,9 +50,18 @@ namespace vkl
             ref_ptr<GpuTexture> texture;
             VkDescriptorSet     set;
         };
+        /** What one of the three ways drew last, and how it compares with Vulkan's. */
+        struct Way
+        {
+            Drawing              drawing;
+            std::optional<Shown> shown;
+        };
 
         void add(std::string label, ref_ptr<GpuTexture> texture);
         void release(std::size_t index);
+        void drop(Shown shown);
+        void draw_three_ways();
+        void take_three_ways();
         void load_png();
         void add_gradient();
         void stress_allocate();
@@ -64,6 +74,8 @@ namespace vkl
         void ui_memory();
         void ui_validation();
         void ui_threads();
+        void ui_three_ways();
+        void ui_registry() const;
 
         ref_ptr<GpuContext>             ctx_;
         ref_ptr<Allocator>              alloc_;
@@ -76,6 +88,9 @@ namespace vkl
         std::optional<std::size_t>      selected_;        // texture used as blit background
         int                             gradient_side_;   // int: ImGui sliders work on int
         vke::Background                 background_;
+        ThreeWays                       three_ways_;
+        std::vector<Way>                ways_;            // vkl, vkg, glesk: in the order they first arrive
+        float                           angle_;           // of the triangle, radians
         bool                            break_layout_;    // one-shot deliberate validation error
         ref_ptr<GpuBuffer>              worker_buffer_;   // what the worker's jobs fill
         std::atomic<int>                jobs_per_tick_;   // read by the worker's body, set by the slider

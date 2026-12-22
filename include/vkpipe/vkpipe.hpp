@@ -122,9 +122,9 @@ namespace vkpipe
     private:
         [[nodiscard]] auto label() const -> std::string override;
 
-        mutable vkl::Mutex                   mutex_;
-        Desc                                 desc_ VKL_GUARDED_BY(mutex_);
-        vkl::ref_ptr<vkshd::detail::Program> program_ VKL_GUARDED_BY(mutex_);
+        mutable owl::async::mutex<std::jthread> mutex_;
+        Desc                                 desc_ OWL_GUARDED_BY(mutex_);
+        vkl::ref_ptr<vkshd::detail::Program> program_ OWL_GUARDED_BY(mutex_);
     };
 
     extern template class pipeline<kind::compute>;
@@ -149,6 +149,8 @@ namespace vkpipe
         auto bind(std::string_view name, vk::Buffer buffer, vk::DeviceSize offset = 0, vk::DeviceSize size = vk::WholeSize) -> Bound&;
         /** A sampled or storage image (layout as it will be when the GPU reads it), or an image + sampler. */
         auto bind(std::string_view name, vk::ImageView view, vk::ImageLayout layout, vk::Sampler sampler = {}) -> Bound&;
+        /** A sampler of its own (Slang's and HLSL's SamplerState); its lifetime is the caller's. */
+        auto bind(std::string_view name, vk::Sampler sampler) -> Bound&;
 
         /** Push constants: any trivially copyable struct, checked against the reflected block size. */
         template <typename T>

@@ -38,6 +38,8 @@ namespace vkshd
         {
             if (!vkl::global::gpu || !vkl::global::gpu->shader_objects())
                 return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = "VK_EXT_shader_object is not enabled on this GPU (GpuContext::shader_objects())" } };
+            if (state.colors > DrawState::max_colors)
+                return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("{} color attachments: {} at most", state.colors, DrawState::max_colors) } };
             const vk::Device device = vkl::global::gpu->device();
 
             std::vector<const Reflection*> reflections;
@@ -103,7 +105,7 @@ namespace vkshd
     }
 
     Objects::Objects(Key, std::vector<vkl::ref_ptr<detail::ShaderData>> shaders, vkl::ref_ptr<detail::Program> program, std::string name)
-        : mutex_{}
+        : mutex_{ "the shader objects" }
         , shaders_{ std::move(shaders) }
         , program_{ std::move(program) }
         , name_{ std::move(name) }
@@ -115,14 +117,14 @@ namespace vkshd
 
     auto Objects::program() const -> vkl::ref_ptr<detail::Program>
     {
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         return program_;
     }
 
     /** New shader objects only if a source changed; a failed compile leaves the running ones alone. */
     auto Objects::reload() -> Result<bool>
     {
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         std::vector<vkl::ref_ptr<detail::ShaderData>> fresh;
         bool                                          changed = false;
         for (const auto& s : shaders_)

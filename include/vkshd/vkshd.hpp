@@ -1,7 +1,7 @@
 #pragma once
 #include <vkc/vkc.hpp>
 #include <vkl/gpu_factory.hpp>
-#include <vkl/mutex.hpp>
+#include <owl/async/mutex.h>
 #include <vkl/ref_ptr.hpp>
 #include <array>
 #include <cstdint>
@@ -24,6 +24,11 @@
  * The stage is part of the type: a pipeline that wants shader<Stage::vertex>
  * doesn't compile with a fragment shader, and load() checks the SPIR-V says
  * the same thing.
+ *
+ * One Slang file can be the whole program, compiled once:
+ *   auto vs = vkshd::shader<vkc::Stage::vertex>::compile("tri.slang");      // its [shader("vertex")] function
+ *   auto fs = vkshd::shader<vkc::Stage::fragment>::compile("tri.slang");    // same .spv, the other one
+ *   auto a  = vkshd::shader<vkc::Stage::compute>::compile("blur.slang", { .entry = "horizontal" });   // one of several
  */
 namespace vkshd
 {
@@ -54,7 +59,7 @@ namespace vkshd
         vk::ShaderStageFlags stages;
     };
 
-    /** What SPIRV-Reflect read out of one module. */
+    /** What SPIRV-Reflect read out of one entry point. */
     struct Reflection
     {
         Stage                        stage;
@@ -64,7 +69,14 @@ namespace vkshd
         std::array<std::uint32_t, 3> local_size{};   ///< Compute only: the workgroup size
     };
 
-    [[nodiscard]] auto reflect(std::span<const std::uint32_t> words) -> Result<Reflection>;
+    /**
+     * One entry point of the module. GLSL and HLSL modules have only one. A
+     * Slang file has as many as it declares: 'stage' picks among them, and
+     * 'entry' (BuildDesc::entry) when several have that stage. The bindings are
+     * those this entry point uses, not the whole file's.
+     */
+    [[nodiscard]] auto reflect(std::span<const std::uint32_t> words, std::optional<Stage> stage = {}, std::string_view entry = "main")
+        -> Result<Reflection>;
 
     namespace detail
     {
@@ -110,7 +122,7 @@ namespace vkshd
     public:
         static constexpr Stage stage = S;
 
-        /** A .spv; its entry point must be of stage S. */
+        /** A .spv with an entry point of stage S; several of that stage: build.entry says which. */
         [[nodiscard]] static auto load(const std::filesystem::path& spv, const vkc::BuildDesc& build = {}) -> Result<shader>
         {
             auto data = detail::load_shader(S, spv, std::nullopt, build);
@@ -157,6 +169,19 @@ namespace vkshd
     // ───────────── layout: the descriptor sets + push constants of a whole program ─────────────
 
     /**
+     * What a recording needs to allocate its descriptor sets: the same for every
+     * draw of a layout, so Layout::create works it out once.
+     */
+    struct SetPlan
+    {
+        static constexpr std::size_t max_sets = 32;   ///< Layout::create refuses more; maxBoundDescriptorSets is 32 at most on the drivers known
+
+        std::vector<vk::DescriptorPoolSize>  sizes{};     ///< One pool with exactly these holds one recording's sets
+        std::vector<std::uint32_t>           indices{};   ///< The set numbers in use, in order; the shaders may skip some
+        std::vector<vk::DescriptorSetLayout> layouts{};   ///< Theirs, one per index
+    };
+
+    /**
      * Set layouts and the pipeline layout, merged from every stage's
      * reflection: a binding two stages use gets both stage bits; the same
      * set/binding with two types is an error. Pipelines and shader objects
@@ -172,7 +197,7 @@ namespace vkshd
             -> Result<vkl::ref_ptr<Layout>>;
 
         Layout(Key, vkl::ref_ptr<vkl::GpuContext> ctx, std::vector<Binding> bindings, std::optional<PushConstants> push,
-               std::vector<vk::DescriptorSetLayout> sets, vk::PipelineLayout layout) noexcept;
+               std::vector<vk::DescriptorSetLayout> sets, SetPlan plan, vk::PipelineLayout layout) noexcept;
         ~Layout();
         Layout(const Layout&)                    = delete;
         auto operator=(const Layout&) -> Layout& = delete;
@@ -181,6 +206,7 @@ namespace vkshd
         [[nodiscard]] auto set_layouts() const noexcept -> std::span<const vk::DescriptorSetLayout> { return sets_; }
         [[nodiscard]] auto bindings() const noexcept -> std::span<const Binding> { return bindings_; }
         [[nodiscard]] auto push_constants() const noexcept -> const std::optional<PushConstants>& { return push_; }
+        [[nodiscard]] auto plan() const noexcept -> const SetPlan& { return plan_; }
         [[nodiscard]] auto context() const noexcept -> const vkl::ref_ptr<vkl::GpuContext>& { return ctx_; }
 
         /** The binding called 'name' (variable or block name), or nullptr. */
@@ -191,6 +217,7 @@ namespace vkshd
         std::vector<Binding>                 bindings_;
         std::optional<PushConstants>         push_;
         std::vector<vk::DescriptorSetLayout> sets_;   // one per set index 0..max, empty ones included
+        SetPlan                              plan_;
         vk::PipelineLayout                   layout_;
     };
 
@@ -199,6 +226,8 @@ namespace vkshd
     /** How a graphics program rasterizes. Pipelines bake it; shader objects set it as dynamic state. */
     struct DrawState
     {
+        static constexpr std::uint32_t max_colors = 8;   ///< maxColorAttachments of the desktop drivers
+
         vk::PrimitiveTopology topology      = vk::PrimitiveTopology::eTriangleList;
         vk::CullModeFlags     cull          = vk::CullModeFlagBits::eNone;
         vk::FrontFace         front         = vk::FrontFace::eCounterClockwise;
@@ -294,9 +323,9 @@ namespace vkshd
     private:
         [[nodiscard]] auto label() const -> std::string override { return name_; }
 
-        mutable vkl::Mutex                             mutex_;
-        std::vector<vkl::ref_ptr<detail::ShaderData>>  shaders_ VKL_GUARDED_BY(mutex_);
-        vkl::ref_ptr<detail::Program>                  program_ VKL_GUARDED_BY(mutex_);
+        mutable owl::async::mutex<std::jthread> mutex_;
+        std::vector<vkl::ref_ptr<detail::ShaderData>>  shaders_ OWL_GUARDED_BY(mutex_);
+        vkl::ref_ptr<detail::Program>                  program_ OWL_GUARDED_BY(mutex_);
         std::string                                    name_;
     };
 }

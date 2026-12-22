@@ -24,12 +24,12 @@ namespace vkl::global
      */
     [[nodiscard]] auto start_worker(GpuThreadDesc desc = {}) -> std::expected<ref_ptr<GpuThread>, vk::Result>;
 
-    /** start_worker with the thread's name as its own argument ("vkl-" is added). */
+    /** start_worker with the thread's name as its own argument ("-owl" is added). */
     [[nodiscard]] inline auto start_worker(std::string_view name, GpuThreadDesc desc = {})
         -> std::expected<ref_ptr<GpuThread>, vk::Result>
     {
         desc.name = name;
-        return start_worker(std::move(desc));
+        return start_worker(desc);
     }
 
     /** Queues a job on the global worker, whichever one is installed right now. */

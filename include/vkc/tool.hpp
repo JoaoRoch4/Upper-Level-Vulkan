@@ -96,19 +96,19 @@ namespace vkc
         Stage                    kind;
         std::string_view         short_name;   ///< glslang's -S and the file name: blur.comp.glsl
         std::string_view         slang_name;   ///< slangc -stage
-        std::string_view         hlsl;         ///< Profile prefix: cs -> cs_6_0
+        std::string_view         hlsl;         ///< dxc's profile: mesh shaders came with shader model 6.5
         vk::ShaderStageFlagBits  flag;
     };
 
     inline constexpr std::array<StageInfo, 8> stages{ {
-        { Stage::vertex, "vert", "vertex", "vs", vk::ShaderStageFlagBits::eVertex },
-        { Stage::fragment, "frag", "fragment", "ps", vk::ShaderStageFlagBits::eFragment },
-        { Stage::compute, "comp", "compute", "cs", vk::ShaderStageFlagBits::eCompute },
-        { Stage::geometry, "geom", "geometry", "gs", vk::ShaderStageFlagBits::eGeometry },
-        { Stage::tess_control, "tesc", "hull", "hs", vk::ShaderStageFlagBits::eTessellationControl },
-        { Stage::tess_eval, "tese", "domain", "ds", vk::ShaderStageFlagBits::eTessellationEvaluation },
-        { Stage::task, "task", "amplification", "as", vk::ShaderStageFlagBits::eTaskEXT },
-        { Stage::mesh, "mesh", "mesh", "ms", vk::ShaderStageFlagBits::eMeshEXT },
+        { Stage::vertex, "vert", "vertex", "vs_6_0", vk::ShaderStageFlagBits::eVertex },
+        { Stage::fragment, "frag", "fragment", "ps_6_0", vk::ShaderStageFlagBits::eFragment },
+        { Stage::compute, "comp", "compute", "cs_6_0", vk::ShaderStageFlagBits::eCompute },
+        { Stage::geometry, "geom", "geometry", "gs_6_0", vk::ShaderStageFlagBits::eGeometry },
+        { Stage::tess_control, "tesc", "hull", "hs_6_0", vk::ShaderStageFlagBits::eTessellationControl },
+        { Stage::tess_eval, "tese", "domain", "ds_6_0", vk::ShaderStageFlagBits::eTessellationEvaluation },
+        { Stage::task, "task", "amplification", "as_6_5", vk::ShaderStageFlagBits::eTaskEXT },
+        { Stage::mesh, "mesh", "mesh", "ms_6_5", vk::ShaderStageFlagBits::eMeshEXT },
     } };
 
     [[nodiscard]] constexpr auto info(Stage s) noexcept -> const StageInfo& { return stages[std::to_underlying(s)]; }

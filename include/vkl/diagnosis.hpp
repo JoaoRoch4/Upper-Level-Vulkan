@@ -68,7 +68,7 @@ namespace vkl
         std::source_location where;     ///< The line in vkl's source that saw the error
     };
 
-    /** The thread an exception was thrown on: vkl's are "vkl-<name>" (see os_thread.hpp). */
+    /** The thread an exception was thrown on: vkl's are "<name>-owl" (see os_thread.hpp). */
     struct VKL_REFLECT ThreadInfo
     {
         std::string   name;   ///< Empty when the OS can't tell

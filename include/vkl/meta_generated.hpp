@@ -216,10 +216,9 @@ namespace vkl::meta
     inline constexpr auto struct_info<vkl::GpuThreadDesc> = StructInfo{
         "vkl::GpuThreadDesc", "How to build a GpuThread; every field has a usable default.",
         std::tuple{
-            Field{ "name", &vkl::GpuThreadDesc::name, "std::string_view", "\"gpu\"", "Becomes \"vkl-gpu\": vkl prefixes every thread it names (15 chars on Linux)" },
+            Field{ "name", &vkl::GpuThreadDesc::name, "std::string_view", "\"gpu\"", "The stl's registry has it as it is; a debugger shows \"gpu-owl\" (15 chars on Linux)" },
             Field{ "in_flight", &vkl::GpuThreadDesc::in_flight, "std::uint32_t", "2", "Jobs on the GPU while the next one is recorded" },
-            Field{ "gpu_timeout", &vkl::GpuThreadDesc::gpu_timeout, "std::chrono::milliseconds", "{ 2000 }", "Longer on the GPU than this = reported as hung" },
-            Field{ "heartbeat", &vkl::GpuThreadDesc::heartbeat, "unique_function<void ()>", "{}", "Called on every pass of the loop (at least every gpu_timeout / 2). Hook for an outside watchdog (e.g. ThreadOverwatch::heartbeat): vkl doesn't depend on one." },
+            Field{ "gpu_timeout", &vkl::GpuThreadDesc::gpu_timeout, "std::chrono::milliseconds", "{ 2000 }", "Longer on the GPU than this = reported as hung, here and by an owl::async::Watchdog" },
         },
     };
 
@@ -227,7 +226,7 @@ namespace vkl::meta
     inline constexpr auto struct_info<vkl::GpuThreadInfo> = StructInfo{
         "vkl::GpuThreadInfo", "Value copy of a thread's counters, safe to read from any thread.",
         std::tuple{
-            Field{ "name", &vkl::GpuThreadInfo::name, "std::string", "", "OS thread name, \"vkl-\" prefixed (15 chars at most on Linux)" },
+            Field{ "name", &vkl::GpuThreadInfo::name, "std::string", "", "OS thread name, \"-owl\" at its end (15 chars at most on Linux)" },
             Field{ "tid", &vkl::GpuThreadInfo::tid, "int", "", "Kernel thread id, as top -H and debuggers show it" },
             Field{ "state", &vkl::GpuThreadInfo::state, "vke::GpuThreadState", "", "What the worker is doing right now" },
             Field{ "submitted", &vkl::GpuThreadInfo::submitted, "std::uint64_t", "", "Jobs handed to the GPU" },
@@ -298,7 +297,7 @@ namespace vkl::meta
 
     template <>
     inline constexpr auto struct_info<vkl::ThreadInfo> = StructInfo{
-        "vkl::ThreadInfo", "The thread an exception was thrown on: vkl's are \"vkl-<name>\" (see os_thread.hpp).",
+        "vkl::ThreadInfo", "The thread an exception was thrown on: vkl's are \"<name>-owl\" (see os_thread.hpp).",
         std::tuple{
             Field{ "name", &vkl::ThreadInfo::name, "std::string", "", "Empty when the OS can't tell" },
             Field{ "id", &vkl::ThreadInfo::id, "std::uint64_t", "", "Kernel id, as debuggers show it" },

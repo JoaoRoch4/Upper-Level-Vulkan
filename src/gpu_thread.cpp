@@ -1,12 +1,14 @@
 #include <vkl/gpu_thread.hpp>
+#include "gpu_watch.hpp"
+#include "job_label.hpp"
 #include <vkl/os_thread.hpp>
 #include <vkl/diagnosis.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
 #include <vkl/vk_names.hpp>
+#include <owl/async/worker.h>
 #include <algorithm>
 #include <exception>
-#include <print>
 #include <ranges>
 
 namespace
@@ -52,8 +54,8 @@ namespace
     /** Live threads. Plain function static: every GpuThread dies before main returns. */
     struct Registry
     {
-        vkl::Mutex                         mutex;
-        std::vector<const vkl::GpuThread*> live VKL_GUARDED_BY(mutex);
+        owl::async::mutex<std::jthread> mutex{ "the GPU threads' list" };
+        std::vector<const vkl::GpuThread*> live OWL_GUARDED_BY(mutex);
     };
 
     auto registry() -> Registry&
@@ -70,7 +72,6 @@ namespace vkl
         : ctx_{ std::move(ctx) }
         , name_{ os::thread_name(desc.name) }
         , timeout_{ desc.gpu_timeout }
-        , heartbeat_{ std::move(desc.heartbeat) }
         , pool_{ std::move(pool) }
         , slots_{}
         , timeline_{ std::move(timeline) }
@@ -79,7 +80,7 @@ namespace vkl
         , body_{}
         , period_{ 0 }
         , next_tick_{}
-        , mutex_{}
+        , mutex_{ "a GPU thread's queue" }
         , new_body_{}
         , new_period_{ 0 }
         , wake_{}
@@ -99,18 +100,17 @@ namespace vkl
         , lost_{ false }
         , thread_{}
     {
-        if (name_.size() < os::thread_prefix.size() + desc.name.size() && !desc.name.starts_with(os::thread_prefix))
-            APP_LOG("[gpu-thread] name '{}' cut to '{}' (OS limit {})", desc.name, name_, os::max_thread_name);
+        if (name_.size() < desc.name.size() + os::thread_mark.size()) APP_LOG("[gpu-thread] name '{}' cut to '{}' (OS limit)", desc.name, name_);
 
         slots_.reserve(cmds.size());
         for (auto& cmd : cmds) slots_.push_back(Slot{ std::move(cmd), std::nullopt, KeepList{} });
 
         {
-            const vkl::Lock lock{ registry().mutex };
+            const owl::async::lock lock{ registry().mutex };
             registry().live.push_back(this);
         }
         // Started last, in the body: every member above is ready when run() begins
-        thread_ = std::jthread{ [this](const std::stop_token& stop) { run(stop); } };
+        thread_ = owl::async::thread<std::jthread>::create(desc.name, [this](const std::stop_token& stop) { run(stop); });
     }
 
     /**
@@ -119,10 +119,9 @@ namespace vkl
      */
     GpuThread::~GpuThread()
     {
-        thread_.request_stop();   // also wakes the condition variable: its wait holds the token
-        if (thread_.joinable()) thread_.join();
+        thread_.finish();   // asks it to die, which wakes the condition variable (its wait holds the token), and joins
 
-        const vkl::Lock lock{ registry().mutex };
+        const owl::async::lock lock{ registry().mutex };
         std::erase(registry().live, this);
     }
 
@@ -156,14 +155,14 @@ namespace vkl
         debug::name(device, *timeline, "{} timeline", label);
         for (std::uint32_t i = 0; const auto& cmd : cmds) debug::name(device, *cmd, "{} cmd {}", label, i++);
 
-        return make_ref<GpuThread>(Key{}, std::move(ctx), std::move(desc), std::move(pool),
+        return make_ref<GpuThread>(Key{}, std::move(ctx), desc, std::move(pool),
                                    std::move(cmds), std::move(timeline));
     }
 
     auto GpuThread::create_unique(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
         -> std::expected<unique_ref<GpuThread>, vk::Result>
     {
-        auto shared = create(std::move(ctx), std::move(desc));
+        auto shared = create(std::move(ctx), desc);
         if (!shared) return std::unexpected{ shared.error() };
         return unique_thread_ptr::adopt(std::move(*shared));   // the registry holds a plain pointer: not a reference
     }
@@ -173,23 +172,23 @@ namespace vkl
      * itself, joining would wait forever for the very call we are in, so a
      * reaper thread takes the object; the worker sees the stop request when
      * the current callback returns, drains and exits, and the reaper's join
-     * completes (the destructor requests the stop as usual).
+     * completes (the destructor requests the stop as usual). The reaper is a
+     * Worker, not a detached thread: its thread ends once it has served, and one
+     * still at it when main returns is waited for.
      */
     void GpuThread::destroy(const GpuThread* self) noexcept
     {
         std::unique_ptr<const GpuThread> owned{ self };
         if (std::this_thread::get_id() != self->thread_.get_id()) return;   // owned dies here, normally
 
-        std::thread{ [doomed = std::move(owned)]() mutable {
-            os::name_current_thread(os::thread_name("reaper"));
-            doomed.reset();
-        } }.detach();
+        static owl::async::Worker reaper{ "gpu reaper", std::chrono::milliseconds{ 0 } };
+        static_cast<void>(reaper.post([doomed = std::move(owned)]() mutable { doomed.reset(); }));
     }
 
     /** Hands the new body to the worker; it swaps between passes and drops the old one there. */
     void GpuThread::set_body(Body body, std::chrono::milliseconds period)
     {
-        const Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         new_body_   = std::move(body);
         new_period_ = period;
         wake_.notify_one();   // an idle worker may be sleeping half a timeout: start the new body now
@@ -205,7 +204,7 @@ namespace vkl
     {
         std::optional<Body> incoming;
         {
-            const Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             if (new_body_)
             {
                 incoming = std::exchange(new_body_, std::nullopt);
@@ -221,6 +220,7 @@ namespace vkl
 
         if (!body_ || Clock::now() < next_tick_) return;
         next_tick_ = Clock::now() + period_;
+        const owl::async::Busy busy{ "the loop's body" };
         try
         {
             body_(*this);
@@ -242,7 +242,7 @@ namespace vkl
      */
     auto GpuThread::submit(Record record, Done done) -> std::expected<Ticket, vke::JobError>
     {
-        const Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         if (!accepting_)
         {
             // state_, not lost_: lost_ belongs to the worker thread
@@ -277,7 +277,7 @@ namespace vkl
     {
         std::size_t queued = 0;
         {
-            const Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             queued = queue_.size();
         }
         return GpuThreadInfo{
@@ -299,22 +299,21 @@ namespace vkl
     // ───────────── worker side ─────────────
 
     /**
-     * The loop: heartbeat, retire finished jobs, record the next one if a
-     * buffer is free, report a slow GPU. Every pass ends within gpu_timeout / 2
-     * even when idle, so an outside watchdog fed by the heartbeat never
-     * mistakes "nothing to do" for "stuck".
+     * The loop: retire finished jobs, tell the registry which one the GPU is at,
+     * run the body, record the next job if a buffer is free, report a slow GPU.
+     * With nothing to do it sleeps in next_job(), idle to the watchdog.
      */
     void GpuThread::run(const std::stop_token& stop)
     {
-        os::name_current_thread(name_);   // "vkl-...": all of vkl's threads sort together in a debugger
         tid_.store(static_cast<int>(os::current_thread_id()), std::memory_order_relaxed);
         state_.store(vke::GpuThreadState::Idle, std::memory_order_relaxed);
 
+        detail::GpuWatch watch{ timeout_ };
         while (!stop.stop_requested() && !lost_)
         {
-            if (heartbeat_) heartbeat_();
             collect();
             if (lost_) break;
+            watch.follow(oldest());
             tick();
 
             if (auto job = next_job(stop)) execute(std::move(*job));
@@ -327,33 +326,35 @@ namespace vkl
 
     /**
      * Waits for work. With a free buffer: sleeps on the condition variable
-     * (a submit wakes it; poll when the GPU has work, half the timeout when
-     * idle). With every buffer on the GPU: sleeps on the oldest one's ticket.
+     * (a submit wakes it; polls while the GPU has work, or until the body's next
+     * pass). With every buffer on the GPU: sleeps on the oldest one's ticket.
      */
     auto GpuThread::next_job(const std::stop_token& stop) -> std::optional<Job>
     {
         const bool has_free = std::ranges::any_of(slots_, [](const Slot& s) { return !s.job; });
         if (!has_free)
         {
-            // Oldest = lowest ticket: the GPU finishes in submission order
-            const auto oldest = std::ranges::min(slots_ | std::views::transform([](const Slot& s) {
-                                                     return s.job->ticket.value;
-                                                 }));
-            const vk::Semaphore         sem = timeline_.get();
-            const vk::SemaphoreWaitInfo info{ {}, sem, oldest };
+            const std::uint64_t         first = oldest();
+            const vk::Semaphore         sem   = timeline_.get();
+            const vk::SemaphoreWaitInfo info{ {}, sem, first };
             const vk::Result r = ctx_->device().waitSemaphores(info, std::chrono::nanoseconds{ poll }.count());
             if (r != vk::Result::eSuccess && r != vk::Result::eTimeout) lose_device();
             return std::nullopt;   // collect() on the next pass frees the slot
         }
 
-        UniqueLock lock{ mutex_ };
-        auto sleep = std::chrono::duration_cast<Clock::duration>(
-            in_flight_.load(std::memory_order_relaxed) > 0 ? std::chrono::milliseconds{ poll } : timeout_ / 2);
-        if (body_) sleep = std::max(Clock::duration::zero(), std::min(sleep, next_tick_ - Clock::now()));   // wake for the body's next pass
+        const owl::async::lock lock{ mutex_ };
         // A new body also wakes it: assign() should take effect now, not after half a timeout
         // The condition variable calls the predicate with the lock held; the
         // annotation tells the analysis so (it checks every lambda on its own)
-        wake_.wait_for(lock, stop, sleep, [this]() VKL_REQUIRES(mutex_) { return !queue_.empty() || new_body_.has_value(); });
+        const auto ready = [this]() OWL_REQUIRES(mutex_) { return !queue_.empty() || new_body_.has_value(); };
+        const bool on_gpu = in_flight_.load(std::memory_order_relaxed) > 0;
+        if (!on_gpu && !body_) wake_.wait(mutex_, stop, ready);
+        else
+        {
+            Clock::duration sleep = on_gpu ? Clock::duration{ poll } : Clock::duration::max();
+            if (body_) sleep = std::max(Clock::duration::zero(), std::min(sleep, next_tick_ - Clock::now()));   // wake for the body's next pass
+            wake_.wait_for(mutex_, stop, sleep, ready);
+        }
         if (queue_.empty()) return std::nullopt;   // timed out or stopping
 
         Job job = std::move(queue_.front());
@@ -369,12 +370,13 @@ namespace vkl
     void GpuThread::execute(Job job)
     {
         state_.store(vke::GpuThreadState::Busy, std::memory_order_relaxed);
+        const owl::async::Busy busy{ detail::JobLabel<"recording job ">{ job.ticket.value } };
         Slot& slot = *std::ranges::find_if(slots_, [](const Slot& s) { return !s.job; });   // next_job checked one exists
 
         if (!record(slot, job.record))
         {
             if (failed(signal_only(job.ticket))) lose_device();
-            finish(job.done, std::unexpected{ vke::JobError::Record });
+            finish(job.ticket, job.done, std::unexpected{ vke::JobError::Record });
             return;
         }
 
@@ -401,13 +403,13 @@ namespace vkl
         in_flight_.fetch_sub(1, std::memory_order_relaxed);
         if (r == vk::Result::eErrorDeviceLost)
         {
-            finish(job.done, std::unexpected{ vke::JobError::DeviceLost });
+            finish(job.ticket, job.done, std::unexpected{ vke::JobError::DeviceLost });
             lose_device();
             return;
         }
         APP_LOG("[gpu-thread] {}: submit failed: {}", name_, vk::to_string(r));
         if (failed(signal_only(job.ticket))) lose_device();
-        finish(job.done, std::unexpected{ vke::JobError::Submit });
+        finish(job.ticket, job.done, std::unexpected{ vke::JobError::Submit });
     }
 
     /**
@@ -483,13 +485,23 @@ namespace vkl
             last_gpu_us_.store(gpu, std::memory_order_relaxed);
             if (gpu > max_gpu_us_.load(std::memory_order_relaxed)) max_gpu_us_.store(gpu, std::memory_order_relaxed);   // only this thread writes it
 
-            Done done = std::move(slot.job->done);
+            const Ticket ticket = slot.job->ticket;
+            Done         done   = std::move(slot.job->done);
             slot.job.reset();   // free before the callback: it may queue the next job
             slot.keep.clear();  // GPU is past this job: what cmd.keep() held goes now
             in_flight_.fetch_sub(1, std::memory_order_relaxed);
-            finish(done, {});
+            finish(ticket, done, {});
         }
         update_state();
+    }
+
+    /** The lowest ticket on the GPU, which finishes first (submission order); 0 with none. */
+    auto GpuThread::oldest() const -> std::uint64_t
+    {
+        std::uint64_t first = 0;
+        for (const Slot& slot : slots_)
+            if (slot.job && (first == 0 || slot.job->ticket.value < first)) first = slot.job->ticket.value;
+        return first;
     }
 
     /** Idle with nothing on the GPU, Hung while a reported job is still there, Busy otherwise. */
@@ -532,7 +544,7 @@ namespace vkl
         std::deque<Job> queued;
         std::uint64_t   last_ticket = 0;
         {
-            const Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             accepting_  = false;
             last_ticket = next_;   // read under the lock: -Wthread-safety refused the bare read below
             queued.swap(queue_);
@@ -541,7 +553,7 @@ namespace vkl
         for (Job& job : queued)
         {
             if (!lost_ && failed(signal_only(job.ticket))) lose_device();
-            finish(job.done, std::unexpected{ lost_ ? vke::JobError::DeviceLost : vke::JobError::Stopped });
+            finish(job.ticket, job.done, std::unexpected{ lost_ ? vke::JobError::DeviceLost : vke::JobError::Stopped });
         }
 
         if (!lost_)
@@ -558,7 +570,7 @@ namespace vkl
         for (Slot& slot : slots_)
         {
             if (!slot.job) continue;
-            finish(slot.job->done, std::unexpected{ lost_ ? vke::JobError::DeviceLost : vke::JobError::Timeout });
+            finish(slot.job->ticket, slot.job->done, std::unexpected{ lost_ ? vke::JobError::DeviceLost : vke::JobError::Timeout });
             slot.job.reset();
             slot.keep.clear();   // lost device: nothing runs anymore. Timeout: we waited gpu_timeout, give up
             in_flight_.fetch_sub(1, std::memory_order_relaxed);
@@ -574,15 +586,16 @@ namespace vkl
         state_.store(vke::GpuThreadState::DeviceLost, std::memory_order_relaxed);
         vkl::println(stderr, "[gpu-thread] {}: device lost", name_);
 
-        const Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         accepting_ = false;
     }
 
     /** Runs a done callback (if any) and counts the outcome; a throwing callback is logged, not fatal. */
-    void GpuThread::finish(Done& done, std::expected<void, vke::JobError> result)
+    void GpuThread::finish(Ticket ticket, Done& done, std::expected<void, vke::JobError> result)
     {
         (result ? completed_ : failed_).fetch_add(1, std::memory_order_relaxed);
         if (!done) return;
+        const owl::async::Busy busy{ detail::JobLabel<"the done of job ">{ ticket.value } };
         try
         {
             done(result);
@@ -595,7 +608,7 @@ namespace vkl
 
     auto gpu_threads() -> std::vector<GpuThreadInfo>
     {
-        const vkl::Lock lock{ registry().mutex };
+        const owl::async::lock lock{ registry().mutex };
         std::vector<GpuThreadInfo> out;
         out.reserve(registry().live.size());
         for (const GpuThread* t : registry().live) out.push_back(t->info());

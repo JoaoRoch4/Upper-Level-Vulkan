@@ -5,6 +5,7 @@
 // edit to one would invalidate the PCH and rebuild everything anyway.
 
 #include <vkl/vk_config.hpp>   // volk + Vulkan-Hpp (~300k lines) with our config macros
+#include <owl/async/thread.h>   // with the registry and <thread>: every vkl lock is here
 #include <vk_mem_alloc.h>      // declarations only: the implementation lives in vma_impl.cpp
 
 #include <algorithm>

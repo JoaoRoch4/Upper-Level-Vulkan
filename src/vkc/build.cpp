@@ -5,6 +5,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <regex>
 #include <system_error>
 
 namespace vkc
@@ -43,20 +44,28 @@ namespace vkc
         /**
          * Output keeps the whole source name: blur.comp.glsl -> blur.comp.glsl.spv.
          * Two sources differing only by language (blur.comp.glsl, blur.comp.hlsl)
-         * never write the same .spv.
+         * never write the same .spv. One function of a Slang file, asked by name
+         * and stage, has a .spv of its own: tri.slang.vertexMain.spv.
          */
         auto output_of(const std::filesystem::path& source, const BuildDesc& desc) -> std::filesystem::path
         {
             std::error_code             error;
             const std::filesystem::path folder = desc.output.empty() ? source.parent_path() / "spv"
                                                                      : std::filesystem::absolute(desc.output, error);
-            return folder / (source.filename().string() + ".spv");
+            const bool one_of_many = desc.stage && desc.entry != "main" && source.extension() == vkl::file::info(type::slang).extension;
+            return folder / (source.filename().string() + (one_of_many ? "." + desc.entry : "") + ".spv");
         }
 
         /** The stamp next to the .spv: the command that made it. A different command = out of date. */
         auto stamp_of(const std::filesystem::path& output) -> std::filesystem::path
         {
             return std::filesystem::path{ output } += ".cmd";
+        }
+
+        /** What a Slang source read to make the .spv, itself and its imports: slangc writes it, make's syntax. */
+        auto depfile_of(const std::filesystem::path& output) -> std::filesystem::path
+        {
+            return std::filesystem::path{ output } += ".d";
         }
 
         /** The compiler for this source: the one asked for, else the type's default (HLSL: dxc, else glslang). */
@@ -100,7 +109,7 @@ namespace vkc
                     break;
                 case tool::dxc:
                     add("-spirv", "-fspv-target-env=" + vulkan_env(desc.target.vulkan),
-                        std::string{ "-T" }, std::format("{}_6_0", info(*stage).hlsl), "-E", desc.entry);
+                        std::string{ "-T" }, std::string{ info(*stage).hlsl }, "-E", desc.entry);
                     if (desc.debug_info) add("-Zi");
                     for (const auto& dir : desc.includes) add("-I", dir.string());
                     add("-Fo", output.string(), source.string());
@@ -111,7 +120,7 @@ namespace vkc
                     if (stage) add("-entry", desc.entry, "-stage", std::string{ info(*stage).slang_name });   // else: every [shader] entry
                     if (desc.debug_info) add("-g");
                     for (const auto& dir : desc.includes) add("-I", dir.string());
-                    add("-o", output.string());
+                    add("-depfile", depfile_of(output).string(), "-o", output.string());
                     break;
                 case tool::clspv:
                     add(source.string());
@@ -140,24 +149,119 @@ namespace vkc
             return std::string{ std::istreambuf_iterator<char>{ in }, {} };
         }
 
-        /** Up to date: the .spv exists, is newer than the source, and was made by this same command. */
-        auto up_to_date(const std::filesystem::path& source, const std::filesystem::path& output, const std::string& line) -> bool
+        /** The files of a depfile, "out: a.slang b\\ c.slang": a backslash keeps the next character, "$$" is a "$". */
+        auto dependencies(std::string_view text) -> std::vector<std::filesystem::path>
         {
-            std::error_code error;
-            if (!std::filesystem::exists(output, error)) return false;
-            const auto made    = std::filesystem::last_write_time(output, error);
-            const auto changed = std::filesystem::last_write_time(source, error);
-            if (error || changed > made) return false;
-            return read_text(stamp_of(output)) == line;
+            const std::size_t colon = text.find(": ");   // not the one of "C:\"
+            if (colon == std::string_view::npos) return {};
+            std::vector<std::filesystem::path> files;
+            std::string                        name;
+            const auto finish = [&files, &name] {
+                if (!name.empty()) files.emplace_back(std::exchange(name, {}));
+            };
+            const std::string_view list = text.substr(colon + 2);
+            for (std::size_t i = 0; i < list.size(); ++i)
+            {
+                const char c    = list[i];
+                const char next = i + 1 < list.size() ? list[i + 1] : '\0';
+                if (c == ' ' || c == '\n' || c == '\r') finish();
+                else if ((c == '\\' && (next == ' ' || next == '#')) || (c == '$' && next == '$')) name += list[++i];
+                else name += c;
+            }
+            finish();
+            return files;
         }
 
-        /** A build that failed leaves nothing behind: the next one starts over. */
-        void forget(const std::filesystem::path& output)
+        /** Up to date: the .spv exists, is newer than everything it was made from, and was made by this same command. */
+        auto up_to_date(const std::filesystem::path& source, const std::filesystem::path& output, tool with, const std::string& line) -> bool
         {
             std::error_code error;
-            std::filesystem::remove(output, error);
+            const auto      made = std::filesystem::last_write_time(output, error);
+            if (error || read_text(stamp_of(output)) != line) return false;
+            std::vector<std::filesystem::path> from{ source };
+            if (with == tool::slangc)
+            {
+                from = dependencies(read_text(depfile_of(output)));
+                if (from.empty()) return false;   // no list, no way to know
+            }
+            return std::ranges::all_of(from, [made](const std::filesystem::path& file) {
+                std::error_code gone;
+                const auto      changed = std::filesystem::last_write_time(file, gone);
+                return !gone && changed <= made;
+            });
+        }
+
+        /** The GLES texts that belong to a .spv: one, or one per entry point. */
+        auto gles_files(const std::filesystem::path& output) -> std::vector<std::filesystem::path>
+        {
+            const auto words = spirv::read(output);
+            const auto names = words ? gles::entry_points(*words) : Result<std::vector<std::string>>{ std::vector<std::string>{} };
+            if (!names || names->size() < 2) return { gles_of(output) };
+            std::vector<std::filesystem::path> files;
+            for (const std::string& name : *names) files.push_back(gles_of(output, name));
+            return files;
+        }
+
+        /** Removes a .spv and all that came with it. True if the .spv was there. */
+        auto forget(const std::filesystem::path& output) -> bool
+        {
+            std::error_code error;
+            for (const auto& text : gles_files(output)) std::filesystem::remove(text, error);   // first: the .spv names them
             std::filesystem::remove(stamp_of(output), error);
-            std::filesystem::remove(gles_of(output), error);
+            std::filesystem::remove(depfile_of(output), error);
+            return std::filesystem::remove(output, error);
+        }
+
+        /** By hand, not by regex: std::regex recurses once per character, and a long license header is one match. */
+        auto without_comments(std::string_view text) -> std::string
+        {
+            std::string code;
+            for (std::size_t i = 0; i < text.size();)
+            {
+                const std::string_view rest = text.substr(i);
+                const bool             line = rest.starts_with("//");
+                if (!line && !rest.starts_with("/*"))
+                {
+                    code += text[i++];
+                    continue;
+                }
+                const std::size_t end = line ? rest.find('\n') : rest.find("*/", 2);
+                if (end == std::string_view::npos) break;
+                i += line ? end : end + 2;   // the '\n' stays: it ends the line for what follows
+            }
+            return code;
+        }
+
+        /**
+         * A Slang file made only to be imported: "module math;" (or "implementing
+         * math;") and no shader. slangc can't make a .spv of it. A file without
+         * that line is always compiled: a shader with a typo must not be skipped.
+         */
+        auto only_imported(const std::filesystem::path& source) -> bool
+        {
+            static const std::regex module_line{ R"((?:^|\n)\s*(?:module|implementing)\s+[\w."-]+\s*;)" };
+            static const std::regex entry{ R"(\bshader\s*\(|\bnumthreads\b)" };
+            const std::string code = without_comments(read_text(source));
+            return std::regex_search(code, module_line) && !std::regex_search(code, entry);
+        }
+
+        /**
+         * Every .spv with a stamp made from 'source': its own and, for Slang, those
+         * of functions asked by name (tri.slang.vertexMain.spv).
+         */
+        auto outputs(const std::filesystem::path& source, const std::filesystem::path& folder) -> std::vector<std::filesystem::path>
+        {
+            const std::string prefix = source.filename().string() + ".";
+            const bool        slang  = source.extension() == vkl::file::info(type::slang).extension;
+            std::vector<std::filesystem::path> made;
+            std::error_code                    error;
+            for (const auto& entry : std::filesystem::directory_iterator{ folder, error })
+            {
+                const std::string name = entry.path().filename().string();
+                if (!name.starts_with(prefix) || !name.ends_with(".spv.cmd")) continue;
+                if (slang || name == prefix + "spv.cmd") made.push_back(std::filesystem::path{ entry.path() }.replace_extension());
+            }
+            return made;
         }
 
         /** Which sources of a folder this build takes. */
@@ -216,10 +320,14 @@ namespace vkc
         const std::vector<std::string> argv   = command(with, exe, *kind, source, output, stage, desc);
         // The stamp also records the GLES flags: turning gles on (or mediump) rebuilds
         const std::string line = joined(argv) + (desc.gles ? std::format("\n+gles{}", desc.gles_highp ? "" : " mediump") : "");
-        std::error_code   gles_error;
-        if (up_to_date(source, output, line) && (!desc.gles || std::filesystem::exists(gles_of(output), gles_error)))
+        const auto exists = [](const std::filesystem::path& file) {
+            std::error_code error;
+            return std::filesystem::exists(file, error);
+        };
+        if (up_to_date(source, output, with, line) && (!desc.gles || std::ranges::all_of(gles_files(output), exists)))
             return Built{ source, output, false, {} };
 
+        forget(output);   // the old one's GLES texts too: this build may have other entry points
         std::filesystem::create_directories(output.parent_path(), fs_error);
         auto ran = vkl::os::run_program(argv);
         if (!ran) return std::unexpected{ Error{ .kind = ErrorKind::ToolMissing, .message = std::move(ran.error()), .file = source, .command = line } };
@@ -246,18 +354,21 @@ namespace vkc
         if (desc.gles)
         {
             auto words = spirv::read(output);
-            auto text  = words ? gles::translate(*words, read_text(source), { .highp = desc.gles_highp }) : Result<std::string>{ std::unexpected{ words.error() } };
-            if (!text)
+            auto texts = words ? gles::translate(*words, read_text(source), { .highp = desc.gles_highp })
+                               : Result<std::vector<gles::Text>>{ std::unexpected{ words.error() } };
+            if (!texts)
             {
                 forget(output);
-                text.error().file = source;
-                return std::unexpected{ std::move(text.error()) };
+                texts.error().file = source;
+                return std::unexpected{ std::move(texts.error()) };
             }
-            std::ofstream out{ gles_of(output), std::ios::trunc };
-            if (!(out << *text).flush())
+            for (const gles::Text& one : *texts)
             {
+                const std::filesystem::path file = texts->size() == 1 ? gles_of(output) : gles_of(output, one.entry);
+                std::ofstream               out{ file, std::ios::trunc };
+                if ((out << one.text).flush()) continue;
                 forget(output);
-                return std::unexpected{ Error{ .kind = ErrorKind::Io, .message = "can't write", .file = gles_of(output) } };
+                return std::unexpected{ Error{ .kind = ErrorKind::Io, .message = "can't write", .file = file } };
             }
         }
 
@@ -279,6 +390,7 @@ namespace vkc
             std::vector<Built> built;
             for (const auto& source : *found)
             {
+                if (source.extension() == vkl::file::info(type::slang).extension && only_imported(source)) continue;
                 auto one = build_file(source, with_tool);
                 if (!one) return std::unexpected{ std::move(one.error()) };   // stop at the first error: it's the one to read
                 built.push_back(std::move(*one));
@@ -295,13 +407,10 @@ namespace vkc
             std::error_code error;
             for (const auto& source : *found)
             {
-                const std::filesystem::path output = output_of(source, desc);
-                if (!std::filesystem::exists(stamp_of(output), error)) continue;
-                removed += std::filesystem::remove(output, error) ? 1U : 0U;
-                std::filesystem::remove(stamp_of(output), error);
-                std::filesystem::remove(gles_of(output), error);
+                const std::filesystem::path folder = output_of(source, desc).parent_path();
+                for (const auto& output : outputs(source, folder)) removed += forget(output) ? 1U : 0U;
                 // The default "spv" folder goes too once empty (remove() only deletes empty folders)
-                if (desc.output.empty()) std::filesystem::remove(output.parent_path(), error);
+                if (desc.output.empty()) std::filesystem::remove(folder, error);
             }
             return removed;
         }

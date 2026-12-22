@@ -8,7 +8,8 @@
 #include <vkl/annotations.hpp>
 #include <vkl/build.hpp>
 #include <vkl/function.hpp>
-#include <vkl/mutex.hpp>
+#include <owl/async/mutex.h>
+#include <owl/async/thread.h>
 #include <chrono>
 #include <compare>
 #include <concepts>
@@ -24,7 +25,6 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
 /**
@@ -34,7 +34,7 @@
  * current. glesk brings the context, a thread that owns it, and the driver's
  * messages:
  *
- *   auto gpu = glesk::GpuThread::create({ .name = "astc" });     // thread "vkl-astc"
+ *   auto gpu = glesk::GpuThread::create({ .name = "astc" });     // thread "astc-owl"
  *   (*gpu)->submit(
  *       [](glesk::Worker&) -> vkg::Result<vkg::Buffer> { ... dispatch ...; return blocks; },
  *       [](glesk::Result<vkg::Buffer> blocks) { ... blocks->read() ... });   // the GPU is done: no wait
@@ -237,12 +237,11 @@ namespace glesk
         template <typename W>
         concept Work = TakesWorker<W> || std::invocable<W&>;
 
+        template <TakesWorker W>
+        auto call(W& work, Worker& worker) -> decltype(auto) { return work(worker); }
         template <Work W>
-        auto call(W& work, Worker& worker) -> decltype(auto)
-        {
-            if constexpr (TakesWorker<W>) return work(worker);
-            else return work();
-        }
+            requires(!TakesWorker<W>)
+        auto call(W& work, Worker&) -> decltype(auto) { return work(); }
 
         template <Work W>
         using returned = std::remove_cvref_t<decltype(call(std::declval<W&>(), std::declval<Worker&>()))>;
@@ -250,25 +249,26 @@ namespace glesk
         template <Work W>
         using job_value = typename value_of<returned<W>>::type;
 
-        /** Whatever the work returns, as a Result<job_value>. */
-        template <Work W>
+        template <typename W>
+        concept ReturnsNothing = Work<W> && std::is_void_v<returned<W>>;
+        template <typename W>
+        concept ReturnsValue = Work<W> && !std::is_void_v<returned<W>> && std::same_as<returned<W>, job_value<W>>;
+        template <typename W>
+        concept ReturnsResult = Work<W> && !std::same_as<returned<W>, job_value<W>>;
+
+        /** Whatever the work returns, as a Result<job_value>: one overload per kind of work. */
+        template <ReturnsNothing W>
+        auto run(W& work, Worker& worker) -> Result<void>
+        {
+            call(work, worker);
+            return {};
+        }
+        template <ReturnsValue W>
+        auto run(W& work, Worker& worker) -> Result<job_value<W>> { return call(work, worker); }
+        template <ReturnsResult W>
         auto run(W& work, Worker& worker) -> Result<job_value<W>>
         {
-            using R = returned<W>;
-            using T = job_value<W>;
-            if constexpr (std::is_void_v<R>)
-            {
-                call(work, worker);
-                return {};
-            }
-            else if constexpr (std::same_as<R, T>) return call(work, worker);
-            else
-            {
-                R result = call(work, worker);
-                if (!result) return std::unexpected{ job_error(std::move(result.error())) };
-                if constexpr (std::is_void_v<T>) return {};
-                else return std::move(*result);
-            }
+            return call(work, worker).transform_error([](auto&& error) { return job_error(std::move(error)); });
         }
     }
 
@@ -289,7 +289,7 @@ namespace glesk
 
     struct GpuThreadDesc
     {
-        std::string_view          name = "gles";         ///< Becomes "vkl-gles" (15 characters at most on Linux)
+        std::string_view          name = "gles";         ///< The stl's registry has it as it is; a debugger shows "gles-owl" (15 characters on Linux)
         std::uint32_t             in_flight = 2;         ///< Jobs on the GPU while the next one is prepared
         std::chrono::milliseconds gpu_timeout{ 2000 };   ///< Longer on the GPU than this = reported as hung
         ContextDesc               context{};
@@ -323,6 +323,9 @@ namespace glesk
      * A job that returns an error, throws or leaves a GL error behind fails
      * alone; the thread goes on. A lost context fails every job.
      *
+     * It is an owl::async::thread: owl::async::threads() lists it with the job it
+     * is at, and an owl::async::Watchdog names it when a job is slow.
+     *
      * One owner, like std::jthread: the destructor waits for what is on the GPU
      * (gpu_timeout at most per job) and fails what is still queued with Stopped.
      */
@@ -342,26 +345,25 @@ namespace glesk
         auto submit(W work, D done) -> Result<Ticket>
         {
             using T = detail::job_value<W>;
-            // One box for both halves: the value waits in it for the GPU. Shared, not
+            // One box for both halves: the result waits in it for the GPU. Shared, not
             // moved around: libc++'s std::function (Android) only takes copyable lambdas.
             struct Box
             {
                 W work;
                 D done;
-                std::optional<std::conditional_t<std::is_void_v<T>, std::monostate, T>> value{};
+                std::optional<Result<T>> result{};
             };
             auto box = std::make_shared<Box>(std::move(work), std::move(done));
             return post(Job{ .ticket = {},
                              .work   = [box](Worker& worker) -> Result<void> {
-                                 auto result = detail::run(box->work, worker);
-                                 if (!result) return std::unexpected{ std::move(result.error()) };
-                                 if constexpr (!std::is_void_v<T>) box->value.emplace(std::move(*result));
+                                 box->result.emplace(detail::run(box->work, worker));
+                                 if (!*box->result) return std::unexpected{ std::move(box->result->error()) };
                                  return {};
                              },
-                             .done = [box](Result<void> result) {
-                                 if constexpr (std::is_void_v<T>) box->done(std::move(result));
-                                 else if (result) box->done(Result<T>{ std::move(*box->value) });
-                                 else box->done(Result<T>{ std::unexpected{ std::move(result.error()) } });
+                             .done = [box](Result<void> outcome) {
+                                 // The outcome also knows what the GPU made of it: its error is the one that counts
+                                 if (outcome) box->done(std::move(*box->result));
+                                 else box->done(Result<T>{ std::unexpected{ std::move(outcome.error()) } });
                              } });
         }
 
@@ -424,12 +426,12 @@ namespace glesk
         std::deque<InFlight>      in_flight_;      // worker-only, oldest first
         bool                      lost_ = false;   // worker-only
 
-        mutable vkl::Mutex                  mutex_;
+        mutable owl::async::mutex<std::jthread> mutex_;
         mutable std::condition_variable_any changed_;   // a job came in, or one finished
-        std::deque<Job>                     queue_     VKL_GUARDED_BY(mutex_);
-        GpuThreadInfo                       info_      VKL_GUARDED_BY(mutex_);
-        std::optional<ErrorKind>            refusing_  VKL_GUARDED_BY(mutex_);   // Stopped or Lost: no more jobs
+        std::deque<Job>                     queue_     OWL_GUARDED_BY(mutex_);
+        GpuThreadInfo                       info_      OWL_GUARDED_BY(mutex_);
+        std::optional<ErrorKind>            refusing_  OWL_GUARDED_BY(mutex_);   // Stopped or Lost: no more jobs
 
-        std::jthread thread_;   // last: starts once everything above exists
+        owl::async::thread<std::jthread> thread_;   // last: starts once everything above exists
     };
 }

@@ -438,6 +438,16 @@ namespace vkg
         };
         [[nodiscard]] auto link(std::span<const std::shared_ptr<const ShaderData>> stages, const DrawState& state, std::string name)
             -> Result<std::unique_ptr<ProgramData>>;
+        [[nodiscard]] inline auto link(const ComputeDesc& desc) -> Result<std::unique_ptr<ProgramData>>
+        {
+            const std::array stages{ desc.shader.data() };
+            return link(stages, {}, desc.name);
+        }
+        [[nodiscard]] inline auto link(const GraphicsDesc& desc) -> Result<std::unique_ptr<ProgramData>>
+        {
+            const std::array stages{ desc.vertex.data(), desc.fragment.data() };
+            return link(stages, desc.state, desc.name);
+        }
     }
 
     /** A linked GL program from translated shaders: compiled, linked and checked against the reflection. */
@@ -449,22 +459,9 @@ namespace vkg
 
         [[nodiscard]] static auto create(const Desc& desc) -> Result<pipeline>
         {
-            std::unique_ptr<detail::ProgramData> program;
-            if constexpr (K == kind::compute)
-            {
-                const std::array stages{ desc.shader.data() };
-                auto linked = detail::link(stages, {}, desc.name);
-                if (!linked) return std::unexpected{ std::move(linked.error()) };
-                program = std::move(*linked);
-            }
-            else
-            {
-                const std::array stages{ desc.vertex.data(), desc.fragment.data() };
-                auto linked = detail::link(stages, desc.state, desc.name);
-                if (!linked) return std::unexpected{ std::move(linked.error()) };
-                program = std::move(*linked);
-            }
-            return pipeline{ std::move(program) };
+            auto linked = detail::link(desc);
+            if (!linked) return std::unexpected{ std::move(linked.error()) };
+            return pipeline{ std::move(*linked) };
         }
 
         [[nodiscard]] auto data() const noexcept -> const detail::ProgramData& { return *program_; }

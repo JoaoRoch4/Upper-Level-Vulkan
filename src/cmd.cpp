@@ -124,14 +124,14 @@ namespace vkl
 
     // ───────────── CmdCache ─────────────
 
-    CmdCache::CmdCache() noexcept : mutex_{}, free_{} {}
+    CmdCache::CmdCache() noexcept : mutex_{ "the command buffers" }, free_{} {}
     CmdCache::~CmdCache() = default;   // here, where CmdSlot is complete
 
     /** A recycled slot if there is one, a new pool + buffer + fence otherwise. */
     auto CmdCache::take(vk::Device device, std::uint32_t family) -> std::expected<std::unique_ptr<CmdSlot>, vk::Result>
     {
         {
-            const Lock lock{ mutex_ };
+            const owl::async::lock lock{ mutex_ };
             if (!free_.empty())
             {
                 auto slot = std::move(free_.back());
@@ -156,7 +156,7 @@ namespace vkl
     void CmdCache::give(std::unique_ptr<CmdSlot> slot) noexcept
     {
         if (!slot) return;
-        const Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         free_.push_back(std::move(slot));
     }
 

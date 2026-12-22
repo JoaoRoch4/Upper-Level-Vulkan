@@ -21,7 +21,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
 | Don't destroy what the GPU still uses | `DeletionQueue` retires objects by frame fence; `keep(ref)` ties a lifetime to a command buffer |
 | Frame order (wait → acquire → record → present) | `Frame::begin(...)` / `std::move(frame).present()`: the type only allows that order |
 | One thread per command pool, one submitter per queue | `GpuThread` owns its pool; `GpuQueue` locks every submit, present and wait |
-| Every guarded member accessed under its lock | clang `-Werror=thread-safety` with `VKL_GUARDED_BY` |
+| Every guarded member accessed under its lock | clang `-Werror=thread-safety` with `OWL_GUARDED_BY`, on `owl::async::mutex` |
 | Ownership | intrusive `ref_ptr`, `unique_ref` / `vram_unique_ptr` / `unique_thread_ptr`, passkey constructors |
 | No macros where a template works | `vk_meta.hpp`: `c()`, `result()`, `failed()`, `vke::Ext`, `ext_names<...>`, `is_srgb` |
 
@@ -34,7 +34,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
 - **Windows**: `Presenter` bundles surface, swapchain, command pool and frame ring. It handles resize, out-of-date, minimized and present-mode changes; several windows can share one device.
 - **GPU threads**: `GpuThread` is a worker with its own command pool and a timeline semaphore. `submit(record, done)` returns a `Ticket`; jobs run in order and see each other's writes. `assign(lambda or void(*)())` swaps the loop body without restarting the thread. A slow GPU is reported as `Hung`; `gpu_threads()` feeds a debug panel.
 - **Ownership**: `ref_ptr` (like `winrt::com_ptr`), `RefSlot` (a global owner that can be replaced from any thread), `unique_ref` (one owner, destroyed at end of scope).
-- **Diagnostics**: `vkl::or_throw(call)` turns a failed result into `vkl::exception`. The report covers the code and its meaning from `vk.xml`, and whether the command is documented to return it. It adds what to do, the thread it happened on (vkl's own are named `vkl-<name>`), then your line and vkl's line, printed as in the source with colors and clickable editor links. The validation messages that came just before, the GPU heaps for memory errors and the call stack follow. Sections with nothing known are left out. On a Windows console it turns on ANSI colors and writes UTF-16, and editor links use `/C:/...` paths. See `docs/diagnosis.png`.
+- **Diagnostics**: `vkl::or_throw(call)` turns a failed result into `vkl::exception`. The report covers the code and its meaning from `vk.xml`, and whether the command is documented to return it. It adds what to do, the thread it happened on (vkl's own are named `<name>-owl`), then your line and vkl's line, printed as in the source with colors and clickable editor links. The validation messages that came just before, the GPU heaps for memory errors and the call stack follow. Sections with nothing known are left out. On a Windows console it turns on ANSI colors and writes UTF-16, and editor links use `/C:/...` paths. See `docs/diagnosis.png`.
 - **Crash files**: every `vkl::exception` also writes, on the failing thread before unwinding, `vkl-crash-<time>-<pid>.txt` (the report, the last 64 log lines of every thread, process and GPU memory, GPU threads, and the structs involved with the docs read from clang's AST), `.vram.json` (VMA's dump, for GpuMemDumpVis) and a process dump (`.core` through gcore on Linux, `.dmp` through `MiniDumpWriteDump` on Windows). The previous set is deleted first. `VKL_CRASH_DIR` picks the folder (default `vkl-crash/` next to the executable) and turns it on in Release; `VKL_CRASH=0` and `VKL_CRASH_DUMP=0` turn it off.
 - **Shaders (vkc)**: `libvkc.a`, namespace `vkc`. Create a starter file per language (GLSL, HLSL, Slang, OpenCL C, or SPIR-V assembled by SPIRV-Tools), build only what changed (glslang, dxc, slangc or clspv, found in PATH), validate with SPIRV-Tools, and load the result as words or as a `vk::UniqueShaderModule`:
   ```cpp
@@ -43,6 +43,13 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
   auto spv = src->build();                                  // spv/blur.comp.glsl.spv, validated
   auto mod = spv->load<vk::ShaderModule>();
   vkc::build<type::slang>("shaders");  vkc::clean();  vkc::rebuild();
+  ```
+- **Slang**: one `.slang` can hold a whole pipeline. slangc writes one `.spv` with every entry point, and each stage is picked by type, or by name when two fit. Imported modules count for incremental builds and hot reload; separate textures and samplers, `ParameterBlock` and `uniform` parameters are reflected; for GLES, every entry point gets a text of its own:
+  ```cpp
+  auto vs = vkshd::shader<vkc::Stage::vertex>::compile("tri.slang");     // vertexMain
+  auto fs = vkshd::shader<vkc::Stage::fragment>::compile("tri.slang");   // fragmentMain, the same .spv
+  auto a  = vkshd::shader<vkc::Stage::compute>::compile("many.slang", { .entry = "twice" });
+  vkpipe::use(cmd, *pipe).bind("material.albedo", view, layout).bind("material.smooth", sampler).push(factor);
   ```
 - **Shaders and pipelines (vkshd, vkpipe)**: shaders reflect themselves (SPIRV-Reflect), so pipeline layouts are never written by hand; resources are bound by name, descriptor sets are managed per recording; compute and graphics (dynamic rendering) pipelines, or `VK_EXT_shader_object` with no pipeline at all; a disk pipeline cache; hot reload of edited sources:
   ```cpp
@@ -53,7 +60,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
   ```
 - **OpenGL ES context and thread (glesk)**: what vkl's `GpuThread` is, for GLES, on top of vkg. A GLES 3.2 context with no window, a thread that owns it, fences behind every job and the driver's debug messages. `libglesk.a` links EGL and GLES only (no Vulkan, no Qt).
   ```cpp
-  auto gpu = glesk::GpuThread::create({ .name = "blur" });   // thread "vkl-blur"
+  auto gpu = glesk::GpuThread::create({ .name = "blur" });   // thread "blur-owl"
   (*gpu)->submit(
       [](glesk::Worker& worker) -> vkg::Result<vkg::Buffer> { /* dispatch */ return blocks; },
       [](glesk::Result<vkg::Buffer> blocks) { /* the GPU is done: blocks->read() doesn't wait */ });

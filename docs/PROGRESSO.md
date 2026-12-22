@@ -1,10 +1,12 @@
 # Progresso da vkl
 
-Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git show <hash>` mostra só aquela mudança.
+Estado em 2026-12-22. Uma etapa por commit: `git log` conta a história; `git show <hash>` mostra só aquela mudança.
 
 ![bench](bench.png)
 
 ![duas janelas](bench-2-windows.png)
+
+![vkl, vkg e glesk](bench-3-ways.png)
 
 ## Feito
 
@@ -29,10 +31,12 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 | Donos únicos | `5be6afe` | `unique_ref`, `vram_unique_ptr`, `unique_thread_ptr`, `allocation_count()`, `finish_writes`, `tests/bench_headless.sh` |
 | Thread safety + meta | `526a4e7` | `-Werror=thread-safety` com `Mutex`/`Lock` anotados (achou `next_` lido sem lock); `tools/vkl_meta.py` gera `meta_generated.hpp` do AST (enums, structs `VKL_REFLECT`, docs, padrões) |
 | Diagnóstico | `a99b128` | `vkl::exception` + `or_throw` + `diagnose()`; `tools/vkl_results.py` lê o `vk.xml` (50 códigos, 330 comandos); 37 pontos de falha com `detail::fail`; relatório colorido com links (`docs/diagnosis.png`) |
+| Threads da owl-stl | 2026-12-22 | `GpuThread` e `glesk::GpuThread` sobre o `owl::async::thread`; registro e watchdog da stl veem os jobs; nomes `<nome>-owl`; `vkl::Mutex`/`Lock` e as macros `VKL_GUARDED_BY` saíram pelas da stl; as escadas de `if constexpr` viraram conceitos; `vkl_meta.py` lê o AST com o clang do próprio build; a bancada ganhou as janelas "three ways" e "owl::async threads" |
+| Menos alocações | 2026-12-22 | `JobLabel` (rótulo por template), `SetPlan` (pool e sets calculados uma vez por layout), arrays `consteval` dos shader objects: 2,1 → 0,2 alocações por job, 8,4 → 3,4 por desenho |
 
 ## Verificado
 
-- Headless: 79 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
+- Headless: 83 verificações, 0 falhas; as 2 mensagens de validação são os erros provocados de propósito.
 - Bench: `--frames 60` no Weston headless com 1, 2 e 3 janelas, 0 erros e 0 avisos (inclui o worker da GPU de cada janela ligado e derrubado com jobs na fila).
 - Builds (526a4e7): clang 20 Debug e Release, GCC 14, clang 20 + libc++ (caminho do Termux); bench 2 janelas com `tests/bench_headless.sh`, 0 erros, zero warnings com `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wold-style-cast -Wshadow`.
 - Provas por remoção (tirar o mecanismo, ver o erro, restaurar):
@@ -43,7 +47,7 @@ Estado em 2026-11-01. Uma etapa por commit: `git log` conta a história; `git sh
 - Relatório de erro: linha `thread` (nome do SO + id; ciano para as `vkl-`), links com caminhos do Windows, console do Windows por `os_console` (VT + `WriteConsoleW`). Achado no caminho: `thread_local` com destrutor derruba threads com o libstdc++ estático do MinGW; `t_recent` virou anel fixo (`RecentRing`), 8/8 execuções limpas no wine.
 - Arquivos de crash (`crash.hpp`): `.txt` (relatório, log, memória, threads da GPU, structs pelo meta), `.vram.json`, `.core`/`.dmp`; o anterior é apagado. Core conferido no gdb (thread parada no `or_throw`); minidump de ~1 MB no wine, que leva 3–11 s por dump. Histórico do `APP_LOG` num `TextRing` global (64 linhas), sem destrutor.
 - Fedora 42 (base do Nobara) num container: clang 20.1.8 e GCC 15.2 com ctest 4/4 (core por gcore, pilha no relatório), MinGW 14 compilando. Consertos: `libstdc++exp` pelo compilador (era erro de link), mensagens do loader fora da contagem de validação, `--doctor` reconhece o Nobara (`ID_LIKE` com fedora), toolchain do MinGW sem `-posix` e com o sysroot do Fedora.
-- vkc (`libvkc.a`): `vkl::file` + `vkc::file<T>` (create/open/build/validate/disassemble/load), `build`/`build<T>`/`build<tool>`/`clean`/`rebuild` incrementais, `vkc::spirv` (SPIRV-Tools), `os::run_program` (posix_spawn / CreateProcessW). `vkl_example_vkc`: GLSL, HLSL (glslang) e SPIR-V à mão rodam no lavapipe (1000 valores dobrados), incremental, clean/rebuild e cada erro; clang, GCC, Release e MinGW+wine (SPIR-V + `cmd` pelo executor) verdes. Falta testar slangc, dxc e clspv numa máquina com eles.
+- vkc (`libvkc.a`): `vkl::file` + `vkc::file<T>` (create/open/build/validate/disassemble/load), `build`/`build<T>`/`build<tool>`/`clean`/`rebuild` incrementais, `vkc::spirv` (SPIRV-Tools), `os::run_program` (posix_spawn / CreateProcessW). `vkl_example_vkc`: GLSL, HLSL (glslang) e SPIR-V à mão rodam no lavapipe (1000 valores dobrados), incremental, clean/rebuild e cada erro; clang, GCC, Release e MinGW+wine (SPIR-V + `cmd` pelo executor) verdes. O slangc e o dxc foram testados em 2026-12-22 (SDK 1.4.363.0); falta o clspv.
 - vkshd + vkpipe: reflexão (SPIRV-Reflect `vulkan-sdk-1.4.363.0`), `Layout` mesclado, shader objects (`VK_EXT_shader_object` ligado pela `GpuFactory`), pipelines compute/gráfico com dynamic rendering, bind por nome com pools por gravação, push constants, cache em disco, hot reload. `vkl_example_pipe` (24 checagens): compute e gráfico por pipeline e por shader object no lavapipe com pixels conferidos, reload *2→*3 e edição quebrada mantendo o código, cache; clang, GCC, Release e MinGW+wine (compute + shader objects + cache) verdes. Próximo: vertex buffers (hoje só vertex pulling), arrays de descriptors, reaproveitar pools entre quadros.
 - `vkl_triangle`: o triângulo numa janela (SDL3 + Presenter + vkpipe + push constant), 8601 quadros no Weston headless com 0 erros de validação; shader de fragmento editado com o programa rodando e trocado no quadro seguinte (`docs/triangle.png`).
 - vkg (`libvkg.a`): runtime GLES 3.2 com a forma do vkpipe, shaders do mesmo `.glsl` traduzidos no build pelo `vkc` (SPIRV-Cross, `// vkg ...` como reflexão). `vkl_example_gles` (17 checagens) no Mesa llvmpipe por EGL surfaceless: compute, push constant como UBO com offsets conferidos, triângulo em FBO com os mesmos pixels do teste Vulkan, readback por PBO + fence, EGLImage → `samplerExternalOES` (o caminho do MediaCodec), textura 2D. Compila com libstdc++ e libc++. Próximo: ligar num `QSGRenderNode` do player e medir no Adreno 610.
@@ -74,6 +78,18 @@ O usuário: "Da mesma forma que tem glk faça glesk", "Faz a glesk", "Mas você 
 - `vkg::init` e `vkg::supports` podem ser chamados de várias threads. Com o `gl.cpp` antigo, o TSan acusa a corrida no mesmo teste.
 - `vkl_example_glesk` no llvmpipe: Debug, Release, GCC 14, libc++, ASan + UBSan e TSan. **Sem teste:** a perda do contexto (o llvmpipe nunca reinicia) e o Adreno 610.
 - Próximo: `owl::glesk` na owl-stl (subir o `OWL_VKL_COMMIT`) e o `gpuastc.cpp` do OwlView em cima dela.
+
+## Slang inteiro (2026-12-22)
+
+O usuário: "Adiciona suporte a slang spirv". O vkc já chamava o `slangc`, mas só um arquivo com uma função passava pelo resto. Agora um `.slang` com o pipeline inteiro vai do fonte ao pixel: vkc, vkshd, vkpipe e os textos do GLES (resumo no `CLAUDE.md`).
+
+- `vkl_example_pipe`: vertex e fragment do mesmo arquivo, por pipeline e por shader object, com os pixels do teste em GLSL; compute escolhido pelo nome; `import` editado e recarregado; `ParameterBlock` com textura e sampler separados.
+- `vkl_example_vkc`: pasta com um módulo, dependências com espaço no caminho, uma função por arquivo, o que o `clean` deixa.
+- `vkl_example_gles`: um arquivo com cinco funções, cinco textos, no llvmpipe.
+- Sem o `shaderDrawParameters`, a validação acusou o `SV_VertexID` do Slang ("SPIR-V Capability DrawParameters was declared"); a `GpuFactory` passou a ligá-lo.
+- Sem o `slangc` no PATH, esses testes viram `[SKIP]`.
+
+- Achado no caminho: um `.mesh.hlsl` ou `.task.hlsl` nunca compilava pelo dxc, porque o vkc pedia `ms_6_0`; os mesh shaders só existem a partir do shader model 6.5. O perfil agora vem inteiro da tabela de estágios.
 
 ## Próximos passos
 

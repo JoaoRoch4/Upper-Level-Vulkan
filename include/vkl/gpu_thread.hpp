@@ -3,7 +3,9 @@
 #include "cmd.hpp"
 #include "function.hpp"
 #include "gpu_factory.hpp"
+#include <owl/async/mutex.h>
 #include "ref_ptr.hpp"
+#include <owl/async/thread.h>
 #include <atomic>
 #include <chrono>
 #include <compare>
@@ -13,8 +15,8 @@
 #include <deque>
 #include <expected>
 #include <memory>
-#include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -88,21 +90,15 @@ namespace vkl
     /** How to build a GpuThread; every field has a usable default. */
     struct VKL_REFLECT GpuThreadDesc
     {
-        std::string_view name = "gpu";                ///< Becomes "vkl-gpu": vkl prefixes every thread it names (15 chars on Linux)
+        std::string_view name = "gpu";                ///< The stl's registry has it as it is; a debugger shows "gpu-owl" (15 chars on Linux)
         std::uint32_t    in_flight = 2;               ///< Jobs on the GPU while the next one is recorded
-        std::chrono::milliseconds gpu_timeout{ 2000 };   ///< Longer on the GPU than this = reported as hung
-        /**
-         * Called on every pass of the loop (at least every gpu_timeout / 2).
-         * Hook for an outside watchdog (e.g. ThreadOverwatch::heartbeat):
-         * vkl doesn't depend on one.
-         */
-        unique_function<void()> heartbeat{};
+        std::chrono::milliseconds gpu_timeout{ 2000 };   ///< Longer on the GPU than this = reported as hung, here and by an owl::async::Watchdog
     };
 
     /** Value copy of a thread's counters, safe to read from any thread. */
     struct VKL_REFLECT GpuThreadInfo
     {
-        std::string          name;          ///< OS thread name, "vkl-" prefixed (15 chars at most on Linux)
+        std::string          name;          ///< OS thread name, "-owl" at its end (15 chars at most on Linux)
         int                  tid;           ///< Kernel thread id, as top -H and debuggers show it
         vke::GpuThreadState  state;         ///< What the worker is doing right now
         std::uint64_t        submitted;     ///< Jobs handed to the GPU
@@ -137,12 +133,18 @@ namespace vkl
      * the queue holds the work, and a real hang ends in VK_ERROR_DEVICE_LOST
      * for the whole device. So a slow submission is reported (state Hung, hangs
      * counter) and a lost device fails every pending job; the thread never respawns.
+     *
+     * It is an owl::async::thread: owl::async::threads() lists it with the job it
+     * is at, and an owl::async::Watchdog names it when a job, a done or the body
+     * takes too long. With nothing to do it sleeps until a submit() or assign().
      */
     class GpuThread;
 
     /** What assign() accepts: a lambda or function pointer, taking the thread or nothing. */
     template <typename F>
-    concept ThreadBody = std::invocable<F&, GpuThread&> || std::invocable<F&>;
+    concept TakesThread = std::invocable<F&, GpuThread&>;
+    template <typename F>
+    concept TakesNothing = std::invocable<F&> && !TakesThread<F>;
 
     class GpuThread final : public RefCounted<GpuThread>
     {
@@ -163,19 +165,18 @@ namespace vkl
         [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
             -> std::expected<ref_ptr<GpuThread>, vk::Result>;
 
-        /** Same, with the name as its own argument: GpuThread::create(ctx, "decoder") -> thread "vkl-decoder". */
+        /** Same, with the name as its own argument: GpuThread::create(ctx, "decoder") -> thread "decoder-owl". */
         [[nodiscard]] static auto create(ref_ptr<GpuContext> ctx, std::string_view name, GpuThreadDesc desc = {})
             -> std::expected<ref_ptr<GpuThread>, vk::Result>
         {
             desc.name = name;
-            return create(std::move(ctx), std::move(desc));
+            return create(std::move(ctx), desc);
         }
 
         /**
          * The jthread way: one owner, and the thread stops and joins when that
-         * owner leaves its scope. gpu_threads() still lists it (the registry
-         * observes, never owns), and a heartbeat hook still feeds an outside
-         * watchdog; neither keeps it alive.
+         * owner leaves its scope. gpu_threads() and owl::async::threads()
+         * still list it: both observe, and neither keeps it alive.
          */
         [[nodiscard]] static auto create_unique(ref_ptr<GpuContext> ctx, GpuThreadDesc desc)
             -> std::expected<unique_ref<GpuThread>, vk::Result>;
@@ -184,7 +185,7 @@ namespace vkl
             -> std::expected<unique_ref<GpuThread>, vk::Result>
         {
             desc.name = name;
-            return create_unique(std::move(ctx), std::move(desc));
+            return create_unique(std::move(ctx), desc);
         }
 
         /**
@@ -197,18 +198,22 @@ namespace vkl
          *     worker->assign([](vkl::GpuThread& self) { self.submit(...); });
          *     worker->assign(&poll_decoder);              // void poll_decoder()
          */
-        template <ThreadBody F>
+        template <TakesThread F>
         void assign(F body, std::chrono::milliseconds period = std::chrono::milliseconds{ 16 })
         {
-            if constexpr (std::invocable<F&, GpuThread&>) set_body(Body{ std::move(body) }, period);
-            else set_body(Body{ [fn = std::move(body)](GpuThread&) mutable { fn(); } }, period);
+            set_body(Body{ std::move(body) }, period);
+        }
+        template <TakesNothing F>
+        void assign(F body, std::chrono::milliseconds period = std::chrono::milliseconds{ 16 })
+        {
+            set_body(Body{ [fn = std::move(body)](GpuThread&) mutable { fn(); } }, period);
         }
         void clear_body() { set_body(Body{}, std::chrono::milliseconds{ 0 }); }
 
         /**
          * ref_ptr hook: the last reference may drop on the worker itself (a done
-         * callback or the body held it). A thread can't join itself, so then a
-         * short-lived thread does the join + destruction once the worker returns.
+         * callback or the body held it). A thread can't join itself, so then the
+         * reaper, an owl::async::Worker, does the join + destruction once the worker returns.
          */
         static void destroy(const GpuThread* self) noexcept;
 
@@ -258,7 +263,8 @@ namespace vkl
         void check_hang();
         void drain();
         void lose_device();
-        void finish(Done& done, std::expected<void, vke::JobError> result);
+        void finish(Ticket ticket, Done& done, std::expected<void, vke::JobError> result);
+        [[nodiscard]] auto oldest() const -> std::uint64_t;
         void update_state();
 
         // Declaration order is destruction order reversed: the thread is joined
@@ -266,7 +272,6 @@ namespace vkl
         ref_ptr<GpuContext>       ctx_;        // first: the device outlives every handle below
         std::string               name_;
         std::chrono::milliseconds timeout_;
-        unique_function<void()>   heartbeat_;
         vk::UniqueCommandPool     pool_;
         std::vector<Slot>         slots_;      // after pool_: buffers are freed into it first; worker-only
         vk::UniqueSemaphore       timeline_;
@@ -277,13 +282,13 @@ namespace vkl
         std::chrono::milliseconds             period_;
         std::chrono::steady_clock::time_point next_tick_;
 
-        mutable Mutex               mutex_;
-        std::optional<Body>         new_body_   VKL_GUARDED_BY(mutex_);   // set by assign(), taken between passes
-        std::chrono::milliseconds   new_period_ VKL_GUARDED_BY(mutex_);
-        std::condition_variable_any wake_;     // _any: works with UniqueLock, and its wait takes the stop_token
-        std::deque<Job>             queue_      VKL_GUARDED_BY(mutex_);
-        std::uint64_t               next_       VKL_GUARDED_BY(mutex_);   // last ticket handed out
-        bool                        accepting_  VKL_GUARDED_BY(mutex_);
+        mutable owl::async::mutex<std::jthread> mutex_;
+        std::optional<Body>         new_body_   OWL_GUARDED_BY(mutex_);   // set by assign(), taken between passes
+        std::chrono::milliseconds   new_period_ OWL_GUARDED_BY(mutex_);
+        std::condition_variable_any wake_;     // _any: waits on the mutex itself, and takes the stop_token
+        std::deque<Job>             queue_      OWL_GUARDED_BY(mutex_);
+        std::uint64_t               next_       OWL_GUARDED_BY(mutex_);   // last ticket handed out
+        bool                        accepting_  OWL_GUARDED_BY(mutex_);
 
         std::atomic<vke::GpuThreadState> state_;
         std::atomic<int>                 tid_;
@@ -297,7 +302,7 @@ namespace vkl
         std::atomic<bool>                has_body_;
         bool                             lost_;   // worker-only
 
-        std::jthread thread_;   // last: starts once everything above exists
+        owl::async::thread<std::jthread> thread_;   // last: starts once everything above exists
     };
 
     /** Sole owner of a GpuThread: stop + join at the end of its scope, like std::jthread. */

@@ -387,6 +387,7 @@ def deps_overrides(deps: Path) -> list[str]:
         "VMA": "VulkanMemoryAllocator",
         "VOLK": "volk",
         "STB": "stb",
+        "OWLSTL": "owl-stl",
         "SPIRV_HEADERS": "SPIRV-Headers",
         "SPIRV_TOOLS": "SPIRV-Tools",
         "SPIRV_REFLECT": "SPIRV-Reflect",
@@ -486,8 +487,8 @@ def collect_libs(folder: Path) -> Path:
     libs: Path = ROOT / "libs" / folder.name
     libs.mkdir(parents=True, exist_ok=True)
     print(f"\n{libs}")
-    # The last three are what libvkc.a links with
-    for name in ("libvkl.a", "libvkg.a", "libglesk.a", "libvkc.a", "libSPIRV-Tools.a", "libspirv-cross-glsl.a",
+    # libowl.a is what all of them link with, the last three what libvkc.a does
+    for name in ("libowl.a", "libvkl.a", "libvkg.a", "libglesk.a", "libvkc.a", "libSPIRV-Tools.a", "libspirv-cross-glsl.a",
                  "libspirv-cross-core.a"):
         built: Path = folder / "lib" / name
         if built.is_file():
@@ -762,7 +763,8 @@ def main() -> None:
 
     print(f"vkl: {opts.platform.value}, {opts.build_type.value}, {tools.cxx}, bench={'on' if opts.bench else 'off'}, "
           f"reflect={'on' if opts.reflect else 'off'}")
-    check_print(tools)
+    if not opts.mingw:   # Ubuntu's MinGW is GCC 13, without <print>: vkl/log.hpp has its own println for it
+        check_print(tools)
     start_over_if_stale(opts, tools, folder)
     if opts.configure_only:
         # setup.py: the database for clangd without building (the user, 2026-12-19:

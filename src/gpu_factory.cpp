@@ -279,6 +279,12 @@ namespace vkl
         features13.dynamicRendering = vk::True;   // render without VkRenderPass objects
         features13.synchronization2 = vk::True;   // saner barrier API
 
+        // SV_VertexID in Slang and HLSL reads BaseVertex, and that takes this feature. Core 1.1 but optional, so ask
+        const auto supported = best->gpu.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features>();
+        vk::PhysicalDeviceVulkan11Features features11{};
+        features11.shaderDrawParameters = supported.get<vk::PhysicalDeviceVulkan11Features>().shaderDrawParameters;
+        features12.pNext                = &features11;
+
         // Shader objects when the GPU has them (lavapipe, NVIDIA, AMD and Intel on Mesa): vkshd::Objects needs them,
         // nothing else does, so a GPU without them still gets a device
         const auto [ext_result, device_exts] = best->gpu.enumerateDeviceExtensionProperties();
@@ -286,7 +292,7 @@ namespace vkl
                                  && contains(device_exts, Ext::ShaderObject);
         vk::PhysicalDeviceShaderObjectFeaturesEXT shader_object_features{};
         shader_object_features.shaderObject = vk::True;
-        if (shader_objects) features12.pNext = &shader_object_features;
+        if (shader_objects) features11.pNext = &shader_object_features;
 
         std::vector<const char*> device_extensions;
         if (present_) device_extensions.push_back(name(Ext::Swapchain));

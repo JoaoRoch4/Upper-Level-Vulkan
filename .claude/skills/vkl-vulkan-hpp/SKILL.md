@@ -113,12 +113,13 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 ## Threads e fila
 
 - **`GpuQueue`** (`ctx->queue()`): `submit`, `present`, `wait_idle` com mutex. `ctx->wait_idle()` também pega o lock (`vkDeviceWaitIdle` exige todas as filas sincronizadas). Nenhum `.cpp` chama `vk::Queue::submit2` direto. Código de terceiros com o handle cru (`ImGui_ImplVulkan_RenderDrawData` faz upload com `vkQueueSubmit`): `const auto lock = ctx->queue().lock();` em volta.
-- **`GpuThread`** = `ManagedThread` do projeto, mas para a GPU: um `jthread` com `CommandPool` próprio (pool é de uma thread só, então não precisa de lock), N command buffers em voo e um timeline semaphore.
+- **`GpuThread`** = `ManagedThread` do projeto, mas para a GPU: um `owl::async::thread<std::jthread>` (owl-stl) com `CommandPool` próprio (pool é de uma thread só, então não precisa de lock), N command buffers em voo e um timeline semaphore.
   - `submit(record, done) -> Ticket`: o ticket é o valor da timeline, dado sob o mesmo lock da fila de jobs (valores de signal sempre crescentes, exigência do spec).
   - Cada submit espera o ticket anterior com `Stage::eAll`: jobs em ordem e com dependência de memória, como instruções de uma thread.
   - Job que falha (record lança, submit falha) ainda sinaliza o ticket com um submit vazio: quem espera acorda e os próximos seguem em ordem.
   - Recurso usado por um job: o lambda de record pega o handle cru, o `done` segura o `ref_ptr` (vive até a GPU terminar).
-  - O loop acorda pelo menos a cada `gpu_timeout / 2` (contrato do watchdog); `heartbeat` no Desc liga um watchdog de fora sem a vkl depender dele.
+  - Sem jobs, o loop dorme até o próximo. Cada passo se declara com um `owl::async::Busy` ("recording job 2", "job 2 on the GPU" com o `gpu_timeout` de limite), e o `owl::async::Watchdog` do app avisa quando um passa do limite.
+  - Travas: `owl::async::mutex<std::jthread>` com nome e `owl::async::lock`, membros com `OWL_GUARDED_BY`. Nenhum alias da vkl.
   - GPU lenta vira `Hung` e conta em `hangs`, mas **não reinicia**: o trabalho está na fila do hardware, e hang de verdade vira `DEVICE_LOST` do device inteiro, que falha todos os jobs.
   - `gpu_threads()` devolve o snapshot de todas as vivas (painel do bench).
 - `condition_variable_any::wait_for(lock, stop_token, ...)`: o `request_stop()` do `jthread` acorda a espera sozinho.
@@ -137,7 +138,7 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 
 - `unique_ref<T>`: segura a única referência de um `RefCounted`; só move (sem atômico); `reset()` solta (o objeto morre: buffer retira a memória, thread faz stop + join); `std::move(u).share()` vira `ref_ptr`; `adopt(ref_ptr&&)` só para objeto recém-criado. Em debug, `reset` avisa se `ref_count() != 1`.
 - `vram_unique_ptr<T>` exige `VramObject` (`using vram_tag = void;` em GpuBuffer, GpuImage, GpuTexture). `create_buffer_unique` / `create_image_unique`; textura: `vram_unique_ptr<GpuTexture>::adopt(std::move(*tex))`.
-- `unique_thread_ptr` (`GpuThread::create_unique`): o registro `gpu_threads()` observa por ponteiro cru e o `heartbeat` alimenta um watchdog de fora; nenhum dos dois é dono. Soltar o dono dentro do próprio corpo da thread funciona (hook `destroy`).
+- `unique_thread_ptr` (`GpuThread::create_unique`): o registro `gpu_threads()` observa por ponteiro cru, e o registro da stl (`owl::async::threads()`) lista a thread; nenhum dos dois é dono. Soltar o dono dentro do próprio corpo da thread funciona (hook `destroy`).
 - `cmd.keep(std::move(unique))`: o command buffer vira o dono até a GPU terminar.
 - Teste de vazamento com o próprio rastreador da VMA: `alloc.allocation_count()` antes/depois do escopo.
 
@@ -150,6 +151,7 @@ if (std::move(f).present() != vke::SwapStatus::Ok) resize = true;   // Present +
 ## Shaders e pipelines (vkc, vkshd, vkpipe)
 
 - Fonte de shader é arquivo do vkc (`blur.comp.glsl`: o estágio vai no nome); `vkshd::shader<Stage>::compile` lembra o fonte para o hot reload.
+- Um `.slang` leva o pipeline inteiro: o estágio vem do `[shader("...")]`, e `compile` escolhe a função pelo tipo (ou por `BuildDesc::entry`). `import` conta para o hot reload. Vértice que também vai para o GLES usa `SV_VulkanVertexID`.
 - Nenhum layout à mão: `vkshd::Layout` sai da reflexão. Recurso novo no shader = só o `bind("nome", ...)` novo.
 - Gravar sempre por `vkpipe::use(cmd, prog)...dispatch/draw` e checar o `Result`: ele aloca os sets, segura pool e programa no `keep` e recusa binding esquecido.
 - Shader object e pipeline têm a mesma interface de gravação; o estado de raster do shader object vem do `DrawState` e é todo setado no bind.

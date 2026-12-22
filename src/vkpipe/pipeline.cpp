@@ -95,6 +95,10 @@ namespace vkpipe
                                                          std::vector<std::pair<vk::ShaderStageFlagBits, vk::ShaderEXT>>{}, state);
         }
 
+        /** Whether a pipeline says what it renders into; compute renders into nothing. */
+        auto has_targets(const ComputeDesc&) -> bool { return true; }
+        auto has_targets(const GraphicsDesc& desc) -> bool { return !desc.colors.empty() || desc.depth != vk::Format::eUndefined; }
+
         /** The desc with every shader at its newest code; nullopt when none changed. */
         auto refreshed(const ComputeDesc& desc) -> Result<std::optional<ComputeDesc>>
         {
@@ -124,9 +128,8 @@ namespace vkpipe
     auto pipeline<K>::create(Desc desc) -> Result<vkl::ref_ptr<pipeline>>
     {
         if (!vkl::global::gpu) return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = "vkl::global::gpu is not initialized" } };
-        if constexpr (K == kind::graphics)
-            if (desc.colors.empty() && desc.depth == vk::Format::eUndefined)
-                return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = "a graphics pipeline needs .colors or .depth (the formats it renders into)" } };
+        if (!has_targets(desc))
+            return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = "a graphics pipeline needs .colors or .depth (the formats it renders into)" } };
         auto program = make(desc);
         if (!program) return std::unexpected{ std::move(program.error()) };
         return vkl::make_ref<pipeline>(Key{}, std::move(desc), std::move(*program));
@@ -134,7 +137,7 @@ namespace vkpipe
 
     template <kind K>
     pipeline<K>::pipeline(Key, Desc desc, vkl::ref_ptr<vkshd::detail::Program> program)
-        : mutex_{}
+        : mutex_{ "a pipeline" }
         , desc_{ std::move(desc) }
         , program_{ std::move(program) }
     {
@@ -150,14 +153,14 @@ namespace vkpipe
     template <kind K>
     auto pipeline<K>::program() const -> vkl::ref_ptr<vkshd::detail::Program>
     {
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         return program_;
     }
 
     template <kind K>
     auto pipeline<K>::label() const -> std::string
     {
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         return desc_.name;
     }
 
@@ -165,7 +168,7 @@ namespace vkpipe
     template <kind K>
     auto pipeline<K>::reload() -> Result<bool>
     {
-        const vkl::Lock lock{ mutex_ };
+        const owl::async::lock lock{ mutex_ };
         auto next = refreshed(desc_);
         if (!next) return std::unexpected{ std::move(next.error()) };
         if (!*next) return false;

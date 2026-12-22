@@ -2,6 +2,7 @@
 #include "error.hpp"
 #include "spirv.hpp"
 #include "tool.hpp"
+#include <concepts>
 #include <vkl/build.hpp>
 #include <vkl/file.hpp>
 #include <vkl/vk_config.hpp>
@@ -26,14 +27,24 @@
  *
  * The stage of GLSL and HLSL sources is in the file name (blur.frag.hlsl):
  * the compilers need it, and a folder can mix stages without a config file.
+ *
+ * Slang says it in the code: every function marked [shader("vertex")]... of a
+ * file goes into one .spv, so tri.slang holds a whole pipeline. A file that
+ * others import and that has no shader of its own starts with "module name;":
+ * folder builds skip it, and editing it rebuilds the files that import it.
  */
 namespace vkc
 {
     struct BuildDesc
     {
         std::filesystem::path output{};   ///< Folder for the .spv files; empty: "spv" next to each source
-        std::string entry = "main";       ///< Entry point (HLSL, Slang with a stage)
-        std::optional<Stage> stage{};     ///< Overrides the stage in the file name
+        /**
+         * The entry point. HLSL, and Slang with a stage: the function to compile.
+         * Slang without one compiles every [shader(...)] function of the file:
+         * here it only says which one vkshd::shader takes, when several have its stage.
+         */
+        std::string entry = "main";
+        std::optional<Stage> stage{};     ///< Overrides the stage in the file name; Slang doesn't need one
         std::optional<tool>  with{};      ///< Overrides the default compiler for the type
         bool debug_info = vkl::build::debug;   ///< -g: source lines in RenderDoc and Nsight
         bool validate   = true;                ///< spirv-val every result (ValidatorDesc below)
@@ -41,7 +52,8 @@ namespace vkc
         std::vector<std::filesystem::path> includes{};   ///< #include folders
         /**
          * Also write GLSL ES 3.20 for vkg (Android's GLES path), next to the .spv:
-         * blur.comp.glsl.gles. See vkc/gles.hpp.
+         * blur.comp.glsl.gles, and one per entry point for a Slang file with
+         * several: tri.slang.vertexMain.gles. See vkc/gles.hpp.
          */
         bool gles = false;
         bool gles_highp = true;   ///< Fragment precision of the GLES output (mediump: faster on Adreno, fp16)
@@ -51,6 +63,12 @@ namespace vkc
     [[nodiscard]] inline auto gles_of(const std::filesystem::path& spv) -> std::filesystem::path
     {
         return std::filesystem::path{ spv }.replace_extension(".gles");
+    }
+
+    /** The same for one entry point of a module with several: tri.slang.spv, "vertexMain" -> tri.slang.vertexMain.gles. */
+    [[nodiscard]] inline auto gles_of(const std::filesystem::path& spv, std::string_view entry) -> std::filesystem::path
+    {
+        return std::filesystem::path{ spv }.replace_extension("." + std::string{ entry } + ".gles");
     }
 
     /** One source after a build. */
@@ -176,10 +194,16 @@ namespace vkc
      * load<vk::ShaderModule>() for a module on vkl::global::gpu.
      */
     template <typename T = spirv::Words>
-    [[nodiscard]] auto load(const std::filesystem::path& spv, const BuildDesc& desc = {}) -> Result<typename loaded<T>::type>
+        requires std::same_as<typename loaded<T>::type, spirv::Words>
+    [[nodiscard]] auto load(const std::filesystem::path& spv, const BuildDesc& desc = {}) -> Result<spirv::Words>
     {
-        if constexpr (std::is_same_v<typename loaded<T>::type, spirv::Words>) return detail::load_words(spv, desc);
-        else return detail::load_module(spv, desc);
+        return detail::load_words(spv, desc);
+    }
+    template <typename T>
+        requires std::same_as<typename loaded<T>::type, vk::UniqueShaderModule>
+    [[nodiscard]] auto load(const std::filesystem::path& spv, const BuildDesc& desc = {}) -> Result<vk::UniqueShaderModule>
+    {
+        return detail::load_module(spv, desc);
     }
 
     // ───────────── one file of a known type ─────────────
@@ -199,7 +223,8 @@ namespace vkc
          * A new file with a starter that compiles: a compute shader doubling
          * a uint buffer at set 0, binding 0 (or a vertex/fragment pair, per
          * desc.stage). GLSL and HLSL get the stage in the name: "blur" ->
-         * blur.comp.glsl. SPIR-V is assembled by SPIRV-Tools, no compiler needed.
+         * blur.comp.glsl. Slang's vertex and fragment starters are the same
+         * file, with both: tri.slang. SPIR-V is assembled by SPIRV-Tools, no compiler needed.
          */
         [[nodiscard]] static auto create(std::string_view name, const vkl::file::Folder& where = vkl::file::pwd,
                                          const CreateDesc& desc = {}) -> Result<file>
