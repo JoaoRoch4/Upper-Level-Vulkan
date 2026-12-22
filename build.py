@@ -44,6 +44,7 @@ from typing import Final
 ROOT: Final[Path] = Path(__file__).resolve().parent
 MIN_GCC: Final[int] = 14     # first GCC with <print> and enough C++23
 MIN_CLANG: Final[int] = 18   # first clang whose libc++ has std::ranges::contains
+TERMUX_HOME: Final[Path] = Path("/data/data/com.termux/files/home")
 # Termux's clang targets API 24, whose headers hide what the phone's own libc has
 # (pthread_getname_np is API 26): build for the phone's Android 16 (the user,
 # 2026-12-22: "configura para o Android 36, que é o que eu tenho aqui")
@@ -291,6 +292,13 @@ def pick_toolchain(opts: Options) -> Toolchain:
         cc: str = opts.cxx.replace("clang++", "clang").replace("g++", "gcc")
         return Toolchain(cc=cc, cxx=opts.cxx)
     if opts.platform is Platform.TERMUX:
+        # The phone's own LLVM (~/llvm-23, the newest), as owl-stl's build.py: the plain clang++
+        # is Termux's 21 (the user, 2026-12-22: "Pro vkl ele voutou pro clang21")
+        own: list[tuple[int, Path]] = [(int(named[1]), cxx.parent) for cxx in TERMUX_HOME.glob("llvm-*/bin/clang++")
+                                       if (named := re.fullmatch(r"llvm-(\d+)", cxx.parent.parent.name))]
+        if own:
+            llvm: Path = max(own)[1]
+            return Toolchain(cc=str(llvm / "clang"), cxx=str(llvm / "clang++"))
         return Toolchain(cc="clang", cxx="clang++")
 
     def find_clang() -> Toolchain | None:
