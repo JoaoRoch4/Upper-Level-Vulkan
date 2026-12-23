@@ -14,5 +14,5 @@ target_compile_definitions(vkl_example_qml_cube PRIVATE
     VKL_CUBE_SOURCES="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
     VKL_CUBE_GLES="${CMAKE_CURRENT_BINARY_DIR}/gles")
 
-add_test(NAME qml_cube COMMAND vkl_example_qml_cube --frames 60)
+add_test(NAME qml_cube COMMAND vkl_example_qml_cube --check)
 set_tests_properties(qml_cube PROPERTIES TIMEOUT 60 LABELS window)

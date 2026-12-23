@@ -9,6 +9,8 @@ Window {
     color: "#131313"
     title: qsTr("A cube on OpenGL ES")
 
+    property bool moving: true   // the test holds it still
+
     GlesCube {
         id: cube
         anchors {
@@ -21,9 +23,17 @@ Window {
         NumberAnimation on angle {
             from: 0
             to: 360
-            duration: 4000
+            duration: 8000
             loops: Animation.Infinite
-            running: window.visible
+            running: window.visible && window.moving
+        }
+
+        NumberAnimation on lightAngle {
+            from: 360
+            to: 0
+            duration: 4000   // two rounds for each turn of the cube: it meets other faces
+            loops: Animation.Infinite
+            running: window.visible && window.moving
         }
     }
 

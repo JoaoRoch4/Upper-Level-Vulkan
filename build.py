@@ -17,6 +17,7 @@ Examples:
     python build.py --meta               # regenerate include/vkl/meta_generated.hpp from the AST
     python build.py --setup-vcpkg        # clone + bootstrap vcpkg
     python build.py --reflect            # + the reflect-cpp example, from vcpkg
+    python build.py --qml <Qt folder>    # + the Qt Quick example: a lit cube on GLES
 
 Each build leaves its .a files in libs/<build>/, e.g. libs/clang-debug/ (the user,
 2026-12-22: "Faz ele deixar o resultado em uma pasta libs").
