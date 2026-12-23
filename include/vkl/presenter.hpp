@@ -14,6 +14,7 @@ namespace vkl
         vk::Extent2D     extent{};                         ///< Window size in physical pixels
         vke::PresentMode mode{ vke::PresentMode::Mailbox };
         std::uint32_t    frames_in_flight = 2;
+        bool             encoded{ false };                 ///< The shaders write sRGB bytes themselves: an UNORM swapchain
     };
 
     /**

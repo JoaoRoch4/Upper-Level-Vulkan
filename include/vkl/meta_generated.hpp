@@ -262,6 +262,7 @@ namespace vkl::meta
             Field{ "extent", &vkl::PresenterDesc::extent, "vk::Extent2D", "{}", "Window size in physical pixels" },
             Field{ "mode", &vkl::PresenterDesc::mode, "vke::PresentMode", "{ vke::PresentMode::Mailbox }", "" },
             Field{ "frames_in_flight", &vkl::PresenterDesc::frames_in_flight, "std::uint32_t", "2", "" },
+            Field{ "encoded", &vkl::PresenterDesc::encoded, "bool", "{ false }", "The shaders write sRGB bytes themselves: an UNORM swapchain" },
         },
     };
 
@@ -295,6 +296,7 @@ namespace vkl::meta
             Field{ "surface", &vkl::SwapchainDesc::surface, "vk::SurfaceKHR", "{}", "Not owned (Qt/SDL); must outlive the swapchain" },
             Field{ "extent", &vkl::SwapchainDesc::extent, "vk::Extent2D", "{}", "Window size in physical pixels" },
             Field{ "mode", &vkl::SwapchainDesc::mode, "vke::PresentMode", "{ vke::PresentMode::Fifo }", "Falls back to Fifo when the surface lacks it" },
+            Field{ "encoded", &vkl::SwapchainDesc::encoded, "bool", "{ false }", "The shaders write sRGB bytes themselves: an UNORM swapchain" },
         },
     };
 

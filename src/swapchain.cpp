@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <span>
 
 namespace
 {
@@ -28,17 +29,32 @@ namespace
     }
 
     /**
-     * BGRA8 sRGB is what Wayland compositors scan out natively;
-     * otherwise take the first offered.
+     * BGRA8 is what Wayland compositors scan out natively, RGBA8 what the
+     * others have; otherwise take the first offered. sRGB formats encode what
+     * a shader writes; UNORM ones are for shaders that write encoded colors.
      */
-    auto pick_format(const std::vector<vk::SurfaceFormatKHR>& formats) -> vk::SurfaceFormatKHR
+    constexpr auto pick_format(std::span<const vk::SurfaceFormatKHR> formats, bool encoded) -> vk::SurfaceFormatKHR
     {
-        const auto it = std::ranges::find_if(formats, [](const vk::SurfaceFormatKHR& f) {
-            return f.format == vk::Format::eB8G8R8A8Srgb
-                && f.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear;
-        });
-        return it != formats.end() ? *it : formats.front();
+        constexpr std::array linear_out{ vk::Format::eB8G8R8A8Srgb, vk::Format::eR8G8B8A8Srgb };
+        constexpr std::array encoded_out{ vk::Format::eB8G8R8A8Unorm, vk::Format::eR8G8B8A8Unorm };
+        for (const vk::Format wanted : encoded ? encoded_out : linear_out)
+        {
+            for (const vk::SurfaceFormatKHR& f : formats)
+            {
+                if (f.format == wanted && f.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear) return f;
+            }
+        }
+        return formats.front();
     }
+
+    static_assert([] {
+        // SurfaceFormatKHR has no setters: both offered, in the order a driver may list them.
+        std::array<vk::SurfaceFormatKHR, 2> offered{};
+        offered[0].format = vk::Format::eB8G8R8A8Unorm;
+        offered[1].format = vk::Format::eB8G8R8A8Srgb;
+        return pick_format(offered, false).format == vk::Format::eB8G8R8A8Srgb
+            && pick_format(offered, true).format == vk::Format::eB8G8R8A8Unorm;
+    }());
 
     /** Requested mode if available; FIFO is the only one the spec guarantees. */
     auto pick_mode(const std::vector<Mode>& modes, vke::PresentMode wanted) -> Mode
@@ -108,6 +124,7 @@ namespace vkl
         : ctx_{ std::move(ctx) }
         , surface_{ desc.surface }
         , mode_{ desc.mode }
+        , encoded_{ desc.encoded }
         , swapchain_{}
         , format_{ vk::Format::eUndefined }
         , present_mode_{ Mode::eFifo }
@@ -170,7 +187,7 @@ namespace vkl
         auto [mode_result, modes] = gpu.getSurfacePresentModesKHR(surface_);
         if (failed(mode_result)) return detail::fail(mode_result, "vkGetPhysicalDeviceSurfacePresentModesKHR");
 
-        const vk::SurfaceFormatKHR format = pick_format(formats);
+        const vk::SurfaceFormatKHR format = pick_format(formats, encoded_);
         const vk::PresentModeKHR   mode   = pick_mode(modes, mode_);
         const vk::Extent2D         extent = pick_extent(caps, requested);
         if (extent.width == 0U || extent.height == 0U)   // minimized: caller retries on the next resize

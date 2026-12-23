@@ -26,7 +26,7 @@ namespace vkl
     {
         auto self = make_ref<Presenter>(Key{}, ctx, desc.surface);
 
-        auto swap = Swapchain::create(ctx, { .surface = desc.surface, .extent = desc.extent, .mode = desc.mode });
+        auto swap = Swapchain::create(ctx, { .surface = desc.surface, .extent = desc.extent, .mode = desc.mode, .encoded = desc.encoded });
         if (!swap) return std::unexpected{ swap.error() };
         self->swap_      = std::move(*swap);
         self->requested_ = desc.extent;

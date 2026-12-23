@@ -30,6 +30,7 @@ namespace vkl
         vk::SurfaceKHR   surface{};                       ///< Not owned (Qt/SDL); must outlive the swapchain
         vk::Extent2D     extent{};                        ///< Window size in physical pixels
         vke::PresentMode mode{ vke::PresentMode::Fifo };   ///< Falls back to Fifo when the surface lacks it
+        bool             encoded{ false };                ///< The shaders write sRGB bytes themselves: an UNORM swapchain
     };
 
     class Swapchain final : public RefCounted<Swapchain>
@@ -66,6 +67,7 @@ namespace vkl
         ref_ptr<GpuContext>              ctx_;             // first: device outlives every handle below
         vk::SurfaceKHR                   surface_;
         vke::PresentMode                 mode_;
+        bool                             encoded_;         ///< Asked for UNORM: what the shaders write is shown as is
         vk::UniqueSwapchainKHR           swapchain_;
         vk::Format                       format_;
         vk::PresentModeKHR               present_mode_;
