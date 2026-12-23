@@ -2,35 +2,40 @@
 // scene graph's own (no texture in between). Runs on Qt's render thread, in
 // Qt's context; only updatePaintNode() sees the item, with the GUI waiting.
 #include "gles_cube.hpp"
-#include "rock.hpp"
+#include "pictures.hpp"
+#include "scene.hpp"
 
 #include <vkg/vkg.hpp>
 
 #include <QMatrix4x4>
 #include <QOpenGLContext>
-#include <QQuaternion>
 #include <QQuickWindow>
 #include <QSGRenderNode>
-#include <QVector3D>
-#include <QtMath>
 #include <algorithm>
-#include <array>
 #include <bit>
-#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
-#include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace
 {
     using Pipeline = vkg::pipeline<vkg::kind::graphics>;
 
+    /** The rock's maps on the GPU. */
+    struct Rock
+    {
+        vkg::Texture color;
+        vkg::Texture normal;
+        vkg::Texture arm;
+    };
+
     /** The GL objects: they live as long as the context. */
-    struct Scene
+    struct Stage
     {
         Pipeline room;
         Pipeline cube;
@@ -38,56 +43,13 @@ namespace
         Rock     rock;
     };
 
-    // The shaders' push constants, byte for byte. Matrices column by column, as GLSL and QMatrix4x4 store them
-    using Matrix = std::array<float, 16>;
-    using Vector = std::array<float, 4>;
-
-    struct RoomPush
-    {
-        Matrix clip_from_picture;
-        Vector eye;    // in the room; last: the item's opacity
-        Vector lamp;   // in the room
-        Vector cube;   // a quaternion: x, y, z, w
-        Vector picture;
-    };
-
-    struct CubePush
-    {
-        Matrix clip_from_cube;
-        Vector lamp;   // in the cube's space; last: the item's opacity
-        Vector eye;
-        Vector up;
-    };
-
-    struct LampPush
-    {
-        Matrix clip_from_view;
-        Vector lamp;   // in view space; last: the glow's radius
-        Vector glow;
-    };
-    static_assert(sizeof(RoomPush) == 128 && std::is_trivially_copyable_v<RoomPush>);
-    static_assert(sizeof(CubePush) == 112 && std::is_trivially_copyable_v<CubePush>);
-    static_assert(sizeof(LampPush) == 96 && std::is_trivially_copyable_v<LampPush>);
-
     /** What the item hands over for one frame. */
     struct Frame
     {
         QSizeF size;         // the item's
         QSize  framebuffer;  // the window's, in pixels
-        float  angle       = 0;
-        float  light_angle = 0;
+        Pose   pose;
     };
-
-    // The room's space: the cube's center is the origin, x right, y up, z out of the wall. View space is the
-    // same with the room tipped forward, because the viewer looks at it from a little above. The cube goes
-    // from -1 to 1: a corner is 1.73 from its center.
-    constexpr float eye_distance = 13.5F;
-    constexpr float eye_above    = 14.0F;   // degrees
-    constexpr float lens_angle   = 32.0F;   // degrees, from one border of the picture to the other
-    const QVector3D towards_sky  = QVector3D{ -0.4F, 1.0F, 0.5F }.normalized();
-    const QVector3D orbit_center{ 0.0F, 2.3F, 0.6F };   // high: the shadow reaches the floor, and the lamp passes over the cube
-    constexpr float lamp_orbit   = 3.0F;
-    constexpr float glow_radius  = 0.75F;   // with the orbit, it stays inside the picture
 
     /** The context is Qt's, so Qt names its functions. */
     auto proc(const char* name) -> vkg::Proc
@@ -107,41 +69,50 @@ namespace
         return Pipeline::create({ .vertex = std::move(*vertex), .fragment = std::move(*fragment), .state = state, .name = name });
     }
 
-    [[nodiscard]] auto make_scene() -> vkg::Result<Scene>
+    [[nodiscard]] auto texture(const Pyramid& pyramid) -> vkg::Result<vkg::Texture>
+    {
+        std::vector<vkg::Level> levels;
+        levels.reserve(pyramid.size());
+        for (const Picture& picture : pyramid)
+            levels.push_back({ .width = picture.width, .height = picture.height, .bytes = std::as_bytes(std::span{ picture.texels }) });
+        return vkg::Texture::create({ .width = pyramid.front().width, .height = pyramid.front().height, .levels = levels });
+    }
+
+    [[nodiscard]] auto make_rock() -> vkg::Result<Rock>
+    {
+        const auto pictures = Pictures::load();
+        if (!pictures) return std::unexpected{ vkg::Error{ .kind = vkg::ErrorKind::Io, .message = pictures.error() } };
+        auto color = texture(pictures->color);
+        if (!color) return std::unexpected{ std::move(color.error()) };
+        auto normal = texture(pictures->normal);
+        if (!normal) return std::unexpected{ std::move(normal.error()) };
+        auto arm = texture(pictures->arm);
+        if (!arm) return std::unexpected{ std::move(arm.error()) };
+        return Rock{ .color = std::move(*color), .normal = std::move(*normal), .arm = std::move(*arm) };
+    }
+
+    [[nodiscard]] auto make_stage() -> vkg::Result<Stage>
     {
         if (auto loaded = vkg::init(&proc); !loaded) return std::unexpected{ std::move(loaded.error()) };
 
-        // No depth buffer: Qt Quick keeps its own there and asks nodes not to write to it. The order does
-        // the job: the room is behind everything, and a cube without its back faces never covers itself.
+        // No depth buffer: Qt Quick keeps its own there and asks nodes not to write to it. Scene's order does the job
         auto room = make_pipeline("room", { .blend = true });
         if (!room) return std::unexpected{ std::move(room.error()) };
         auto cube = make_pipeline("cube", { .cull = vkg::Cull::back, .blend = true });
         if (!cube) return std::unexpected{ std::move(cube.error()) };
         auto lamp = make_pipeline("lamp", { .blend = true });
         if (!lamp) return std::unexpected{ std::move(lamp.error()) };
-        auto rock = Rock::load();
+        auto rock = make_rock();
         if (!rock) return std::unexpected{ std::move(rock.error()) };
-        return Scene{ .room = std::move(*room), .cube = std::move(*cube), .lamp = std::move(*lamp), .rock = std::move(*rock) };
+        return Stage{ .room = std::move(*room), .cube = std::move(*cube), .lamp = std::move(*lamp), .rock = std::move(*rock) };
     }
 
-    [[nodiscard]] auto pushed(const QMatrix4x4& matrix) -> Matrix
-    {
-        Matrix columns{};
-        std::ranges::copy_n(matrix.constData(), 16, columns.begin());
-        return columns;
-    }
-
-    [[nodiscard]] auto pushed(const QVector3D& xyz, float w) -> Vector { return { xyz.x(), xyz.y(), xyz.z(), w }; }
-
-    /** The square of the item that the picture takes, -1..1 in its own units. */
-    [[nodiscard]] auto picture_side(const QSizeF& size) -> float { return static_cast<float>(std::min(size.width(), size.height())); }
-
-    /** From the picture (x and y in -1..1, y up, before the division by w) to the clip space the shaders write. */
+    /** From the picture (see compose()) to the clip space the shaders write, through Qt's own matrices. */
     [[nodiscard]] auto clip_from_picture(const QSizeF& size, const QMatrix4x4& qt_clip_from_item) -> QMatrix4x4
     {
         const auto width  = static_cast<float>(size.width());
         const auto height = static_cast<float>(size.height());
-        const float side   = picture_side(size);
+        const float side   = std::min(width, height);
 
         // In the item's coordinates: centered, y down, as large as fits. The offsets multiply w (last column)
         const QMatrix4x4 item_from_picture{ side / 2, 0,         0, width / 2,
@@ -156,24 +127,6 @@ namespace
         return vulkan_from_gl * qt_clip_from_item * item_from_picture;
     }
 
-    [[nodiscard]] auto picture_from_view() -> QMatrix4x4
-    {
-        QMatrix4x4 lens;
-        lens.perspective(lens_angle, 1.0F, 1.0F, 30.0F);
-        lens.translate(0.0F, 0.0F, -eye_distance);
-        return lens;
-    }
-
-    /** The lamp's place in the room: a circle above the cube, higher behind it than in front. */
-    [[nodiscard]] auto lamp_at(float degrees) -> QVector3D
-    {
-        QMatrix4x4 orbit;
-        orbit.translate(orbit_center);
-        orbit.rotate(5.0F, 1.0F, 0.0F, 0.0F);
-        orbit.rotate(-degrees, 0.0F, 1.0F, 0.0F);   // 0: right, 90: in front, 270: behind
-        return orbit.map(QVector3D{ lamp_orbit, 0.0F, 0.0F });
-    }
-
     class CubeNode final : public QSGRenderNode
     {
     public:
@@ -185,8 +138,8 @@ namespace
 
         void render(const RenderState* state) override
         {
-            if (!scene_ && !failed_) start();
-            if (!scene_ || frame_.size.isEmpty()) return;
+            if (!stage_ && !failed_) start();
+            if (!stage_ || frame_.size.isEmpty()) return;
 
             // Qt leaves its own state behind; the clip of an ancestor (clip: true) comes as a scissor
             const QRect clip = state->scissorRect();
@@ -194,58 +147,17 @@ namespace
             (state->scissorEnabled() ? glEnable : glDisable)(GL_SCISSOR_TEST);
             glDisable(GL_STENCIL_TEST);
 
-            const auto       opacity   = static_cast<float>(inheritedOpacity());
-            const QMatrix4x4 clip_picture = clip_from_picture(frame_.size, *state->projectionMatrix() * *matrix());
-            const QMatrix4x4 clip_view    = clip_picture * picture_from_view();
-            const auto       tipped       = QQuaternion::fromAxisAndAngle(1.0F, 0.0F, 0.0F, eye_above);   // the view's room
-            const QVector3D  eye          = tipped.conjugated().rotatedVector({ 0.0F, 0.0F, eye_distance });
-            const QVector3D  lamp         = lamp_at(frame_.light_angle);
-            const QVector3D  lamp_seen    = tipped.rotatedVector(lamp);
-
-            // The cube leans, then turns around an axis that leans too
-            const QQuaternion turned = QQuaternion::fromAxisAndAngle(1.0F, 0.0F, 0.0F, 10.0F)
-                                     * QQuaternion::fromAxisAndAngle(QVector3D{ 0.35F, 1.0F, 0.2F }, frame_.angle);
-            // Its lighting happens in its own space, where its normals never change: lamp and eye go there
-            // instead. A rotation is undone by its conjugate.
-            const QQuaternion cube_from_room = turned.conjugated();
-            QMatrix4x4        clip_cube      = clip_view;
-            clip_cube.rotate(tipped * turned);
-
-            // The glow only adds light, so it can be split: a part under the cube, the rest over it. The
-            // share follows the depth, and the lamp goes behind the cube without a jump (and without a
-            // depth buffer).
-            const float in_front = std::clamp(lamp_seen.z() + 0.5F, 0.0F, 1.0F);
-            const auto  glow     = [&](float share)
-            {
-                return draw(scene_->lamp, 6, LampPush{ .clip_from_view = pushed(clip_view),
-                                                           .lamp           = pushed(lamp_seen, glow_radius),
-                                                           .glow           = { share * opacity } });
-            };
-            const auto room = [&]
-            {
-                const float side = picture_side(frame_.size);
-                return draw(scene_->room, 6, RoomPush{ .clip_from_picture = pushed(clip_picture),
-                                                           .eye     = pushed(eye, opacity),
-                                                           .lamp    = pushed(lamp, 0),
-                                                           .cube    = pushed(cube_from_room.vector(), cube_from_room.scalar()),
-                                                           .picture = { static_cast<float>(frame_.size.width()) / side,
-                                                                        static_cast<float>(frame_.size.height()) / side,
-                                                                        std::tan(qDegreesToRadians(lens_angle / 2)) } });
-            };
-            const auto cube = [&]
-            {
-                return draw(scene_->cube, 36, CubePush{ .clip_from_cube = pushed(clip_cube),
-                                                            .lamp = pushed(cube_from_room.rotatedVector(lamp), opacity),
-                                                            .eye  = pushed(cube_from_room.rotatedVector(eye), 0),
-                                                            .up   = pushed(cube_from_room.rotatedVector(towards_sky), 0) }, &scene_->rock);
-            };
-            // Back to front, which here is always this order
-            const auto drawn = room().and_then([&] { return glow(1 - in_front); }).and_then(cube).and_then([&] { return glow(in_front); });
+            const Scene scene = compose(frame_.size, clip_from_picture(frame_.size, *state->projectionMatrix() * *matrix()),
+                                        frame_.pose, static_cast<float>(inheritedOpacity()));
+            const auto  drawn = draw(stage_->room, 6, scene.room)
+                                   .and_then([&] { return draw(stage_->lamp, 6, scene.glow_under); })
+                                   .and_then([&] { return draw(stage_->cube, 36, scene.cube, &stage_->rock); })
+                                   .and_then([&] { return draw(stage_->lamp, 6, scene.glow_over); });
             if (!drawn) fail(drawn.error());
         }
 
         /** The context is going away (or the node is): GL objects go with it. */
-        void releaseResources() override { scene_.reset(); }
+        void releaseResources() override { stage_.reset(); }
 
         [[nodiscard]] auto changedStates() const -> StateFlags override
         {
@@ -268,9 +180,9 @@ namespace
 
         void start()
         {
-            auto made = make_scene();
+            auto made = make_stage();
             if (!made) return fail(made.error());
-            scene_.emplace(std::move(*made));
+            stage_.emplace(std::move(*made));
             // GLES's own function: GLubyte is an unsigned char, the text is ASCII
             driver_ = QString::fromLatin1(std::bit_cast<const char*>(glGetString(GL_VERSION)));
         }
@@ -278,14 +190,14 @@ namespace
         void fail(const vkg::Error& error)
         {
             failed_ = true;
-            scene_.reset();
+            stage_.reset();
             driver_ = QString::fromStdString(error.report());
         }
 
-        std::optional<Scene>     scene_;
-        QString                  driver_;
-        Frame                    frame_;
-        bool                     failed_ = false;
+        std::optional<Stage> stage_;
+        QString              driver_;
+        Frame                frame_;
+        bool                 failed_ = false;
     };
 }
 
@@ -330,8 +242,7 @@ auto GlesCube::updatePaintNode(QSGNode* old, UpdatePaintNodeData* /*data*/) -> Q
 
     node->set({ .size        = size(),
                 .framebuffer = (QSizeF{ window()->size() } * window()->effectiveDevicePixelRatio()).toSize(),
-                .angle       = static_cast<float>(angle_),
-                .light_angle = static_cast<float>(light_angle_) });
+                .pose        = { .angle = static_cast<float>(angle_), .light_angle = static_cast<float>(light_angle_) } });
     node->markDirty(QSGNode::DirtyMaterial);
 
     // This is the render thread: the item's own hears about it later
