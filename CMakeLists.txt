@@ -15,8 +15,9 @@ else()
     set(vkl_bench_default ${VKL_BUILD_TESTS})
 endif()
 option(VKL_BUILD_BENCH "Build the SDL3 + ImGui test bench (needs Wayland)" ${vkl_bench_default})
-# Qt is found only by that example, never by the libraries: off unless asked for (build.py --qml)
-option(VKL_BUILD_QML "Build the Qt Quick example: a cube on GLES in a QML window (needs Qt 6)" OFF)
+# Qt is found only for these two, never by the other libraries: off unless asked for (build.py --qml)
+option(VKL_BUILD_QML "Build the Qt Quick examples: a cube on GLES and on Vulkan in a QML window (needs Qt 6)" OFF)
+option(VKL_VKQT "vkqt: the vkl inside Qt Quick and QVulkanWindow (libvkqt.a, needs Qt 6)" ${VKL_BUILD_QML})
 option(VKL_REFLECT "Readable introspection example with reflect-cpp (from vcpkg)" OFF)
 # vkc: shader files and compilers. Heavy to build (SPIRV-Tools), and Android never runs Vulkan here
 if(ANDROID)
@@ -253,6 +254,23 @@ if(VKL_VKC)
     set_source_files_properties(${spirv_reflect_SOURCE_DIR}/spirv_reflect.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
+# ── libvkqt.a: the vkl inside Qt, the one part that sees it (the user, 2026-12-23: "um wrapper pro QT") ──
+if(VKL_VKQT)
+    if(ANDROID OR NOT VKL_VKC)
+        message(FATAL_ERROR "VKL_VKQT needs VKL_VKC, and a desktop: on Android Qt Quick stays on OpenGL ES (vkg)")
+    endif()
+    find_package(Qt6 6.7 REQUIRED COMPONENTS Quick)   # 6.7: QVulkanWindow::setEnabledFeaturesModifier with Vulkan 1.1+ features
+    set(VKL_VKQT_SOURCES src/vkqt/frame.cpp src/vkqt/instance.cpp src/vkqt/picture_node.cpp src/vkqt/quick.cpp src/vkqt/window.cpp)
+    # The headers are listed for moc: it only looks at files it is given
+    add_library(vkqt STATIC ${VKL_VKQT_SOURCES} include/vkqt/quick.hpp include/vkqt/window.hpp src/vkqt/picture_node.hpp)
+    add_library(vkl::vkqt ALIAS vkqt)
+    set_target_properties(vkqt PROPERTIES AUTOMOC ON)
+    target_link_libraries(vkqt PUBLIC vkc Qt6::Quick)
+    qt_extract_metatypes(vkqt)   # an app's QML type made from vkqt::Item: its registration looks the base up here
+    # Ours only: moc's output doesn't follow these warnings
+    set_source_files_properties(${VKL_VKQT_SOURCES} PROPERTIES COMPILE_OPTIONS "${VKL_WARNINGS}")
+endif()
+
 # ── install: lib/libvkl.a + every header a consumer's #include reaches ──
 include(GNUInstallDirs)
 install(TARGETS vkl ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
@@ -272,6 +290,10 @@ endif()
 if(VKL_VKC)
     install(TARGETS vkc ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(DIRECTORY include/vkc include/vkshd include/vkpipe DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
+if(VKL_VKQT)
+    install(TARGETS vkqt ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY include/vkqt DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()
 install(DIRECTORY ${vulkan_headers_SOURCE_DIR}/include/vulkan ${vulkan_headers_SOURCE_DIR}/include/vk_video
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
