@@ -7,7 +7,7 @@ Window {
     height: 420
     visible: true
     color: "#131313"
-    title: qsTr("A cube and its shadow on OpenGL ES")
+    title: qsTr("A rock cube and its shadow on OpenGL ES")
 
     property bool moving: true   // the test holds it still
 

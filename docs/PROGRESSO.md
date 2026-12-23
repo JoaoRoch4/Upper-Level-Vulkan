@@ -116,13 +116,17 @@ O usuário: "Usa o clang 23 com as flags", "Incluse adiciona no codigo os atribu
 
 ## Um cubo no Qt Quick (2026-12-23)
 
-O usuário: "janela em QML mostrando um cubo girando pelo GLEs", "Eu quero um no Qt Click", "colocar agora um efeito de iluminação no cubo", "põe um chão e uma parede branca para poder ver as sombras projetadas".
+O usuário: "janela em QML mostrando um cubo girando pelo GLEs", "Eu quero um no Qt Click", "colocar agora um efeito de iluminação no cubo", "põe um chão e uma parede branca para poder ver as sombras projetadas", "Poe essa textura" (a `dark_rock_02` da Poly Haven), "E faz pbr".
 
 ![cubo](qml-cube.png)
 
 - `vkl_example_qml_cube` (`build.py --qml`): `Main.qml` → `GlesCube` (`QQuickItem`) → `QSGRenderNode` → vkg, no contexto GLES 3.2 do próprio Qt.
-- Luz por pixel: uma lâmpada quente que gira em volta (difusa, reflexo Blinn-Phong, Fresnel, queda com o quadrado da distância), um céu frio por cima e a borda arredondada só na normal. A conta é em cor linear.
+- Luz por pixel: uma lâmpada quente que gira em volta (queda com o quadrado da distância), um céu frio por cima e a borda arredondada só na normal. A conta é em cor linear.
+- A pedra é PBR: GGX, Smith e Schlick para a lâmpada, e o ajuste do Karis para o reflexo da sala. A parte fosca fica com o que o reflexo não mandou ao olho: numa conta à parte ("forno branco"), uma superfície branca devolve no máximo 1,05 do que recebeu, em qualquer ângulo e aspereza; com o `1 - F(h·v)` de costume, chegava a 1,28.
+- As três imagens (1K) têm os mipmaps feitos na CPU e carregam em 164 ms em Debug, no container. A oclusão só escurece a luz da sala; a da lâmpada já tem a normal.
+- O relevo do mapa some numa face vista quase de lado: um relevo de verdade esconderia o lado de trás, e o mapa o mostrava, em tracinhos escuros. Achado percorrendo as 360 poses.
+- O ffmpeg 6.1 lê o EXR de aspereza (um canal, DWAA) como zero, um espelho perfeito; a OpenEXR lê de 0,70 a 0,98.
 - Chão e parede num retângulo só, do tamanho do item: o fragment shader acha onde o olhar bate e pergunta quanto da lâmpada o cubo deixa ver (16 pontos dela, contra a caixa do cubo). Sem mapa de sombras nem textura: com um cubo só, a conta é direta. Com muitos objetos, seria a hora do mapa.
 - As 16 bordas apareciam como listras na parede: o padrão gira em cada pixel. Longe do cubo, um teste contra a esfera em volta dele evita os 16 caminhos.
-- Conferido no llvmpipe (Xvfb), por EGL e por GLX, em Debug e Release: opacidade, `clip`, rotação e escala do item. O teste falha com a lâmpada apagada no shader e com a sombra desligada.
+- Conferido no llvmpipe (Xvfb), por EGL e por GLX, em Debug e Release: opacidade, `clip`, rotação e escala do item. O teste falha com a lâmpada apagada no shader, com a sombra desligada, sem a cor da pedra e sem o mapa de normais.
 - **Sem teste:** Adreno 610 e a RTX 3060. **Limite:** `layer.enabled` sai errado, porque o vkg usa o viewport da janela.
