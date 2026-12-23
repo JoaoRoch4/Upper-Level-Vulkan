@@ -1,6 +1,6 @@
 # Progresso da vkl
 
-Estado em 2026-12-22. Uma etapa por commit: `git log` conta a história; `git show <hash>` mostra só aquela mudança.
+Estado em 2026-12-23. Uma etapa por commit: `git log` conta a história; `git show <hash>` mostra só aquela mudança.
 
 ![bench](bench.png)
 
@@ -113,3 +113,16 @@ O usuário: "Usa o clang 23 com as flags", "Incluse adiciona no codigo os atribu
 
 - Adreno 610 (celular) expõe só Vulkan 1.1; a vkl pede 1.3. No Termux ela compila, mas o headless pode cair em "no suitable GPU".
 - Android nunca usa Vulkan no player (vídeo do MediaCodec só por `ExternalOES` em GL).
+
+## Um cubo no Qt Quick (2026-12-23)
+
+O usuário: "janela em QML mostrando um cubo girando pelo GLEs", "Eu quero um no Qt Click", "colocar agora um efeito de iluminação no cubo", "põe um chão e uma parede branca para poder ver as sombras projetadas".
+
+![cubo](qml-cube.png)
+
+- `vkl_example_qml_cube` (`build.py --qml`): `Main.qml` → `GlesCube` (`QQuickItem`) → `QSGRenderNode` → vkg, no contexto GLES 3.2 do próprio Qt.
+- Luz por pixel: uma lâmpada quente que gira em volta (difusa, reflexo Blinn-Phong, Fresnel, queda com o quadrado da distância), um céu frio por cima e a borda arredondada só na normal. A conta é em cor linear.
+- Chão e parede num retângulo só, do tamanho do item: o fragment shader acha onde o olhar bate e pergunta quanto da lâmpada o cubo deixa ver (16 pontos dela, contra a caixa do cubo). Sem mapa de sombras nem textura: com um cubo só, a conta é direta. Com muitos objetos, seria a hora do mapa.
+- As 16 bordas apareciam como listras na parede: o padrão gira em cada pixel. Longe do cubo, um teste contra a esfera em volta dele evita os 16 caminhos.
+- Conferido no llvmpipe (Xvfb), por EGL e por GLX, em Debug e Release: opacidade, `clip`, rotação e escala do item. O teste falha com a lâmpada apagada no shader e com a sombra desligada.
+- **Sem teste:** Adreno 610 e a RTX 3060. **Limite:** `layer.enabled` sai errado, porque o vkg usa o viewport da janela.
