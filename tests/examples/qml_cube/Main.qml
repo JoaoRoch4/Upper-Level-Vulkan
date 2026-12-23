@@ -3,11 +3,11 @@ import VklCube
 
 Window {
     id: window
-    width: 360
+    width: 480
     height: 420
     visible: true
     color: "#131313"
-    title: qsTr("A cube on OpenGL ES")
+    title: qsTr("A cube and its shadow on OpenGL ES")
 
     property bool moving: true   // the test holds it still
 

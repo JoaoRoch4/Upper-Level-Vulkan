@@ -17,9 +17,9 @@ layout(location = 3) flat in vec3 along_u;
 layout(location = 4) flat in vec3 color;
 layout(location = 0) out vec4 pixel;
 
-const vec3  lamp_color   = vec3(1.0, 0.82, 0.58) * 5.0; // warm; 5: bright enough at one or two units
+const vec3  lamp_color   = vec3(1.0, 0.90, 0.76) * 34.0; // warm; 34: enough to make a wall 5 units away look white
 const vec3  sky_color    = vec3(0.24, 0.30, 0.46);      // cool, from above
-const vec3  ground_color = vec3(0.04, 0.035, 0.05);     // almost nothing comes from below
+const vec3  ground_color = vec3(0.09, 0.08, 0.08);      // what the floor sends back
 const float shine      = 48.0;                          // higher: a smaller, sharper reflection
 const float bevel      = 0.09;                          // how much of the face its rounded border takes
 

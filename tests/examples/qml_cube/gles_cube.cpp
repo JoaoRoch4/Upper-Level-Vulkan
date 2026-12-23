@@ -7,12 +7,15 @@
 
 #include <QMatrix4x4>
 #include <QOpenGLContext>
+#include <QQuaternion>
 #include <QQuickWindow>
 #include <QSGRenderNode>
 #include <QVector3D>
+#include <QtMath>
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -27,6 +30,7 @@ namespace
 
     struct Pipelines
     {
+        Pipeline room;
         Pipeline cube;
         Pipeline lamp;
     };
@@ -34,6 +38,15 @@ namespace
     // The shaders' push constants, byte for byte. Matrices column by column, as GLSL and QMatrix4x4 store them
     using Matrix = std::array<float, 16>;
     using Vector = std::array<float, 4>;
+
+    struct RoomPush
+    {
+        Matrix clip_from_picture;
+        Vector eye;    // in the room; last: the item's opacity
+        Vector lamp;   // in the room
+        Vector cube;   // a quaternion: x, y, z, w
+        Vector picture;
+    };
 
     struct CubePush
     {
@@ -49,6 +62,7 @@ namespace
         Vector lamp;   // in view space; last: the glow's radius
         Vector glow;
     };
+    static_assert(sizeof(RoomPush) == 128 && std::is_trivially_copyable_v<RoomPush>);
     static_assert(sizeof(CubePush) == 112 && std::is_trivially_copyable_v<CubePush>);
     static_assert(sizeof(LampPush) == 96 && std::is_trivially_copyable_v<LampPush>);
 
@@ -61,11 +75,16 @@ namespace
         float  light_angle = 0;
     };
 
-    // View space: the cube's center is the origin, x right, y up, z towards the viewer
-    constexpr float eye_distance = 10.0F;
+    // The room's space: the cube's center is the origin, x right, y up, z out of the wall. View space is the
+    // same with the room tipped forward, because the viewer looks at it from a little above. The cube goes
+    // from -1 to 1: a corner is 1.73 from its center.
+    constexpr float eye_distance = 13.5F;
+    constexpr float eye_above    = 14.0F;   // degrees
+    constexpr float lens_angle   = 32.0F;   // degrees, from one border of the picture to the other
     const QVector3D towards_sky  = QVector3D{ -0.4F, 1.0F, 0.5F }.normalized();
-    constexpr float lamp_orbit   = 2.2F;    // a corner of the cube is 1.73 from the center
-    constexpr float glow_radius  = 0.55F;   // with the orbit, it stays inside the picture
+    const QVector3D orbit_center{ 0.0F, 2.3F, 0.6F };   // high: the shadow reaches the floor, and the lamp passes over the cube
+    constexpr float lamp_orbit   = 3.0F;
+    constexpr float glow_radius  = 0.75F;   // with the orbit, it stays inside the picture
 
     /** The context is Qt's, so Qt names its functions. */
     auto proc(const char* name) -> vkg::Proc
@@ -89,13 +108,15 @@ namespace
     {
         if (auto loaded = vkg::init(&proc); !loaded) return std::unexpected{ std::move(loaded.error()) };
 
-        // A cube is convex: without its back faces no pixel is drawn twice, so it needs no depth
-        // buffer (Qt Quick keeps its own there and asks nodes not to write to it).
+        // No depth buffer: Qt Quick keeps its own there and asks nodes not to write to it. The order does
+        // the job: the room is behind everything, and a cube without its back faces never covers itself.
+        auto room = make_pipeline("room", { .blend = true });
+        if (!room) return std::unexpected{ std::move(room.error()) };
         auto cube = make_pipeline("cube", { .cull = vkg::Cull::back, .blend = true });
         if (!cube) return std::unexpected{ std::move(cube.error()) };
         auto lamp = make_pipeline("lamp", { .blend = true });
         if (!lamp) return std::unexpected{ std::move(lamp.error()) };
-        return Pipelines{ .cube = std::move(*cube), .lamp = std::move(*lamp) };
+        return Pipelines{ .room = std::move(*room), .cube = std::move(*cube), .lamp = std::move(*lamp) };
     }
 
     [[nodiscard]] auto pushed(const QMatrix4x4& matrix) -> Matrix
@@ -107,19 +128,17 @@ namespace
 
     [[nodiscard]] auto pushed(const QVector3D& xyz, float w) -> Vector { return { xyz.x(), xyz.y(), xyz.z(), w }; }
 
-    /** From view space to the clip space the shaders write, with the picture placed in the item. */
-    [[nodiscard]] auto clip_from_view(const QSizeF& size, const QMatrix4x4& qt_clip_from_item) -> QMatrix4x4
+    /** The square of the item that the picture takes, -1..1 in its own units. */
+    [[nodiscard]] auto picture_side(const QSizeF& size) -> float { return static_cast<float>(std::min(size.width(), size.height())); }
+
+    /** From the picture (x and y in -1..1, y up, before the division by w) to the clip space the shaders write. */
+    [[nodiscard]] auto clip_from_picture(const QSizeF& size, const QMatrix4x4& qt_clip_from_item) -> QMatrix4x4
     {
         const auto width  = static_cast<float>(size.width());
         const auto height = static_cast<float>(size.height());
-        const float side  = std::min(width, height);
+        const float side   = picture_side(size);
 
-        QMatrix4x4 lens;   // a square picture, x and y in -1..1 after the division by w
-        lens.perspective(32.0F, 1.0F, 1.0F, 20.0F);
-        lens.translate(0.0F, 0.0F, -eye_distance);
-
-        // That picture in the item's coordinates: centered, y down, as large as fits. Still before the
-        // division by w, so the offsets multiply w (last column).
+        // In the item's coordinates: centered, y down, as large as fits. The offsets multiply w (last column)
         const QMatrix4x4 item_from_picture{ side / 2, 0,         0, width / 2,
                                             0,        -side / 2, 0, height / 2,
                                             0,        0,         0, 0,
@@ -129,16 +148,25 @@ namespace
                                          0, -1, 0,    0,
                                          0, 0,  0.5F, 0.5F,
                                          0, 0,  0,    1 };
-        return vulkan_from_gl * qt_clip_from_item * item_from_picture * lens;
+        return vulkan_from_gl * qt_clip_from_item * item_from_picture;
     }
 
-    /** The lamp's place in view space: a circle around the cube, leaning so that it goes behind over the top and lights that face too. */
+    [[nodiscard]] auto picture_from_view() -> QMatrix4x4
+    {
+        QMatrix4x4 lens;
+        lens.perspective(lens_angle, 1.0F, 1.0F, 30.0F);
+        lens.translate(0.0F, 0.0F, -eye_distance);
+        return lens;
+    }
+
+    /** The lamp's place in the room: a circle above the cube, higher behind it than in front. */
     [[nodiscard]] auto lamp_at(float degrees) -> QVector3D
     {
         QMatrix4x4 orbit;
-        orbit.rotate(35.0F, 1.0F, 0.0F, 0.4F);
+        orbit.translate(orbit_center);
+        orbit.rotate(5.0F, 1.0F, 0.0F, 0.0F);
         orbit.rotate(-degrees, 0.0F, 1.0F, 0.0F);   // 0: right, 90: in front, 270: behind
-        return orbit.mapVector({ lamp_orbit, 0.0F, 0.0F });
+        return orbit.map(QVector3D{ lamp_orbit, 0.0F, 0.0F });
     }
 
     class CubeNode final : public QSGRenderNode
@@ -162,34 +190,52 @@ namespace
             glDisable(GL_STENCIL_TEST);
 
             const auto       opacity   = static_cast<float>(inheritedOpacity());
-            const QMatrix4x4 clip_view = clip_from_view(frame_.size, *state->projectionMatrix() * *matrix());
-            const QVector3D  lamp      = lamp_at(frame_.light_angle);
+            const QMatrix4x4 clip_picture = clip_from_picture(frame_.size, *state->projectionMatrix() * *matrix());
+            const QMatrix4x4 clip_view    = clip_picture * picture_from_view();
+            const auto       tipped       = QQuaternion::fromAxisAndAngle(1.0F, 0.0F, 0.0F, eye_above);   // the view's room
+            const QVector3D  eye          = tipped.conjugated().rotatedVector({ 0.0F, 0.0F, eye_distance });
+            const QVector3D  lamp         = lamp_at(frame_.light_angle);
+            const QVector3D  lamp_seen    = tipped.rotatedVector(lamp);
 
-            QMatrix4x4 turned;   // the cube as seen: tilted, then turned around a leaning axis
-            turned.rotate(24.0F, 1.0F, 0.0F, 0.0F);
-            turned.rotate(frame_.angle, QVector3D{ 0.35F, 1.0F, 0.2F });
-            // The lighting happens in the cube's space, where its normals never change: lamp and eye go
-            // there instead. Undoing a rotation is transposing it.
-            const QMatrix4x4 cube_from_view = turned.transposed();
+            // The cube leans, then turns around an axis that leans too
+            const QQuaternion turned = QQuaternion::fromAxisAndAngle(1.0F, 0.0F, 0.0F, 10.0F)
+                                     * QQuaternion::fromAxisAndAngle(QVector3D{ 0.35F, 1.0F, 0.2F }, frame_.angle);
+            // Its lighting happens in its own space, where its normals never change: lamp and eye go there
+            // instead. A rotation is undone by its conjugate.
+            const QQuaternion cube_from_room = turned.conjugated();
+            QMatrix4x4        clip_cube      = clip_view;
+            clip_cube.rotate(tipped * turned);
 
             // The glow only adds light, so it can be split: a part under the cube, the rest over it. The
             // share follows the depth, and the lamp goes behind the cube without a jump (and without a
             // depth buffer).
-            const float in_front = std::clamp(lamp.z() + 0.5F, 0.0F, 1.0F);
+            const float in_front = std::clamp(lamp_seen.z() + 0.5F, 0.0F, 1.0F);
             const auto  glow     = [&](float share)
             {
                 return draw(pipelines_->lamp, 6, LampPush{ .clip_from_view = pushed(clip_view),
-                                                           .lamp           = pushed(lamp, glow_radius),
+                                                           .lamp           = pushed(lamp_seen, glow_radius),
                                                            .glow           = { share * opacity } });
+            };
+            const auto room = [&]
+            {
+                const float side = picture_side(frame_.size);
+                return draw(pipelines_->room, 6, RoomPush{ .clip_from_picture = pushed(clip_picture),
+                                                           .eye     = pushed(eye, opacity),
+                                                           .lamp    = pushed(lamp, 0),
+                                                           .cube    = pushed(cube_from_room.vector(), cube_from_room.scalar()),
+                                                           .picture = { static_cast<float>(frame_.size.width()) / side,
+                                                                        static_cast<float>(frame_.size.height()) / side,
+                                                                        std::tan(qDegreesToRadians(lens_angle / 2)) } });
             };
             const auto cube = [&]
             {
-                return draw(pipelines_->cube, 36, CubePush{ .clip_from_cube = pushed(clip_view * turned),
-                                                            .lamp = pushed(cube_from_view.mapVector(lamp), opacity),
-                                                            .eye  = pushed(cube_from_view.mapVector({ 0, 0, eye_distance }), 0),
-                                                            .up   = pushed(cube_from_view.mapVector(towards_sky), 0) });
+                return draw(pipelines_->cube, 36, CubePush{ .clip_from_cube = pushed(clip_cube),
+                                                            .lamp = pushed(cube_from_room.rotatedVector(lamp), opacity),
+                                                            .eye  = pushed(cube_from_room.rotatedVector(eye), 0),
+                                                            .up   = pushed(cube_from_room.rotatedVector(towards_sky), 0) });
             };
-            const auto drawn = glow(1 - in_front).and_then(cube).and_then([&] { return glow(in_front); });
+            // Back to front, which here is always this order
+            const auto drawn = room().and_then([&] { return glow(1 - in_front); }).and_then(cube).and_then([&] { return glow(in_front); });
             if (!drawn) fail(drawn.error());
         }
 

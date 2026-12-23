@@ -73,7 +73,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
   vkg::use(*video).bind("frame", vkg::Texture::adopt_external(id, w, h)).viewport(w, h).draw(3);
   ```
 - **Hello triangle**: `tests/examples/triangle/` is the whole stack in ~150 lines: SDL3 window, `Presenter`, GLSL compiled at start-up, a graphics pipeline, a push constant for the rotation. Edit `triangle.frag.glsl` while `vkl_triangle` runs and the next frame uses it (`docs/triangle.png`: before and after such an edit).
-- **A cube in Qt Quick**: `tests/examples/qml_cube/` is a QML window with an item drawn by GLES 3.2 through vkg, inside Qt's own scene graph (`QSGRenderNode`), with a moving lamp and per-pixel lighting. `python build.py --qml /opt/Qt/6.12.1/gcc_64` builds `vkl_example_qml_cube`. ![cube](docs/qml-cube.png)
+- **A cube in Qt Quick**: `tests/examples/qml_cube/` is a QML window with an item drawn by GLES 3.2 through vkg, inside Qt's own scene graph (`QSGRenderNode`), with a moving lamp, per-pixel lighting, and a floor and a wall that take its soft shadow. `python build.py --qml /opt/Qt/6.12.1/gcc_64` builds `vkl_example_qml_cube`. ![cube](docs/qml-cube.png)
 - **Introspection**: `tools/vkl_meta.py` reads clang's AST and generates `meta_generated.hpp`: every `vke` enum by name with its doc comment, and every `VKL_REFLECT` struct's fields with type, default value and doc. All of it is `constexpr`.
 
 ## Building
