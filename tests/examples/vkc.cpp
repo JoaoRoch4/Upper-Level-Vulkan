@@ -1,6 +1,7 @@
 // vkc end to end: each starter file is created, compiled (only when it changed), validated,
 // loaded as a vk::ShaderModule and run on the GPU; the doubled numbers prove the SPIR-V is right.
 // Then every error path: compiler error, invalid SPIR-V, missing tool, wrong type, existing file.
+#include <vkc/spirv.hpp>
 #include <vkc/vkc.hpp>
 #include <vkl/cmd.hpp>
 #include <vkl/debug.hpp>
@@ -8,12 +9,16 @@
 #include <vkl/log.hpp>
 #include <vkl/os_process.hpp>
 #include <vkl/vk_names.hpp>
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
+#include <iterator>
 #include <numeric>
 #include <span>
 #include <string>
@@ -199,6 +204,39 @@ auto main() -> int
             expect(spv->address().str().ends_with("handmade.spv") && spv->address().url().starts_with("vscode://file/"),
                    "address(): str() and an editor link");
         }
+    }
+
+    // ── 1b. several builds of one file at the same time, as two programs that share a folder do when they start ──
+    if (!glslang) skip("simultaneous builds");
+    else
+    {
+        const fs::path shared = dir / "shared";
+        const fs::path source = shared / "same.comp.glsl";
+        fs::create_directories(shared);
+        fs::copy_file(dir / "double.comp.glsl", source);
+        const auto read = [](const fs::path& file) {
+            std::ifstream in{ file };
+            return std::string{ std::istreambuf_iterator<char>{ in }, {} };
+        };
+        std::atomic<int> torn{ 0 };
+        for (int round = 0; round < 6; ++round)
+        {
+            fs::remove_all(shared / "spv");
+            std::vector<std::future<void>> builders;
+            for (int i = 0; i < 4; ++i)
+            {
+                builders.push_back(std::async(std::launch::async, [&] {
+                    auto built = vkc::build_file(source, { .gles = true });
+                    auto words = built ? vkc::spirv::read(built->output) : std::unexpected{ built.error() };
+                    if (!words || !vkc::spirv::Validator{}.validate(*words) || read(vkc::gles_of(built->output)).empty()) ++torn;
+                }));
+            }
+            for (auto& one : builders) one.get();
+        }
+        expect(torn == 0, std::format("4 builds of the same shader at once, 6 times: {} found half a file", torn.load()));
+        const auto left = std::ranges::distance(fs::directory_iterator{ shared / "spv" });
+        expect(left == 3, "and nothing left behind but the .spv, its stamp and the GLES text");
+        fs::remove_all(shared);
     }
 
     // ── 2. incremental: nothing changed -> nothing compiled; a change -> only that file ──

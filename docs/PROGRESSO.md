@@ -128,5 +128,23 @@ O usuário: "janela em QML mostrando um cubo girando pelo GLEs", "Eu quero um no
 - O ffmpeg 6.1 lê o EXR de aspereza (um canal, DWAA) como zero, um espelho perfeito; a OpenEXR lê de 0,70 a 0,98.
 - Chão e parede num retângulo só, do tamanho do item: o fragment shader acha onde o olhar bate e pergunta quanto da lâmpada o cubo deixa ver (16 pontos dela, contra a caixa do cubo). Sem mapa de sombras nem textura: com um cubo só, a conta é direta. Com muitos objetos, seria a hora do mapa.
 - As 16 bordas apareciam como listras na parede: o padrão gira em cada pixel. Longe do cubo, um teste contra a esfera em volta dele evita os 16 caminhos.
-- Conferido no llvmpipe (Xvfb), por EGL e por GLX, em Debug e Release: opacidade, `clip`, rotação e escala do item. O teste falha com a lâmpada apagada no shader, com a sombra desligada, sem a cor da pedra e sem o mapa de normais.
+- Conferido no llvmpipe (Xvfb), por EGL e por GLX, em Debug e Release: opacidade, `clip`, rotação e escala do item. O teste falha com a lâmpada apagada no shader, com a sombra desligada, sem a cor da pedra (só desde a versão em Vulkan, abaixo) e sem o mapa de normais.
 - **Sem teste:** Adreno 610 e a RTX 3060. **Limite:** `layer.enabled` sai errado, porque o vkg usa o viewport da janela.
+
+## O cubo em Vulkan e a vkl dentro do Qt (2026-12-23)
+
+O usuário: "Fazer o quadrado com sombra na parede, no chão, só que no vulcão agora" e "Aí no VLK você faz um wrapper pro QT".
+
+![cubo em Vulkan](qml-cube-vulkan.png)
+
+- A `vkqt` (`libvkqt.a`, `build.py --qml`) é o wrapper: `Quick` entrega o device da vkl ao Qt Quick, `Item` é um item de QML desenhado pela vkl, e `Window` é uma janela sem QML (`QVulkanWindow`). Quem desenha é um `Painter`, o mesmo nos dois.
+- O item desenha no command buffer do próprio Qt, antes do quadro dele, numa imagem que o Qt amostra sem cópia. Cada quadro em voo segura o que usa; um item apagado espera a GPU.
+- O cubo em Vulkan usa o mesmo `Main.qml` e os mesmos shaders do GLES. Lado a lado no llvmpipe, a diferença média é de 0,6 a 0,7 em 255, e 0,22% dos pixels passam de 8.
+- **O device é da vkl, mas o Qt supõe coisas dele:** que toda feature do Vulkan 1.0 que a GPU tem está ligada. Daí o `GpuFactory::optional_features`.
+- **A fila:** o Qt a usa sem a trava da vkl. Com o laço `threaded` do Qt e duas janelas, a validação acusou duas threads na mesma fila; com o `basic`, que o `Quick` escolhe, não.
+- **Um defeito antigo da vkc apareceu:** dois programas compilando os mesmos shaders ao mesmo tempo, e um lia o `.spv` ainda vazio. Agora cada build trabalha numa pasta própria e troca os arquivos por `rename`; o `vkl_example_vkc` tem o teste (4 builds do mesmo shader ao mesmo tempo, 6 vezes), que falhava antes.
+- **O teste do cubo não via a falta da cor da pedra:** com a normal e a oclusão, o brilho varia mesmo numa tinta lisa. Agora ele mede o tom (vermelho sobre azul), que só a imagem de cor muda: 0,018 com a pedra, 0,004 a 0,005 sem.
+- Conferido no lavapipe, no Xvfb, em Debug e Release, com a validação de sincronização: opacidade, `visible`, `layer`, tamanho, item que sai, janela escondida e mostrada de novo, duas janelas, e escala 1 e 2. Tirando uma peça por vez (a barreira, o que segura as imagens, a espera, o aviso de imagem nova, a transição do present, as features), algum teste falha.
+- Uma mensagem da validação é do Qt e o teste da janela a desconta: a `QVulkanWindow` reaproveita o semáforo do present antes da hora (`VUID-vkQueueSubmit-pSignalSemaphores-00067`).
+- **Sem teste:** a RTX 3060, Wayland e Windows.
+- **Próximo passo possível:** uma segunda fila para o Qt quando a GPU tiver (a RTX tem; o lavapipe só tem uma). Aí o laço `threaded` e um `GpuThread` ao lado de uma janela ficam seguros.

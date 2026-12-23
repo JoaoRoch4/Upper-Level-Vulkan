@@ -58,6 +58,13 @@ namespace vkl
         vk::ImageView       view_;    // owned: retired in the destructor, not destroyed directly
     };
 
+    /** One level of a texture: tightly packed RGBA8. */
+    struct TextureLevel
+    {
+        std::span<const std::uint8_t> pixels;
+        vk::Extent2D                  extent;
+    };
+
     class TextureFactory
     {
     public:
@@ -70,10 +77,15 @@ namespace vkl
                                      std::string_view label = {})
             -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>;
 
+        /** The same with its mips, largest first, each half the one before (mip_extent). */
+        [[nodiscard]] auto from_levels(std::span<const TextureLevel> levels, vke::ColorSpace space,
+                                       std::string_view label = {})
+            -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>;
+
     private:
         TextureFactory(ref_ptr<Allocator> alloc, ref_ptr<CommandPool> pool) noexcept;
 
-        [[nodiscard]] auto upload(const GpuBuffer& staging, GpuImage& image) -> bool;
+        [[nodiscard]] auto upload(const GpuBuffer& staging, GpuImage& image, std::span<const TextureLevel> levels) -> bool;
 
         ref_ptr<Allocator>   alloc_;
         ref_ptr<CommandPool> pool_;

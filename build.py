@@ -17,7 +17,7 @@ Examples:
     python build.py --meta               # regenerate include/vkl/meta_generated.hpp from the AST
     python build.py --setup-vcpkg        # clone + bootstrap vcpkg
     python build.py --reflect            # + the reflect-cpp example, from vcpkg
-    python build.py --qml <Qt folder>    # + the Qt Quick example: a lit cube on GLES
+    python build.py --qml <Qt folder>    # + libvkqt.a (the vkl inside Qt) and the rock cube on GLES and on Vulkan
 
 Each build leaves its .a files in libs/<build>/, e.g. libs/clang-debug/ (the user,
 2026-12-22: "Faz ele deixar o resultado em uma pasta libs").
@@ -101,7 +101,7 @@ class Options:
     setup_vcpkg: Path | None
     reflect: bool   # the reflect-cpp example (VKL_REFLECT), from vcpkg
     ktx: bool   # KTX2 textures (VKL_KTX): the libktx from vcpkg.json's ktx feature
-    qml: Path | None   # the Qt Quick example (VKL_BUILD_QML): Qt's folder, or "." for the system's
+    qml: Path | None   # vkqt and the Qt Quick examples (VKL_VKQT, VKL_BUILD_QML): Qt's folder, or "." for the system's
 
 
 @dataclass(frozen=True)
@@ -175,7 +175,7 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--reflect", action="store_true",
                         help="the reflect-cpp introspection example (VKL_REFLECT); needs vcpkg")
     parser.add_argument("--qml", nargs="?", const=Path(), type=Path, metavar="QT",
-                        help="the Qt Quick example, a cube on GLES in a QML window (VKL_BUILD_QML); "
+                        help="libvkqt.a and the Qt Quick examples, a cube on GLES and on Vulkan (VKL_VKQT, VKL_BUILD_QML); "
                              "QT: Qt's folder (/opt/Qt/6.12.1/gcc_64), default: the system's Qt 6")
     parser.add_argument("--ktx", action="store_true",
                         help="KTX2 textures (VKL_KTX): vkg::Texture::from_ktx2, TextureFactory::from_ktx2; needs vcpkg")
@@ -441,7 +441,8 @@ def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, uni
         f"-DVKL_UNITY_BATCH={opts.batch}",
         f"-DVKL_REFLECT={on_off(opts.reflect)}",
         f"-DVKL_KTX={on_off(opts.ktx)}",
-        f"-DVKL_BUILD_QML={on_off(opts.qml is not None)}",
+        f"-DVKL_VKQT={on_off(opts.qml is not None)}",
+        f"-DVKL_BUILD_QML={on_off(opts.qml is not None and opts.tests)}",
         *([f"-DCMAKE_PREFIX_PATH={opts.qml.resolve()}"] if opts.qml not in (None, Path()) else []),
     ]
     if opts.vcpkg is not None:
@@ -496,8 +497,8 @@ def collect_libs(folder: Path) -> Path:
     libs.mkdir(parents=True, exist_ok=True)
     print(f"\n{libs}")
     # libowl.a is what all of them link with, the last three what libvkc.a does
-    for name in ("libowl.a", "libvkl.a", "libvkg.a", "libglesk.a", "libvkc.a", "libSPIRV-Tools.a", "libspirv-cross-glsl.a",
-                 "libspirv-cross-core.a"):
+    for name in ("libowl.a", "libvkl.a", "libvkg.a", "libglesk.a", "libvkqt.a", "libvkc.a", "libSPIRV-Tools.a",
+                 "libspirv-cross-glsl.a", "libspirv-cross-core.a"):
         built: Path = folder / "lib" / name
         if built.is_file():
             shutil.copy2(built, libs / name)

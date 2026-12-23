@@ -6,6 +6,8 @@
 #include <vkl/vk_names.hpp>
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstddef>
 #include <optional>
 
 namespace
@@ -98,19 +100,30 @@ namespace
         return std::nullopt;
     }
 
+    /** The features that both ask for. The struct is nothing but VkBool32s, so it is compared as an array of them. */
+    constexpr auto both(const vk::PhysicalDeviceFeatures& a, const vk::PhysicalDeviceFeatures& b) -> vk::PhysicalDeviceFeatures
+    {
+        using Flags = std::array<vk::Bool32, sizeof(vk::PhysicalDeviceFeatures) / sizeof(vk::Bool32)>;
+        auto       flags = std::bit_cast<Flags>(a);
+        const auto other = std::bit_cast<Flags>(b);
+        for (std::size_t i = 0; i < flags.size(); ++i) flags[i] &= other[i];
+        return std::bit_cast<vk::PhysicalDeviceFeatures>(flags);
+    }
+    static_assert(both(vk::PhysicalDeviceFeatures{}.setWideLines(vk::True).setLargePoints(vk::True),
+                       vk::PhysicalDeviceFeatures{}.setWideLines(vk::True).setMultiViewport(vk::True))
+                  == vk::PhysicalDeviceFeatures{}.setWideLines(vk::True));
+
     struct Candidate
     {
-        vk::PhysicalDevice gpu;
-        vke::Api           api;
-        std::uint32_t      queue;
-        std::uint32_t      score;
+        vkl::GpuChoice choice;
+        std::uint32_t  score;
     };
 
     /**
      * Rejects GPUs below min_api, without graphics, or without swapchain when needed.
      * Effective version is the lower of loader and device version.
      */
-    auto rate(vk::PhysicalDevice gpu, vke::Api min_api, vke::Api loader_api, bool needs_swapchain)
+    auto rate(vk::PhysicalDevice gpu, std::uint32_t index, vke::Api min_api, vke::Api loader_api, bool needs_swapchain)
         -> std::optional<Candidate>
     {
         const auto props = gpu.getProperties();
@@ -122,33 +135,107 @@ namespace
         const std::uint32_t score = props.deviceType == DeviceType::eDiscreteGpu   ? 1000U
                                   : props.deviceType == DeviceType::eIntegratedGpu ? 100U
                                                                                    : 1U;
-        return Candidate{ gpu, *api, *queue, score };
+        return Candidate{ { gpu, index, *api, *queue }, score };
     }
 }
 
 namespace vkl
 {
-    GpuContext::GpuContext(Key, vk::UniqueInstance instance, vk::UniqueDebugUtilsMessengerEXT messenger,
-                           vk::PhysicalDevice gpu, vk::UniqueDevice device,
-                           vke::Api api, vke::Vendor vendor, std::uint32_t queue_family, bool shader_objects) noexcept
+    GpuInstance::GpuInstance(Key, vk::UniqueInstance instance, vk::UniqueDebugUtilsMessengerEXT messenger, vke::Api api,
+                             std::vector<const char*> extensions, bool validation) noexcept
         : instance_{ std::move(instance) }
         , messenger_{ std::move(messenger) }
-        , gpu_{ gpu }
+        , api_{ api }
+        , extensions_{ std::move(extensions) }
+        , validation_{ validation }
+    {
+    }
+
+    auto GpuInstance::best_gpu(vke::Api min_api, bool present) const -> std::expected<GpuChoice, vke::GpuError>
+    {
+        const auto [result, gpus] = instance_->enumeratePhysicalDevices();
+        if (result != vk::Result::eSuccess || gpus.empty()) return std::unexpected{ vke::GpuError::NoGpu };
+
+        std::optional<Candidate> best;
+        for (std::uint32_t index = 0; const auto gpu : gpus)
+        {
+            const auto c = rate(gpu, index++, min_api, api_, present);
+            if (c && (!best || c->score > best->score)) best = c;
+        }
+        if (!best) return std::unexpected{ vke::GpuError::NoSuitableGpu };
+        return best->choice;
+    }
+
+    DeviceNeeds::DeviceNeeds(vk::PhysicalDevice gpu, vke::Api api)
+        : features11_{}
+        , features12_{}
+        , features13_{}
+        , shader_object_features_{}
+        , extensions_{}
+        , has_13_{ api >= vke::Api::v1_3 }
+        , shader_objects_{ false }
+    {
+        // SV_VertexID in Slang and HLSL reads BaseVertex, and that takes this feature. Core 1.1 but optional, so ask
+        const auto supported = gpu.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features>();
+        features11_.shaderDrawParameters = supported.get<vk::PhysicalDeviceVulkan11Features>().shaderDrawParameters;
+
+        // Timeline semaphores (core 1.2, always supported there): GpuThread tickets are timeline values
+        features12_.timelineSemaphore = vk::True;
+
+        features13_.dynamicRendering = vk::True;   // render without VkRenderPass objects
+        features13_.synchronization2 = vk::True;   // saner barrier API
+
+        // Shader objects when the GPU has them (lavapipe, NVIDIA, AMD and Intel on Mesa): vkshd::Objects needs them,
+        // nothing else does, so a GPU without them still gets a device
+        const auto [result, device_exts] = gpu.enumerateDeviceExtensionProperties();
+        shader_objects_ = has_13_ && result == vk::Result::eSuccess && contains(device_exts, Ext::ShaderObject);
+        shader_object_features_.shaderObject = vk::True;
+        if (shader_objects_) extensions_.push_back(name(Ext::ShaderObject));
+    }
+
+    auto DeviceNeeds::features(void* tail) noexcept -> void*
+    {
+        // Only chain what the GPU knows; 1.2 is the floor (to_api rejects older)
+        shader_object_features_.pNext = tail;
+        features11_.pNext             = shader_objects_ ? static_cast<void*>(&shader_object_features_) : tail;
+        features12_.pNext             = &features11_;
+        features13_.pNext             = &features12_;
+        return has_13_ ? static_cast<void*>(&features13_) : static_cast<void*>(&features12_);
+    }
+
+    GpuContext::GpuContext(Key, ref_ptr<GpuInstance> instance, const GpuChoice& gpu, DeviceOwner device,
+                           vke::Vendor vendor, bool shader_objects) noexcept
+        : instance_{ std::move(instance) }
+        , gpu_{ gpu.gpu }
         , device_{ std::move(device) }
-        , queue_{ device_->getQueue(queue_family, 0), queue_family }
+        , queue_{ device_.get().getQueue(gpu.queue_family, 0), gpu.queue_family }
         , deletion_{ device_.get(), queue_ }
         , cmd_cache_{}
-        , api_{ api }
+        , api_{ gpu.api }
         , vendor_{ vendor }
-        , queue_family_{ queue_family }
+        , queue_family_{ gpu.queue_family }
         , shader_objects_{ shader_objects }
     {
+    }
+
+    auto GpuContext::adopt(ref_ptr<GpuInstance> instance, const AdoptDesc& desc)
+        -> std::expected<ref_ptr<GpuContext>, vke::GpuError>
+    {
+        if (!instance || !desc.gpu.gpu) return std::unexpected{ vke::GpuError::NoSuitableGpu };
+        if (!desc.device) return std::unexpected{ vke::GpuError::DeviceFailed };
+        loader::load_device(desc.device);
+
+        const auto props = desc.gpu.gpu.getProperties();
+        APP_LOG("[gpu] {} | Vulkan {} | queue {} | device made elsewhere", std::string_view{ props.deviceName.data() },
+                version(desc.gpu.api), desc.gpu.queue_family);
+        return make_ref<GpuContext>(Key{}, std::move(instance), desc.gpu, DeviceOwner{ desc.device, false },
+                                    to_vendor(props.vendorID), desc.shader_objects);
     }
 
     auto GpuContext::wait_idle() -> vk::Result
     {
         const auto lock = queue_.lock();   // nobody may submit while the device drains
-        return device_->waitIdle();
+        return device_.get().waitIdle();
     }
 
     /** Defaults: Vulkan 1.3, validation + sync validation in debug builds, no window output. */
@@ -159,6 +246,7 @@ namespace vkl
         , sync_validation_{ build::debug }
         , instance_exts_{}
         , present_{ false }
+        , optional_{}
     {
     }
 
@@ -175,12 +263,9 @@ namespace vkl
         return *this;
     }
 
-    /**
-     * Creates instance, picks the best GPU and creates the device.
-     * Every enum in the context is filled from what the driver reports,
-     * so the caller never guesses versions or vendors.
-     */
-    auto GpuFactory::build() const -> std::expected<ref_ptr<GpuContext>, vke::GpuError>
+    auto GpuFactory::optional_features(const vk::PhysicalDeviceFeatures& wanted) noexcept -> GpuFactory& { optional_ = wanted; return *this; }
+
+    auto GpuFactory::build_instance() const -> std::expected<ref_ptr<GpuInstance>, vke::GpuError>
     {
         if (!loader::init()) return std::unexpected{ vke::GpuError::NoLoader };   // no-op if SDL already did it
 
@@ -254,71 +339,58 @@ namespace vkl
                                                       : "off",
                 debug_utils);
 
-        auto [gpus_result, gpus] = instance->enumeratePhysicalDevices();
-        if (gpus_result != vk::Result::eSuccess || gpus.empty()) return std::unexpected{ vke::GpuError::NoGpu };
+        return make_ref<GpuInstance>(GpuInstance::Key{}, std::move(instance), std::move(messenger), *loader_api,
+                                     std::move(extensions), layer);
+    }
 
-        std::optional<Candidate> best;
-        for (const auto gpu : gpus)
-        {
-            const auto c = rate(gpu, min_api_, *loader_api, present_);
-            if (c && (!best || c->score > best->score)) best = c;
-        }
-        if (!best) return std::unexpected{ vke::GpuError::NoSuitableGpu };
+    /**
+     * Creates instance, picks the best GPU and creates the device.
+     * Every enum in the context is filled from what the driver reports,
+     * so the caller never guesses versions or vendors.
+     */
+    auto GpuFactory::build() const -> std::expected<ref_ptr<GpuContext>, vke::GpuError>
+    {
+        auto instance = build_instance();
+        if (!instance) return std::unexpected{ instance.error() };
+        return build(std::move(*instance));
+    }
+
+    auto GpuFactory::build(ref_ptr<GpuInstance> instance) const -> std::expected<ref_ptr<GpuContext>, vke::GpuError>
+    {
+        if (!instance) return std::unexpected{ vke::GpuError::NoInstance };
+        const auto best = instance->best_gpu(min_api_, present_);
+        if (!best) return std::unexpected{ best.error() };
 
         // Explicit count + pointer: with a lone float, overload resolution picks the raw ctor
         // and the 1.0F silently lands in queueCount (uint32_t) instead of the priority array
         const float priority = 1.0F;
-        const vk::DeviceQueueCreateInfo queue_info{ {}, best->queue, 1, &priority };
+        const vk::DeviceQueueCreateInfo queue_info{ {}, best->queue_family, 1, &priority };
 
-        // Timeline semaphores (core 1.2, always supported there): GpuThread tickets are timeline values
-        vk::PhysicalDeviceVulkan12Features features12{};
-        features12.timelineSemaphore = vk::True;
-
-        vk::PhysicalDeviceVulkan13Features features13{};
-        features13.pNext            = &features12;
-        features13.dynamicRendering = vk::True;   // render without VkRenderPass objects
-        features13.synchronization2 = vk::True;   // saner barrier API
-
-        // SV_VertexID in Slang and HLSL reads BaseVertex, and that takes this feature. Core 1.1 but optional, so ask
-        const auto supported = best->gpu.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features>();
-        vk::PhysicalDeviceVulkan11Features features11{};
-        features11.shaderDrawParameters = supported.get<vk::PhysicalDeviceVulkan11Features>().shaderDrawParameters;
-        features12.pNext                = &features11;
-
-        // Shader objects when the GPU has them (lavapipe, NVIDIA, AMD and Intel on Mesa): vkshd::Objects needs them,
-        // nothing else does, so a GPU without them still gets a device
-        const auto [ext_result, device_exts] = best->gpu.enumerateDeviceExtensionProperties();
-        const bool shader_objects = best->api >= vke::Api::v1_3 && ext_result == vk::Result::eSuccess
-                                 && contains(device_exts, Ext::ShaderObject);
-        vk::PhysicalDeviceShaderObjectFeaturesEXT shader_object_features{};
-        shader_object_features.shaderObject = vk::True;
-        if (shader_objects) features11.pNext = &shader_object_features;
-
-        std::vector<const char*> device_extensions;
+        DeviceNeeds needs{ best->gpu, best->api };
+        std::vector<const char*> device_extensions = needs.extensions();
         if (present_) device_extensions.push_back(name(Ext::Swapchain));
-        if (shader_objects) device_extensions.push_back(name(Ext::ShaderObject));
 
         vk::DeviceCreateInfo device_info{ {}, queue_info };
-        // Only chain what the GPU knows; 1.2 is the floor (to_api rejects older)
-        if (best->api >= vke::Api::v1_3) device_info.setPNext(&features13);
-        else device_info.setPNext(&features12);
+        vk::PhysicalDeviceFeatures2 core{ both(best->gpu.getFeatures(), optional_) };
+        device_info.setPNext(needs.features(&core));
         device_info.setPEnabledExtensionNames(device_extensions);
 
-        auto [dev_result, device] = best->gpu.createDeviceUnique(device_info);
+        const auto [dev_result, device] = best->gpu.createDevice(device_info);
         if (dev_result != vk::Result::eSuccess)
         {
             APP_LOG("[gpu] createDevice: {}", vk::to_string(dev_result));
             return std::unexpected{ vke::GpuError::DeviceFailed };
         }
-        loader::load_device(*device);
+        loader::load_device(device);
 
         const auto props = best->gpu.getProperties();
-        debug::name(*device, device->getQueue(best->queue, 0), "queue (family {})", best->queue);
-        debug::name(*device, *device, "device: {}", std::string_view{ props.deviceName.data() });
+        debug::name(device, device.getQueue(best->queue_family, 0), "queue (family {})", best->queue_family);
+        debug::name(device, device, "device: {}", std::string_view{ props.deviceName.data() });
         APP_LOG("[gpu] {} | Vulkan {} | queue {}{}", std::string_view{ props.deviceName.data() },
-                version(best->api), best->queue, shader_objects ? " | shader objects" : "");
+                version(best->api), best->queue_family, needs.shader_objects() ? " | shader objects" : "");
 
-        return make_ref<GpuContext>(GpuContext::Key{}, std::move(instance), std::move(messenger), best->gpu,
-                                    std::move(device), best->api, to_vendor(props.vendorID), best->queue, shader_objects);
+        return make_ref<GpuContext>(GpuContext::Key{}, std::move(instance), *best,
+                                    GpuContext::DeviceOwner{ device, true }, to_vendor(props.vendorID),
+                                    needs.shader_objects());
     }
 }

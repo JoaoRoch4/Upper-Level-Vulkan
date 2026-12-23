@@ -73,7 +73,18 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
   vkg::use(*video).bind("frame", vkg::Texture::adopt_external(id, w, h)).viewport(w, h).draw(3);
   ```
 - **Hello triangle**: `tests/examples/triangle/` is the whole stack in ~150 lines: SDL3 window, `Presenter`, GLSL compiled at start-up, a graphics pipeline, a push constant for the rotation. Edit `triangle.frag.glsl` while `vkl_triangle` runs and the next frame uses it (`docs/triangle.png`: before and after such an edit).
-- **A cube in Qt Quick**: `tests/examples/qml_cube/` is a QML window with an item drawn by GLES 3.2 through vkg, inside Qt's own scene graph (`QSGRenderNode`), a rock cube with a physically based material (color, normal, occlusion, roughness and metalness maps, CC0, from Poly Haven), a moving lamp, and a floor and a wall that take its soft shadow. `python build.py --qml /opt/Qt/6.12.1/gcc_64` builds `vkl_example_qml_cube`. ![cube](docs/qml-cube.png)
+- **Inside Qt (vkqt)**: a Qt Quick item, or a window without QML, drawn by the vkl. You write a `Painter`; the picture becomes a texture of Qt's scene graph, on the same device, with no copy, so opacity, clip, rotation and layers work as on any item. `libvkqt.a` is a library of its own: the others never see Qt.
+  ```cpp
+  class Blur : public vkqt::Item   // QML_ELEMENT, properties... as any QQuickItem
+  {
+      auto make_painter(const vkqt::Surface& surface) -> vkqt::Result<std::unique_ptr<vkqt::Painter>> override;   // pipelines, textures
+      void sync(vkqt::Painter& painter) override;   // before each new picture: hand over the item's state
+  };
+
+  const QGuiApplication app{ argc, argv };
+  const auto quick = vkqt::Quick::start(vkl::GpuFactory{}.app_name("player"));   // before the first window
+  ```
+- **A cube in Qt Quick**: `tests/examples/qml_cube/` is a rock cube with a physically based material (color, normal, occlusion, roughness and metalness maps, CC0, from Poly Haven), a moving lamp, and a floor and a wall that take its soft shadow. The same QML and the same shaders twice: on GLES 3.2 through vkg (`vkl_example_qml_cube`, a `QSGRenderNode`) and on Vulkan through vkqt (`vkl_example_qml_cube_vulkan`; `--window` for the one without QML). `python build.py --qml /opt/Qt/6.12.1/gcc_64` builds both. ![cube](docs/qml-cube-vulkan.png)
 - **Introspection**: `tools/vkl_meta.py` reads clang's AST and generates `meta_generated.hpp`: every `vke` enum by name with its doc comment, and every `VKL_REFLECT` struct's fields with type, default value and doc. All of it is `constexpr`.
 
 ## Building
@@ -89,7 +100,7 @@ python build.py --mingw --test       # Windows .exe via MinGW-w64; tests run in 
 python build.py --tidy               # clang-tidy report (build/tidy/tidy.txt)
 python build.py --emit ast,ir,asm    # per-source AST, LLVM IR and assembly
 python build.py --meta               # regenerate include/vkl/meta_generated.hpp
-python build.py --qml /opt/Qt/6.12.1/gcc_64   # + the Qt Quick example
+python build.py --qml /opt/Qt/6.12.1/gcc_64   # + libvkqt.a and the Qt Quick examples
 python build.py --install ~/.local   # lib/libvkl.a + headers
 # every build leaves its .a files in libs/<build>/
 tests/bench_headless.sh build/clang-debug 60 2   # bench, 2 windows, private Weston

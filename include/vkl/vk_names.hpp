@@ -73,7 +73,8 @@ namespace vkl
     // Shared here: a copy per .cpp collides in the unity build.
     inline constexpr vk::CommandBufferBeginInfo one_time{ CmdUsage::eOneTimeSubmit };
 
-    // Whole color image, mip 0, layer 0: the only subresource this engine uses so far
-    inline constexpr vk::ImageSubresourceRange  color_range{ Aspect::eColor, 0, 1, 0, 1 };
+    // Every level of a color image. One tracked state covers them all, so barriers and views take the whole range
+    inline constexpr vk::ImageSubresourceRange  color_range{ Aspect::eColor, 0, vk::RemainingMipLevels, 0, 1 };
+    // Its largest level: what copies and blits read and write
     inline constexpr vk::ImageSubresourceLayers color_layer{ Aspect::eColor, 0, 0, 1 };
 }

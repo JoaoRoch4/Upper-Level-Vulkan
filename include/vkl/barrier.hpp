@@ -42,7 +42,7 @@ namespace vkl
     };
 
     /**
-     * Records a raw barrier for the whole single-mip color image.
+     * Records a raw barrier for the whole color image, all mips.
      * Untracked: prefer ImageState::use, which derives the barrier itself.
      * Kept for tests that record a wrong barrier on purpose.
      */

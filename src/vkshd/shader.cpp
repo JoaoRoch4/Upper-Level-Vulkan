@@ -1,4 +1,5 @@
 #include <vkshd/vkshd.hpp>
+#include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
 #include <spirv_reflect.h>
 #include <algorithm>
@@ -161,6 +162,30 @@ namespace vkshd
             auto module = vkc::load<vk::ShaderModule>(spv, { .validate = false });   // validated just above
             if (!module) return std::unexpected{ std::move(module.error()) };
             return vkl::make_ref<ShaderData>(vkl::global::gpu, std::move(*words), std::move(*reflection), std::move(*module), spv, std::move(source), build);
+        }
+
+        auto load_shader(Stage expected, vkc::spirv::Words words, std::string_view name, const vkc::BuildDesc& build)
+            -> Result<vkl::ref_ptr<ShaderData>>
+        {
+            const std::filesystem::path called{ name };
+            const auto refuse = [&](vkc::ErrorKind kind, std::string message)
+            {
+                return std::unexpected{ Error{ .kind = kind, .message = std::move(message), .file = called } };
+            };
+
+            if (!vkl::global::gpu) return refuse(vkc::ErrorKind::Vulkan, "vkl::global::gpu is not initialized");
+            if (const auto valid = vkc::spirv::Validator{}.validate(words, called); !valid) return std::unexpected{ valid.error() };
+            auto reflection = reflect(words, expected, build.entry);
+            if (!reflection)
+            {
+                reflection.error().file = called;
+                return std::unexpected{ std::move(reflection.error()) };
+            }
+            const vk::Device device = vkl::global::gpu->device();
+            auto [result, module]   = device.createShaderModuleUnique(vk::ShaderModuleCreateInfo{}.setCode(words));
+            if (vkl::failed(result)) return refuse(vkc::ErrorKind::Vulkan, std::format("vkCreateShaderModule: {}", vk::to_string(result)));
+            vkl::debug::name(device, *module, "{}", name);
+            return vkl::make_ref<ShaderData>(vkl::global::gpu, std::move(words), std::move(*reflection), std::move(module), called, std::nullopt, build);
         }
 
         auto compile_shader(Stage expected, const std::filesystem::path& source, const vkc::BuildDesc& build)

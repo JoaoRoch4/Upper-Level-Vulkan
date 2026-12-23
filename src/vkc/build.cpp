@@ -1,10 +1,14 @@
 #include <vkc/vkc.hpp>
 #include <vkc/gles.hpp>
 #include <vkl/os_process.hpp>
+#include <owl/attributes.h>
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <regex>
 #include <system_error>
 
@@ -212,6 +216,66 @@ namespace vkc
             return std::filesystem::remove(output, error);
         }
 
+        /**
+         * A folder of this build's own, next to where its files go: another program
+         * may be building the same shader, or reading the last one, right now.
+         * Gone with everything still in it at the end of the scope.
+         */
+        class Workshop
+        {
+        public:
+            explicit Workshop(const std::filesystem::path& folder)
+                : path_{ folder / std::format(".building-{}-{}", vkl::os::process_id(), next_.fetch_add(1, std::memory_order_relaxed)) }
+            {
+                std::error_code error;   // a folder that can't be made shows up as the compiler's own error
+                std::filesystem::create_directories(path_, error);
+            }
+            ~Workshop()
+            {
+                std::error_code error;
+                std::filesystem::remove_all(path_, error);
+            }
+            Workshop(const Workshop&) = delete;
+            auto operator=(const Workshop&) -> Workshop& = delete;
+
+            [[nodiscard]] auto path() const noexcept OWL_LIFETIMEBOUND -> const std::filesystem::path& { return path_; }
+
+        private:
+            static constinit std::atomic<std::uint32_t> next_;   // two threads of one program are two builds
+            std::filesystem::path                       path_;
+        };
+        constinit std::atomic<std::uint32_t> Workshop::next_{ 0 };
+
+        /**
+         * Moves a finished build to where it belongs. A rename swaps a whole file for
+         * another, so whoever reads meanwhile gets the old one or the new one, never
+         * half of one. The stamp goes first and comes back last: without it nothing
+         * counts as up to date. Returns the file that didn't make it, if any.
+         */
+        auto install(const std::filesystem::path& made, const std::filesystem::path& output) -> std::optional<std::filesystem::path>
+        {
+            std::error_code error;
+            const auto      texts = gles_files(made);
+            const auto      place = [&output](const std::filesystem::path& file) { return output.parent_path() / file.filename(); };
+            std::filesystem::remove(stamp_of(output), error);
+            // The build before may have had other entry points, or none for GLES
+            for (const auto& old : gles_files(output))
+                if (!std::filesystem::exists(made.parent_path() / old.filename(), error))
+                    std::filesystem::remove(old, error);
+
+            std::vector<std::filesystem::path> files{ texts };
+            files.push_back(depfile_of(made));
+            files.push_back(made);
+            files.push_back(stamp_of(made));
+            for (const auto& file : files)
+            {
+                if (!std::filesystem::exists(file, error)) continue;   // no GLES asked for, or a compiler without depfiles
+                std::filesystem::rename(file, place(file), error);
+                if (error) return place(file);
+            }
+            return std::nullopt;
+        }
+
         /** By hand, not by regex: std::regex recurses once per character, and a long license header is one match. */
         auto without_comments(std::string_view text) -> std::string
         {
@@ -316,10 +380,10 @@ namespace vkc
         if (!picked) return std::unexpected{ std::move(picked.error()) };
         const auto& [with, exe] = *picked;
 
-        const std::filesystem::path    output = output_of(source, desc);
-        const std::vector<std::string> argv   = command(with, exe, *kind, source, output, stage, desc);
+        const std::filesystem::path output = output_of(source, desc);
         // The stamp also records the GLES flags: turning gles on (or mediump) rebuilds
-        const std::string line = joined(argv) + (desc.gles ? std::format("\n+gles{}", desc.gles_highp ? "" : " mediump") : "");
+        const std::string line = joined(command(with, exe, *kind, source, output, stage, desc))
+                               + (desc.gles ? std::format("\n+gles{}", desc.gles_highp ? "" : " mediump") : "");
         const auto exists = [](const std::filesystem::path& file) {
             std::error_code error;
             return std::filesystem::exists(file, error);
@@ -327,54 +391,57 @@ namespace vkc
         if (up_to_date(source, output, with, line) && (!desc.gles || std::ranges::all_of(gles_files(output), exists)))
             return Built{ source, output, false, {} };
 
-        forget(output);   // the old one's GLES texts too: this build may have other entry points
-        std::filesystem::create_directories(output.parent_path(), fs_error);
-        auto ran = vkl::os::run_program(argv);
-        if (!ran) return std::unexpected{ Error{ .kind = ErrorKind::ToolMissing, .message = std::move(ran.error()), .file = source, .command = line } };
-        if (ran->exit_code != 0 || !std::filesystem::exists(output, fs_error))
-        {
+        // From here on nobody else sees the files until install(). A failure takes the old ones away:
+        // what is there afterwards always came from the source as it is
+        const Workshop              workshop{ output.parent_path() };
+        const std::filesystem::path made = workshop.path() / output.filename();
+        const auto                  fail = [&output](Error error) -> Result<Built> {
             forget(output);
-            return std::unexpected{ Error{ .kind    = ErrorKind::ToolFailed,
-                                           .message = std::format("{} failed (exit {})", info(with).name, ran->exit_code),
-                                           .file = source, .command = line, .output = std::move(ran->output) } };
-        }
+            return std::unexpected{ std::move(error) };
+        };
+
+        auto ran = vkl::os::run_program(command(with, exe, *kind, source, made, stage, desc));
+        if (!ran) return fail({ .kind = ErrorKind::ToolMissing, .message = std::move(ran.error()), .file = source, .command = line });
+        if (ran->exit_code != 0 || !exists(made))
+            return fail({ .kind    = ErrorKind::ToolFailed,
+                          .message = std::format("{} failed (exit {})", info(with).name, ran->exit_code),
+                          .file = source, .command = line, .output = std::move(ran->output) });
 
         if (desc.validate)
         {
-            auto words = spirv::read(output);
+            auto words = spirv::read(made);
             Result<void> valid = words ? spirv::Validator{ desc.target }.validate(*words, output) : std::unexpected{ words.error() };
             if (!valid)
             {
-                forget(output);
                 valid.error().command = line;   // the command that produced the bad module
-                return std::unexpected{ std::move(valid.error()) };
+                return fail(std::move(valid.error()));
             }
         }
 
         if (desc.gles)
         {
-            auto words = spirv::read(output);
+            auto words = spirv::read(made);
             auto texts = words ? gles::translate(*words, read_text(source), { .highp = desc.gles_highp })
                                : Result<std::vector<gles::Text>>{ std::unexpected{ words.error() } };
             if (!texts)
             {
-                forget(output);
                 texts.error().file = source;
-                return std::unexpected{ std::move(texts.error()) };
+                return fail(std::move(texts.error()));
             }
             for (const gles::Text& one : *texts)
             {
-                const std::filesystem::path file = texts->size() == 1 ? gles_of(output) : gles_of(output, one.entry);
+                const std::filesystem::path file = texts->size() == 1 ? gles_of(made) : gles_of(made, one.entry);
                 std::ofstream               out{ file, std::ios::trunc };
-                if ((out << one.text).flush()) continue;
-                forget(output);
-                return std::unexpected{ Error{ .kind = ErrorKind::Io, .message = "can't write", .file = file } };
+                if (!(out << one.text).flush()) return fail({ .kind = ErrorKind::Io, .message = "can't write", .file = file });
             }
         }
 
-        // Stamp last: an interrupted build has a .spv without stamp, which never counts as up to date
-        std::ofstream stamp{ stamp_of(output), std::ios::trunc };
-        stamp << line;
+        // An interrupted build has no stamp, and never counts as up to date
+        {
+            std::ofstream stamp{ stamp_of(made), std::ios::trunc };
+            stamp << line;
+        }
+        if (const auto stuck = install(made, output)) return fail({ .kind = ErrorKind::Io, .message = "can't write", .file = *stuck });
         return Built{ source, output, true, std::move(ran->output) };
     }
 

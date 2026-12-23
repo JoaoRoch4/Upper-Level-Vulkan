@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -401,6 +402,112 @@ namespace
         check.expect(errors() == before, "unique owners: zero validation errors");
     }
 
+    /**
+     * A device created by hand, as a window toolkit would, adopted by the vkl:
+     * uploads a texture with mips on it, and leaves it alive in the end.
+     */
+    auto adopted(Checker& check) -> void
+    {
+        auto instance = vkl::GpuFactory{}.app_name("vkl adopted").build_instance();
+        check.expect(instance.has_value(), "instance without a device");
+        if (!instance) return;
+        const auto gpu = (*instance)->best_gpu(vke::Api::v1_3, false);
+        check.expect(gpu.has_value(), "best GPU of the instance");
+        if (!gpu) return;
+
+        vkl::DeviceNeeds              needs{ gpu->gpu, gpu->api };
+        vk::PhysicalDeviceFeatures2   mine{};   // the owner's own struct, after the vkl's
+        const float                   priority = 1.0F;
+        const vk::DeviceQueueCreateInfo queue{ {}, gpu->queue_family, 1, &priority };
+        vk::DeviceCreateInfo          info{ {}, queue };
+        info.setPNext(needs.features(&mine)).setPEnabledExtensionNames(needs.extensions());
+        auto [result, device] = gpu->gpu.createDeviceUnique(info);
+        check.expect(result == vk::Result::eSuccess, "device made outside the vkl, with DeviceNeeds");
+        if (result != vk::Result::eSuccess) return;
+
+        auto nothing = vkl::GpuContext::adopt(*instance, { .gpu = *gpu, .device = {} });
+        check.expect(!nothing && nothing.error() == vke::GpuError::DeviceFailed, "adopting a null device: refused");
+
+        auto context = vkl::GpuContext::adopt(*instance, { .gpu = *gpu, .device = *device, .shader_objects = needs.shader_objects() });
+        check.expect(context && vkl::global::init(*context).has_value(), "context and allocator on the adopted device");
+        if (!context) return;
+        check.expect((*context)->device() == *device && (*context)->instance() == (*instance)->handle(), "the context works on that device");
+        *context = nullptr;   // the globals hold it now; 'instance' stays, it has to outlive the device
+
+        {
+            // 8x4 down to 1x1, each level its own gray, read back from the smallest but one
+            constexpr vk::Extent2D size{ 8, 4 };
+            static_assert(vkl::mip_count(size) == 4U && vkl::mip_extent(size, 2) == vk::Extent2D{ 2, 1 });
+            std::vector<std::vector<std::uint8_t>> grays;
+            std::vector<vkl::TextureLevel>         levels;
+            for (std::uint32_t i = 0; i < vkl::mip_count(size); ++i)
+            {
+                const vk::Extent2D of = vkl::mip_extent(size, i);
+                grays.emplace_back(std::size_t{ 4 } * of.width * of.height, static_cast<std::uint8_t>(40 * (i + 1)));
+            }
+            for (std::uint32_t i = 0; i < vkl::mip_count(size); ++i) levels.push_back({ grays[i], vkl::mip_extent(size, i) });
+
+            auto textures = vkl::TextureFactory::create(vkl::global::alloc);
+            check.expect(textures.has_value(), "texture factory on the adopted device");
+            if (!textures) return;
+            const auto uneven = std::array{ levels[0], levels[2] };
+            check.expect(!textures->from_levels(uneven, vke::ColorSpace::Linear), "a level that isn't half the one before: refused");
+            check.expect(!textures->from_levels({}, vke::ColorSpace::Linear), "no level at all: refused");
+
+            auto texture  = textures->from_levels(levels, vke::ColorSpace::Linear, "mips");
+            auto readback = vkl::global::alloc->create_buffer({ .size = 8, .usage = BufferUsage::eTransferDst,
+                                                                .memory = vke::Memory::Readback, .name = "mip 2" });
+            check.expect(texture && readback, "texture with 4 levels");
+            if (!texture || !readback) return;
+            vkl::CmdBuffer cmd;
+            cmd.use((*texture)->state(), vke::Use::CopySrc);
+            cmd.copyImageToBuffer((*texture)->image(), Layout::eCopySrc, (*readback)->buffer(),
+                                  vk::BufferImageCopy{ 0, 0, 0, { vkl::Aspect::eColor, 2, 0, 1 }, { 0, 0, 0 }, { 2, 1, 1 } });
+            cmd.use((*texture)->state(), vke::Use::ShaderRead);
+            cmd.to_host();
+            const bool ran = std::move(cmd).run().has_value();
+            check.expect(ran && std::ranges::all_of((*readback)->mapped().first(8), [](std::byte b) { return b == std::byte{ 120 }; }),
+                         "level 2 holds its own pixels");
+        }
+
+        vkl::global::shutdown();
+        check.expect(device->waitIdle() == vk::Result::eSuccess, "the adopted device outlives the vkl");
+        device.reset();
+        *instance = nullptr;
+        check.expect(errors() == 0, "adopted device: zero validation errors, nothing leaked");
+    }
+
+    /**
+     * What Qt needs of a device of ours: every core feature this GPU has. Asking for all of
+     * them must not fail where one is missing, and one of them must really be on: a sampler
+     * with anisotropy is a validation error on a device without that feature.
+     */
+    auto optional(Checker& check) -> void
+    {
+        std::array<vk::Bool32, sizeof(vk::PhysicalDeviceFeatures) / sizeof(vk::Bool32)> all{};
+        all.fill(vk::True);
+        vkl::GpuFactory factory;
+        factory.app_name("vkl optional").optional_features(std::bit_cast<vk::PhysicalDeviceFeatures>(all));
+        auto context = factory.build();
+        check.expect(context.has_value(), "device with every core feature the GPU has");
+        if (!context) return;
+
+        const vk::PhysicalDeviceFeatures has = (*context)->gpu().getFeatures();
+        if (has == std::bit_cast<vk::PhysicalDeviceFeatures>(all)) vkl::println("[SKIP] this GPU lacks no feature: nothing had to stay off");
+        if (has.samplerAnisotropy != vk::True)
+        {
+            vkl::println("[SKIP] no samplerAnisotropy on this GPU");
+            return;
+        }
+        const auto info = vk::SamplerCreateInfo{}.setAnisotropyEnable(vk::True).setMaxAnisotropy(2.0F);
+        {
+            auto [result, sampler] = (*context)->device().createSamplerUnique(info);
+            check.expect(result == vk::Result::eSuccess && errors() == 0, "an optional feature is on: anisotropic sampler, zero errors");
+        }
+        *context = nullptr;
+        check.expect(errors() == 0, "device with optional features: destroyed, zero validation errors");
+    }
+
     auto run(Checker& check) -> void
     {
         auto ctx = vkl::global::init(vkl::GpuFactory{}.app_name("vkl headless"));
@@ -619,6 +726,8 @@ auto main() -> int
     }
 
     Checker check;
+    adopted(check);
+    optional(check);
     run(check);
 
     const auto stats = vkl::debug::stats();

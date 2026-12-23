@@ -110,6 +110,8 @@ namespace vkshd
 
         [[nodiscard]] auto load_shader(Stage expected, const std::filesystem::path& spv, std::optional<std::filesystem::path> source,
                                        const vkc::BuildDesc& build) -> Result<vkl::ref_ptr<ShaderData>>;
+        [[nodiscard]] auto load_shader(Stage expected, vkc::spirv::Words words, std::string_view name, const vkc::BuildDesc& build)
+            -> Result<vkl::ref_ptr<ShaderData>>;
         [[nodiscard]] auto compile_shader(Stage expected, const std::filesystem::path& source, const vkc::BuildDesc& build)
             -> Result<vkl::ref_ptr<ShaderData>>;
         /** The same data if the source didn't change, a rebuilt one if it did. Without a source: always the same. */
@@ -127,6 +129,15 @@ namespace vkshd
         [[nodiscard]] static auto load(const std::filesystem::path& spv, const vkc::BuildDesc& build = {}) -> Result<shader>
         {
             auto data = detail::load_shader(S, spv, std::nullopt, build);
+            if (!data) return std::unexpected{ std::move(data.error()) };
+            return shader{ std::move(*data) };
+        }
+
+        /** A module built into the program; 'name' is what errors and debug names call it. Never reloads: there is no file. */
+        [[nodiscard]] static auto load(std::span<const std::uint32_t> words, std::string_view name, const vkc::BuildDesc& build = {})
+            -> Result<shader>
+        {
+            auto data = detail::load_shader(S, vkc::spirv::Words{ words.begin(), words.end() }, name, build);
             if (!data) return std::unexpected{ std::move(data.error()) };
             return shader{ std::move(*data) };
         }
@@ -233,10 +244,12 @@ namespace vkshd
         vk::CullModeFlags     cull          = vk::CullModeFlagBits::eNone;
         vk::FrontFace         front         = vk::FrontFace::eCounterClockwise;
         bool                  blend         = false;   ///< Alpha blending (src alpha, 1 - src alpha)
+        bool                  premultiplied = false;   ///< With 'blend': the colors come already multiplied by their alpha (1, 1 - src alpha), as Qt Quick's do
         bool                  depth_test    = false;
         bool                  depth_write   = false;
         vk::CompareOp         depth_compare = vk::CompareOp::eLess;
         std::uint32_t         colors        = 1;       ///< Color attachments drawn into
+        vk::SampleCountFlagBits samples     = vk::SampleCountFlagBits::e1;   ///< As the images drawn into
     };
 
     namespace detail

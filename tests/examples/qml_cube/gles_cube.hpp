@@ -14,7 +14,7 @@
 class GlesCube : public QQuickItem
 {
     Q_OBJECT
-    QML_ELEMENT
+    QML_NAMED_ELEMENT(Cube)   // VulkanCube's name in its own program: Main.qml serves both
     /** Degrees around the cube's axis. */
     Q_PROPERTY(qreal angle READ angle WRITE setAngle NOTIFY angleChanged FINAL)
     /** Degrees of the lamp around the cube: 0 is right, 90 in front, 180 left, 270 behind. */

@@ -7,11 +7,11 @@ Window {
     height: 420
     visible: true
     color: "#131313"
-    title: qsTr("A rock cube and its shadow on OpenGL ES")
+    title: qsTr("A rock cube and its shadow")
 
     property bool moving: true   // the test holds it still
 
-    GlesCube {
+    Cube {   // GlesCube or VulkanCube: whichever this program was built with
         id: cube
         anchors {
             top: parent.top

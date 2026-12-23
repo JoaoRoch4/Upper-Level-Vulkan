@@ -1,6 +1,8 @@
 #pragma once
 #include "annotations.hpp"
 #include "vk_config.hpp"
+#include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <format>
 #include <string_view>
@@ -69,12 +71,30 @@ namespace vkl
         std::string_view     name{};   ///< Debug name (validation messages, RenderDoc); ignored in Release
     };
 
-    /** Image request: 2D, one mip, one layer, device-local. */
+    /** Levels of a full mip pyramid: halved until 1x1. */
+    [[nodiscard]] constexpr auto mip_count(vk::Extent2D extent) noexcept -> std::uint32_t
+    {
+        return static_cast<std::uint32_t>(std::bit_width(std::max(extent.width, extent.height)));
+    }
+    static_assert(mip_count({ 1024, 1024 }) == 11U);
+    static_assert(mip_count({ 5, 1 }) == 3U);   // 5x1, 2x1, 1x1
+
+    /** Size of one level: each side halves, rounded down, and stops at 1. */
+    [[nodiscard]] constexpr auto mip_extent(vk::Extent2D extent, std::uint32_t level) noexcept -> vk::Extent2D
+    {
+        return { std::max(extent.width >> level, 1U), std::max(extent.height >> level, 1U) };
+    }
+    static_assert(mip_extent({ 5, 1 }, 1) == vk::Extent2D{ 2, 1 });
+
+    /** Image request: 2D, one layer, device-local. */
     struct VKL_REFLECT ImageDesc
     {
-        vk::Extent2D        extent{};                              ///< Width x height in texels, one mip, one layer
+        vk::Extent2D        extent{};                              ///< Width x height in texels of the largest level
         vk::Format          format{ vk::Format::eR8G8B8A8Srgb };  ///< sRGB by default: textures are color
         vk::ImageUsageFlags usage{};                              ///< Every way the image will be used
+        std::uint32_t       mips{ 1 };                            ///< Levels, up to mip_count(extent)
+        /// More than one: a color target for antialiasing, resolved into a plain image by RenderTarget::resolve
+        vk::SampleCountFlagBits samples{ vk::SampleCountFlagBits::e1 };
         std::string_view    name{};                               ///< Debug name; ignored in Release
     };
 }

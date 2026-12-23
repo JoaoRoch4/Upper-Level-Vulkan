@@ -7,11 +7,15 @@ namespace vkl::global
     {
         auto ctx = factory.build();
         if (!ctx) return std::unexpected{ ctx.error() };
+        return init(std::move(*ctx));
+    }
 
-        auto allocator = Allocator::create(*ctx);
+    auto init(ref_ptr<GpuContext> context) -> std::expected<void, vke::GpuError>
+    {
+        auto allocator = Allocator::create(context);
         if (!allocator) return std::unexpected{ vke::GpuError::AllocatorFailed };
 
-        gpu   = std::move(*ctx);
+        gpu   = std::move(context);
         alloc = std::move(*allocator);
         return {};
     }
