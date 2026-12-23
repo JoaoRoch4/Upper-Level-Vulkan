@@ -148,3 +148,18 @@ O usuário: "Fazer o quadrado com sombra na parede, no chão, só que no vulcão
 - Uma mensagem da validação é do Qt e o teste da janela a desconta: a `QVulkanWindow` reaproveita o semáforo do present antes da hora (`VUID-vkQueueSubmit-pSignalSemaphores-00067`).
 - **Sem teste:** a RTX 3060, Wayland e Windows.
 - **Próximo passo possível:** uma segunda fila para o Qt quando a GPU tiver (a RTX tem; o lavapipe só tem uma). Aí o laço `threaded` e um `GpuThread` ao lado de uma janela ficam seguros.
+
+## O cubo só com o SDL3, no Wayland (2026-12-23)
+
+O usuário: "Você vai fazer a mesma coisa, mas usando apenas o SDL3. No Wayland." e "E também você vai ter que ampliar a STL com as funções do SDL3."
+
+![cubo pelo SDL3, em GLES e em Vulkan](sdl-cube.png)
+
+- A janela, os eventos e o contexto são o `owl::sdl` da owl-stl (0.28.0), feito para isto. Sem Qt nem ImGui.
+- `vkl_example_sdl_cube` desenha pelo vkg e `vkl_example_sdl_cube_vulkan` pela vkl, com os mesmos shaders e a mesma pedra do `qml_cube`. O laço, os argumentos e o teste são um template só (`window.hpp`); cada programa dá o seu `Painter`.
+- Só Wayland: sem compositor, o programa diz isso e sai com 1, em vez de cair no X11.
+- **A cor:** os shaders já escrevem em sRGB, e a swapchain sRGB do `Presenter` codificaria de novo. Daí o `.encoded = true`, que pede uma UNORM.
+- GLES e Vulkan lado a lado no Mesa (llvmpipe e lavapipe), em 4 poses: diferença média de 0,37 a 0,46 em 255, e 0,16% dos pixels passam de 8.
+- Conferido num Weston sem monitor, com a validação de sincronização: a pedra, o relevo, a luz, a sombra, a mudança de tamanho e o fechamento da janela. O teste falha sem a sombra, com a lâmpada apagada, sem a cor da pedra e sem o mapa de normais (visto no cubo em GLES; o juiz é o mesmo dos dois).
+- Debug e Release sem avisos no código daqui; os 12 ctests passam, com a stl baixada do commit fixado.
+- **Sem teste:** a RTX 3060, a Adreno e um desktop Wayland de verdade (KDE, GNOME).

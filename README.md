@@ -85,6 +85,7 @@ Raw Vulkan asks the programmer to remember a long list of rules: which layout an
   const auto quick = vkqt::Quick::start(vkl::GpuFactory{}.app_name("player"));   // before the first window
   ```
 - **A cube in Qt Quick**: `tests/examples/qml_cube/` is a rock cube with a physically based material (color, normal, occlusion, roughness and metalness maps, CC0, from Poly Haven), a moving lamp, and a floor and a wall that take its soft shadow. The same QML and the same shaders twice: on GLES 3.2 through vkg (`vkl_example_qml_cube`, a `QSGRenderNode`) and on Vulkan through vkqt (`vkl_example_qml_cube_vulkan`; `--window` for the one without QML). `python build.py --qml /opt/Qt/6.12.1/gcc_64` builds both. ![cube](docs/qml-cube-vulkan.png)
+- **The same cube with SDL3 alone**: `tests/examples/sdl_cube/` draws that scene, with the same shaders, in a Wayland window made by SDL3 through the owl-stl's `owl::sdl`: no Qt, no QML, no ImGui. `vkl_example_sdl_cube` is GLES 3.2 (vkg), `vkl_example_sdl_cube_vulkan` is Vulkan (`Presenter` + vkpipe); the bench's option builds both. Without a monitor: `tests/examples/sdl_cube/headless.sh <build dir>`. ![cube](docs/sdl-cube.png)
 - **Introspection**: `tools/vkl_meta.py` reads clang's AST and generates `meta_generated.hpp`: every `vke` enum by name with its doc comment, and every `VKL_REFLECT` struct's fields with type, default value and doc. All of it is `constexpr`.
 
 ## Building

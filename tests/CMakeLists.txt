@@ -148,6 +148,13 @@ if(VKL_VKC)
     add_test(NAME triangle COMMAND vkl_triangle --frames 60)
     set_tests_properties(triangle PROPERTIES TIMEOUT 60 LABELS display)
 endif()
+# The rock cube of qml_cube without Qt: windows by the stl's owl::sdl, one in GLES and one in Vulkan
+if(VKL_VKC AND VKL_VKG AND VKL_GLES_LIBRARY)
+    if(NOT TARGET owl::sdl)
+        add_subdirectory(${owlstl_SOURCE_DIR}/src/external/sdl ${CMAKE_CURRENT_BINARY_DIR}/owl-sdl)   # uses the SDL above
+    endif()
+    add_subdirectory(examples/sdl_cube)
+endif()
 
 # Needs a display (Wayland); skip with: ctest -LE display
 add_test(NAME bench_autopilot COMMAND vkl_bench --frames 60 WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})

@@ -61,7 +61,7 @@ FetchContent_MakeAvailable(vulkan_headers vma volk stb)
 # (owl::vk, owl::gl, owl::glesk) the target is already there and this commit isn't used.
 if(NOT TARGET owl::owl)
     FetchContent_Declare(owlstl
-        URL https://github.com/JoaoRoch4/owl-stl/archive/680c605601984d1587614e91ddfb6aed89719e6a.tar.gz   # 0.27.0
+        URL https://github.com/JoaoRoch4/owl-stl/archive/f84bcda19b32c84492d5af346dc48d9a484338da.tar.gz   # 0.28.0
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         SYSTEM)   # its headers aren't held to our warnings
     FetchContent_MakeAvailable(owlstl)
