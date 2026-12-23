@@ -186,9 +186,9 @@ namespace vkpipe
                 cmd_.setScissorWithCount(scissor);
                 cmd_.setRasterizerDiscardEnable(vk::False);
                 cmd_.setPolygonModeEXT(vk::PolygonMode::eFill);
-                cmd_.setRasterizationSamplesEXT(vk::SampleCountFlagBits::e1);
+                cmd_.setRasterizationSamplesEXT(s.samples);
                 const vk::SampleMask all = ~vk::SampleMask{ 0 };
-                cmd_.setSampleMaskEXT(vk::SampleCountFlagBits::e1, all);
+                cmd_.setSampleMaskEXT(s.samples, all);
                 cmd_.setAlphaToCoverageEnableEXT(vk::False);
                 cmd_.setCullMode(s.cull);
                 cmd_.setFrontFace(s.front);

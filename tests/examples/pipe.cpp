@@ -81,43 +81,68 @@ namespace
         return std::move(cmd).run().has_value() && multiplied(*buffer, factor);
     }
 
+    constexpr vk::Extent2D canvas{ 64, 64 };
+
     /**
-     * Draws the starter triangle into a 64x64 RGBA8 image and reads it back.
-     * The fragment shader writes (uv, 0.5, 1), uv = pixel center / 64, so
-     * every pixel's color is known in advance.
+     * Draws three vertices into a 64x64 RGBA8 image and reads it back, empty
+     * on failure. More than one sample draws into a multisampled image first,
+     * resolved into the one read.
+     */
+    template <typename Program>
+    auto drawn(const Program& what, vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1) -> std::vector<std::uint8_t>
+    {
+        const bool multisampled = samples != vk::SampleCountFlagBits::e1;
+        auto image = vkl::global::alloc->create_image({ .extent = canvas, .format = vk::Format::eR8G8B8A8Unorm,
+                                                        .usage  = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
+                                                        .name   = "pipe test target" });
+        auto readback = vkl::global::alloc->create_buffer({ .size = canvas.width * canvas.height * 4, .usage = vkl::BufferUsage::eTransferDst,
+                                                            .memory = vke::Memory::Readback, .name = "pipe test pixels" });
+        auto many = vkl::global::alloc->create_image({ .extent = canvas, .format = vk::Format::eR8G8B8A8Unorm,
+                                                       .usage  = vk::ImageUsageFlagBits::eColorAttachment, .samples = samples,
+                                                       .name   = "pipe test samples" });
+        if (!image || !readback || !many) return {};
+        const vk::Device device = vkl::global::gpu->device();
+        const auto view_of = [device](const vkl::GpuImage& of) {
+            return device.createImageViewUnique(vk::ImageViewCreateInfo{ {}, of.image(), vk::ImageViewType::e2D,
+                                                                          vk::Format::eR8G8B8A8Unorm, {}, vkl::color_range }).value;
+        };
+        const auto view      = view_of(**image);
+        const auto many_view = view_of(**many);
+        if (!view || !many_view) return {};
+
+        vkl::CmdBuffer cmd;
+        cmd.use((*image)->state(), vke::Use::ColorTarget);
+        if (multisampled) cmd.use((*many)->state(), vke::Use::ColorTarget);
+        {
+            const auto scope = cmd.render({ .view = multisampled ? *many_view : *view, .extent = canvas,
+                                            .clear   = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 0.0F },
+                                            .resolve = multisampled ? *view : vk::ImageView{} });
+            if (!ok(vkpipe::use(cmd, what).viewport(canvas).draw(3))) return {};
+        }
+        cmd.use((*image)->state(), vke::Use::CopySrc);
+        cmd.copyImageToBuffer((*image)->image(), Layout::eCopySrc, (*readback)->buffer(),
+                              vk::BufferImageCopy{ 0, 0, 0, vkl::color_layer, { 0, 0, 0 }, { canvas.width, canvas.height, 1 } });
+        cmd.to_host();
+        if (!std::move(cmd).run()) return {};
+
+        std::vector<std::uint8_t> pixels(canvas.width * canvas.height * 4);
+        std::memcpy(pixels.data(), (*readback)->mapped().data(), pixels.size());
+        return pixels;
+    }
+
+    /**
+     * The starter triangle, which covers the whole image. Its fragment shader
+     * writes (uv, 0.5, 1), uv = pixel center / 64, so every pixel's color is
+     * known in advance.
      */
     template <typename Program>
     auto run_graphics(const Program& what) -> bool
     {
-        constexpr vk::Extent2D extent{ 64, 64 };
-        auto image = vkl::global::alloc->create_image({ .extent = extent, .format = vk::Format::eR8G8B8A8Unorm,
-                                                        .usage  = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
-                                                        .name   = "pipe test target" });
-        auto readback = vkl::global::alloc->create_buffer({ .size = extent.width * extent.height * 4, .usage = vkl::BufferUsage::eTransferDst,
-                                                            .memory = vke::Memory::Readback, .name = "pipe test pixels" });
-        if (!image || !readback) return false;
-        const vk::Device device = vkl::global::gpu->device();
-        auto [view_result, view] = device.createImageViewUnique(vk::ImageViewCreateInfo{ {}, (*image)->image(), vk::ImageViewType::e2D,
-                                                                                          vk::Format::eR8G8B8A8Unorm, {}, vkl::color_range });
-        if (view_result != vk::Result::eSuccess) return false;
-
-        vkl::CmdBuffer cmd;
-        cmd.use((*image)->state(), vke::Use::ColorTarget);
-        {
-            const auto scope = cmd.render({ .view = *view, .extent = extent, .clear = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 0.0F } });
-            if (!ok(vkpipe::use(cmd, what).viewport(extent).draw(3))) return false;
-        }
-        cmd.use((*image)->state(), vke::Use::CopySrc);
-        cmd.copyImageToBuffer((*image)->image(), Layout::eCopySrc, (*readback)->buffer(),
-                              vk::BufferImageCopy{ 0, 0, 0, vkl::color_layer, { 0, 0, 0 }, { extent.width, extent.height, 1 } });
-        cmd.to_host();
-        if (!std::move(cmd).run()) return false;
-
-        std::vector<std::uint8_t> pixels(extent.width * extent.height * 4);
-        std::memcpy(pixels.data(), (*readback)->mapped().data(), pixels.size());
+        const std::vector<std::uint8_t> pixels = drawn(what);
+        if (pixels.empty()) return false;
         for (const auto& [x, y] : { std::pair{ 16U, 48U }, std::pair{ 0U, 0U }, std::pair{ 63U, 63U } })
         {
-            const auto* p      = &pixels[(y * extent.width + x) * 4];
+            const auto* p      = &pixels[(y * canvas.width + x) * 4];
             const auto  expect_channel = [](std::uint32_t pixel) { return static_cast<int>((static_cast<float>(pixel) + 0.5F) / 64.0F * 255.0F + 0.5F); };
             const bool  close  = std::abs(p[0] - expect_channel(x)) <= 2 && std::abs(p[1] - expect_channel(y)) <= 2 && std::abs(p[2] - 128) <= 2 && p[3] == 255;
             if (!close)
@@ -127,6 +152,15 @@ namespace
             }
         }
         return true;
+    }
+
+    /** Pixels a shape covers in part: its edge, when more than one sample is taken. */
+    auto half_covered(const std::vector<std::uint8_t>& pixels) -> int
+    {
+        int found = 0;
+        for (std::size_t i = 3; i < pixels.size(); i += 4)   // alpha: 0 outside, 1 inside
+            if (pixels[i] > 0 && pixels[i] < 255) ++found;
+        return found;
     }
 
     auto read(const fs::path& path) -> std::string
@@ -424,6 +458,28 @@ void main() { far.v = 1u; }
                 expect(ok(blended) && run_graphics(**blended), "shader objects with blending: the same pixels");
                 auto many = vkshd::Objects::graphics(*vs, *fs, { .colors = vkshd::DrawState::max_colors + 1 });
                 expect(!many && many.error().kind == vkc::ErrorKind::WrongType, "nine color attachments: refused");
+            }
+            // A slanted edge across the image. One sample: a pixel is in or out. Four: the edge gets shades in between
+            std::ofstream{ dir / "slope.vert.glsl" } << "#version 460\nlayout(location = 0) out vec2 uv;\nvoid main()\n{\n"
+                "    vec2 corner[3] = vec2[](vec2(-1.0, -1.0), vec2(0.7, -1.0), vec2(-1.0, 1.0));\n"
+                "    uv = corner[gl_VertexIndex];\n    gl_Position = vec4(uv, 0.0, 1.0);\n}\n";
+            constexpr auto four  = vk::SampleCountFlagBits::e4;
+            auto           slope = vkshd::shader<Stage::vertex>::compile(dir / "slope.vert.glsl");
+            expect(ok(slope), "a triangle with a slanted edge: compiled");
+            if (slope)
+            {
+                const auto edge = [&](vk::SampleCountFlagBits samples) {
+                    auto made = vkpipe::pipeline<vkpipe::kind::graphics>::create({ .vertex = *slope, .fragment = *fs,
+                        .colors = { vk::Format::eR8G8B8A8Unorm }, .state = { .samples = samples } });
+                    return ok(made) ? half_covered(drawn(**made, samples)) : -1;
+                };
+                expect(edge(vk::SampleCountFlagBits::e1) == 0, "one sample: hard edge");
+                expect(edge(four) > 32, "four samples, resolved: soft edge (pipeline)");
+                if (vkl::global::gpu->shader_objects())
+                {
+                    auto made = vkshd::Objects::graphics(*slope, *fs, { .samples = four });
+                    expect(ok(made) && half_covered(drawn(**made, four)) > 32, "four samples, resolved: soft edge (shader objects)");
+                }
             }
             auto no_viewport = draw ? vkpipe::use(vkl::CmdBuffer{}, **draw).draw(3) : vkc::Result<void>{};
             expect(!no_viewport, "draw() without viewport(): refused");

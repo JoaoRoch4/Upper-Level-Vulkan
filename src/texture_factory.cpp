@@ -4,7 +4,9 @@
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
 #include <vkl/vk_names.hpp>
+#include <array>
 #include <cstring>
+#include <vector>
 #include <stb_image.h>   // declarations only; the implementation lives in stb_impl.cpp
 
 namespace
@@ -70,16 +72,31 @@ namespace vkl
         return from_rgba({ pixels.get(), bytes }, extent, space, label);
     }
 
+    auto TextureFactory::from_rgba(std::span<const std::uint8_t> pixels, vk::Extent2D extent, vke::ColorSpace space,
+                                   std::string_view label) -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
+    {
+        const std::array level{ TextureLevel{ pixels, extent } };
+        return from_levels(level, space, label);
+    }
+
     /**
      * Uploads tightly packed RGBA8 pixels into a new device-local texture.
      * Staging buffer lives only for this call; the upload is synchronous.
      */
-    auto TextureFactory::from_rgba(std::span<const std::uint8_t> pixels, vk::Extent2D extent, vke::ColorSpace space,
-                                   std::string_view label) -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
+    auto TextureFactory::from_levels(std::span<const TextureLevel> levels, vke::ColorSpace space, std::string_view label)
+        -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
     {
-        const vk::DeviceSize bytes = static_cast<vk::DeviceSize>(extent.width)
-                                   * static_cast<vk::DeviceSize>(extent.height) * 4U;
-        if (pixels.size() != bytes) return std::unexpected{ vke::TextureError::BadSize };
+        if (levels.empty() || levels.size() > mip_count(levels.front().extent))
+            return std::unexpected{ vke::TextureError::BadSize };
+        const vk::Extent2D extent = levels.front().extent;
+        vk::DeviceSize     bytes{ 0 };
+        for (std::uint32_t i = 0; const TextureLevel& level : levels)
+        {
+            const vk::DeviceSize wanted = static_cast<vk::DeviceSize>(level.extent.width) * level.extent.height * 4U;
+            if (level.extent != mip_extent(extent, i++) || level.pixels.size() != wanted)
+                return std::unexpected{ vke::TextureError::BadSize };
+            bytes += wanted;
+        }
 
         auto staging = alloc_->create_buffer({
             .size   = bytes,
@@ -90,7 +107,12 @@ namespace vkl
         if (!staging) return std::unexpected{ vke::TextureError::AllocFailed };
 
         // uint8 -> std::byte span: memcpy avoids an element-wise conversion
-        std::memcpy((*staging)->mapped().data(), pixels.data(), pixels.size());
+        std::span<std::byte> out = (*staging)->mapped();
+        for (const TextureLevel& level : levels)
+        {
+            std::memcpy(out.data(), level.pixels.data(), level.pixels.size());
+            out = out.subspan(level.pixels.size());
+        }
 
         const vk::Format format = space == vke::ColorSpace::Srgb ? vk::Format::eR8G8B8A8Srgb
                                                                  : vk::Format::eR8G8B8A8Unorm;
@@ -99,11 +121,12 @@ namespace vkl
             .format = format,
             // copied into, sampled, and usable as a blit source (blit_fit)
             .usage  = ImageUsage::eTransferDst | ImageUsage::eTransferSrc | ImageUsage::eSampled,
+            .mips   = static_cast<std::uint32_t>(levels.size()),
             .name   = label,
         });
         if (!image) return std::unexpected{ vke::TextureError::AllocFailed };
 
-        if (!upload(**staging, **image)) return std::unexpected{ vke::TextureError::UploadFailed };
+        if (!upload(**staging, **image, levels)) return std::unexpected{ vke::TextureError::UploadFailed };
 
         const auto view_info = vk::ImageViewCreateInfo{}
                                    .setImage((*image)->image())
@@ -123,20 +146,26 @@ namespace vkl
      * The image's state derives both barriers: Undefined -> CopyDst -> ShaderRead,
      * where every texture rests between frames.
      */
-    auto TextureFactory::upload(const GpuBuffer& staging, GpuImage& image) -> bool
+    auto TextureFactory::upload(const GpuBuffer& staging, GpuImage& image, std::span<const TextureLevel> levels) -> bool
     {
         ImageState& state = image.state();
         return pool_->submit_now([&](vk::CommandBuffer cmd) {
             state.use(cmd, vke::Use::CopyDst);
 
-            const vk::Extent2D        size = state.extent();
-            const vk::BufferImageCopy region{
-                0, 0, 0,       // buffer offset, row length, height: 0 = tightly packed
-                color_layer,   // mip 0, layer 0, 1 layer
-                { 0, 0, 0 },
-                { size.width, size.height, 1 },
-            };
-            cmd.copyBufferToImage(staging.buffer(), state.image(), Layout::eCopyDst, region);
+            std::vector<vk::BufferImageCopy> regions;
+            regions.reserve(levels.size());
+            vk::DeviceSize offset{ 0 };
+            for (std::uint32_t mip = 0; const TextureLevel& level : levels)
+            {
+                regions.push_back(vk::BufferImageCopy{
+                    offset, 0, 0,   // row length, height: 0 = tightly packed
+                    { Aspect::eColor, mip++, 0, 1 },
+                    { 0, 0, 0 },
+                    { level.extent.width, level.extent.height, 1 },
+                });
+                offset += level.pixels.size();
+            }
+            cmd.copyBufferToImage(staging.buffer(), state.image(), Layout::eCopyDst, regions);
 
             state.use(cmd, vke::Use::ShaderRead);
         }).has_value();

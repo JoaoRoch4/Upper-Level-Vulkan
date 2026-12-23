@@ -109,6 +109,7 @@ namespace vkl
         vk::Extent2D         extent;                                                ///< Render area, from (0, 0)
         vk::AttachmentLoadOp load  = vk::AttachmentLoadOp::eClear;                  ///< eLoad keeps what is there
         vk::ClearColorValue  clear = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 1.0F };   ///< Used when load is eClear
+        vk::ImageView        resolve{};   ///< Set when 'view' is multisampled: gets the average, and the samples are dropped
     };
 
     /**

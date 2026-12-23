@@ -18,6 +18,9 @@ namespace vkl::global
 
     [[nodiscard]] auto init(const GpuFactory& factory) -> std::expected<void, vke::GpuError>;
 
+    /** The same for a context that already exists, e.g. one that adopted a toolkit's device. */
+    [[nodiscard]] auto init(ref_ptr<GpuContext> context) -> std::expected<void, vke::GpuError>;
+
     /**
      * Creates a worker on global::gpu and installs it. Returns the previous one
      * (ownership passes to the caller: keep it, hand it on, or let it go).

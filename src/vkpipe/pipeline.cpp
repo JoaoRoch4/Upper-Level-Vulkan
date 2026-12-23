@@ -54,7 +54,7 @@ namespace vkpipe
             const auto viewport = vk::PipelineViewportStateCreateInfo{}.setViewportCount(1).setScissorCount(1);   // values are dynamic
             const auto raster   = vk::PipelineRasterizationStateCreateInfo{}
                                     .setPolygonMode(vk::PolygonMode::eFill).setCullMode(s.cull).setFrontFace(s.front).setLineWidth(1.0F);
-            const vk::PipelineMultisampleStateCreateInfo   multisample{};
+            const vk::PipelineMultisampleStateCreateInfo   multisample{ {}, s.samples };
             const auto depth = vk::PipelineDepthStencilStateCreateInfo{}
                                    .setDepthTestEnable(s.depth_test).setDepthWriteEnable(s.depth_write).setDepthCompareOp(s.depth_compare);
             const auto attachment = vk::PipelineColorBlendAttachmentState{}

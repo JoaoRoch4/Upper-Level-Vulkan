@@ -243,11 +243,13 @@ namespace vkl::meta
 
     template <>
     inline constexpr auto struct_info<vkl::ImageDesc> = StructInfo{
-        "vkl::ImageDesc", "Image request: 2D, one mip, one layer, device-local.",
+        "vkl::ImageDesc", "Image request: 2D, one layer, device-local.",
         std::tuple{
-            Field{ "extent", &vkl::ImageDesc::extent, "vk::Extent2D", "{}", "Width x height in texels, one mip, one layer" },
+            Field{ "extent", &vkl::ImageDesc::extent, "vk::Extent2D", "{}", "Width x height in texels of the largest level" },
             Field{ "format", &vkl::ImageDesc::format, "vk::Format", "{ vk::Format::eR8G8B8A8Srgb }", "sRGB by default: textures are color" },
             Field{ "usage", &vkl::ImageDesc::usage, "vk::ImageUsageFlags", "{}", "Every way the image will be used" },
+            Field{ "mips", &vkl::ImageDesc::mips, "std::uint32_t", "{ 1 }", "Levels, up to mip_count(extent)" },
+            Field{ "samples", &vkl::ImageDesc::samples, "vk::SampleCountFlagBits", "{ vk::SampleCountFlagBits::e1 }", "More than one: a color target for antialiasing, resolved into a plain image by RenderTarget::resolve" },
             Field{ "name", &vkl::ImageDesc::name, "std::string_view", "{}", "Debug name; ignored in Release" },
         },
     };
@@ -282,6 +284,7 @@ namespace vkl::meta
             Field{ "extent", &vkl::RenderTarget::extent, "vk::Extent2D", "", "Render area, from (0, 0)" },
             Field{ "load", &vkl::RenderTarget::load, "vk::AttachmentLoadOp", "vk::AttachmentLoadOp::eClear", "eLoad keeps what is there" },
             Field{ "clear", &vkl::RenderTarget::clear, "vk::ClearColorValue", "vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 1.0F }", "Used when load is eClear" },
+            Field{ "resolve", &vkl::RenderTarget::resolve, "vk::ImageView", "{}", "Set when 'view' is multisampled: gets the average, and the samples are dropped" },
         },
     };
 

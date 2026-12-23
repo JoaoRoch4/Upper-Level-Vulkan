@@ -237,6 +237,7 @@ namespace vkshd
         bool                  depth_write   = false;
         vk::CompareOp         depth_compare = vk::CompareOp::eLess;
         std::uint32_t         colors        = 1;       ///< Color attachments drawn into
+        vk::SampleCountFlagBits samples     = vk::SampleCountFlagBits::e1;   ///< As the images drawn into
     };
 
     namespace detail

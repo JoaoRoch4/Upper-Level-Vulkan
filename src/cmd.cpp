@@ -75,12 +75,18 @@ namespace vkl
 
     auto Cmd::render(const RenderTarget& target) const -> RenderScope
     {
-        const auto color = vk::RenderingAttachmentInfo{}
+        // Resolving happens as a color write, so 'resolve' rests in Use::ColorTarget like 'view'.
+        // The samples are of no use afterwards: a tile-based GPU never writes them to memory
+        auto color = vk::RenderingAttachmentInfo{}
                                .setImageView(target.view)
                                .setImageLayout(Layout::eColor)
                                .setLoadOp(target.load)
-                               .setStoreOp(vk::AttachmentStoreOp::eStore)
+                               .setStoreOp(target.resolve ? vk::AttachmentStoreOp::eDontCare : vk::AttachmentStoreOp::eStore)
                                .setClearValue(target.clear);
+        if (target.resolve)
+            color.setResolveMode(vk::ResolveModeFlagBits::eAverage)
+                .setResolveImageView(target.resolve)
+                .setResolveImageLayout(Layout::eColor);
         beginRendering(vk::RenderingInfo{}
                            .setRenderArea({ { 0, 0 }, target.extent })
                            .setLayerCount(1)

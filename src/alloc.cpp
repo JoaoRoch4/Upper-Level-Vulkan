@@ -205,7 +205,7 @@ namespace vkl
     }
 
     /**
-     * Creates a 2D, single-mip image in device-local memory.
+     * Creates a 2D image in device-local memory.
      * No host-access flags in the VMA request, so VMA_MEMORY_USAGE_AUTO picks VRAM.
      */
     auto Allocator::create_image(const ImageDesc& desc) -> std::expected<ref_ptr<GpuImage>, vk::Result>
@@ -214,9 +214,9 @@ namespace vkl
                                     .setImageType(vk::ImageType::e2D)
                                     .setFormat(desc.format)
                                     .setExtent({ desc.extent.width, desc.extent.height, 1 })
-                                    .setMipLevels(1)
+                                    .setMipLevels(desc.mips)
                                     .setArrayLayers(1)
-                                    .setSamples(vk::SampleCountFlagBits::e1)
+                                    .setSamples(desc.samples)
                                     .setTiling(vk::ImageTiling::eOptimal)        // GPU swizzled layout, fast to sample
                                     .setUsage(desc.usage)
                                     .setInitialLayout(Layout::eUndef);
