@@ -2,6 +2,7 @@
 // scene graph's own (no texture in between). Runs on Qt's render thread, in
 // Qt's context; only updatePaintNode() sees the item, with the GUI waiting.
 #include "gles_cube.hpp"
+#include "rock.hpp"
 
 #include <vkg/vkg.hpp>
 
@@ -28,11 +29,13 @@ namespace
 {
     using Pipeline = vkg::pipeline<vkg::kind::graphics>;
 
-    struct Pipelines
+    /** The GL objects: they live as long as the context. */
+    struct Scene
     {
         Pipeline room;
         Pipeline cube;
         Pipeline lamp;
+        Rock     rock;
     };
 
     // The shaders' push constants, byte for byte. Matrices column by column, as GLSL and QMatrix4x4 store them
@@ -104,7 +107,7 @@ namespace
         return Pipeline::create({ .vertex = std::move(*vertex), .fragment = std::move(*fragment), .state = state, .name = name });
     }
 
-    [[nodiscard]] auto make_pipelines() -> vkg::Result<Pipelines>
+    [[nodiscard]] auto make_scene() -> vkg::Result<Scene>
     {
         if (auto loaded = vkg::init(&proc); !loaded) return std::unexpected{ std::move(loaded.error()) };
 
@@ -116,7 +119,9 @@ namespace
         if (!cube) return std::unexpected{ std::move(cube.error()) };
         auto lamp = make_pipeline("lamp", { .blend = true });
         if (!lamp) return std::unexpected{ std::move(lamp.error()) };
-        return Pipelines{ .room = std::move(*room), .cube = std::move(*cube), .lamp = std::move(*lamp) };
+        auto rock = Rock::load();
+        if (!rock) return std::unexpected{ std::move(rock.error()) };
+        return Scene{ .room = std::move(*room), .cube = std::move(*cube), .lamp = std::move(*lamp), .rock = std::move(*rock) };
     }
 
     [[nodiscard]] auto pushed(const QMatrix4x4& matrix) -> Matrix
@@ -180,8 +185,8 @@ namespace
 
         void render(const RenderState* state) override
         {
-            if (!pipelines_ && !failed_) start();
-            if (!pipelines_ || frame_.size.isEmpty()) return;
+            if (!scene_ && !failed_) start();
+            if (!scene_ || frame_.size.isEmpty()) return;
 
             // Qt leaves its own state behind; the clip of an ancestor (clip: true) comes as a scissor
             const QRect clip = state->scissorRect();
@@ -212,14 +217,14 @@ namespace
             const float in_front = std::clamp(lamp_seen.z() + 0.5F, 0.0F, 1.0F);
             const auto  glow     = [&](float share)
             {
-                return draw(pipelines_->lamp, 6, LampPush{ .clip_from_view = pushed(clip_view),
+                return draw(scene_->lamp, 6, LampPush{ .clip_from_view = pushed(clip_view),
                                                            .lamp           = pushed(lamp_seen, glow_radius),
                                                            .glow           = { share * opacity } });
             };
             const auto room = [&]
             {
                 const float side = picture_side(frame_.size);
-                return draw(pipelines_->room, 6, RoomPush{ .clip_from_picture = pushed(clip_picture),
+                return draw(scene_->room, 6, RoomPush{ .clip_from_picture = pushed(clip_picture),
                                                            .eye     = pushed(eye, opacity),
                                                            .lamp    = pushed(lamp, 0),
                                                            .cube    = pushed(cube_from_room.vector(), cube_from_room.scalar()),
@@ -229,10 +234,10 @@ namespace
             };
             const auto cube = [&]
             {
-                return draw(pipelines_->cube, 36, CubePush{ .clip_from_cube = pushed(clip_cube),
+                return draw(scene_->cube, 36, CubePush{ .clip_from_cube = pushed(clip_cube),
                                                             .lamp = pushed(cube_from_room.rotatedVector(lamp), opacity),
                                                             .eye  = pushed(cube_from_room.rotatedVector(eye), 0),
-                                                            .up   = pushed(cube_from_room.rotatedVector(towards_sky), 0) });
+                                                            .up   = pushed(cube_from_room.rotatedVector(towards_sky), 0) }, &scene_->rock);
             };
             // Back to front, which here is always this order
             const auto drawn = room().and_then([&] { return glow(1 - in_front); }).and_then(cube).and_then([&] { return glow(in_front); });
@@ -240,7 +245,7 @@ namespace
         }
 
         /** The context is going away (or the node is): GL objects go with it. */
-        void releaseResources() override { pipelines_.reset(); }
+        void releaseResources() override { scene_.reset(); }
 
         [[nodiscard]] auto changedStates() const -> StateFlags override
         {
@@ -251,9 +256,11 @@ namespace
 
     private:
         template <typename Push>
-        [[nodiscard]] auto draw(const Pipeline& pipeline, std::uint32_t vertices, const Push& push) const -> vkg::Result<void>
+        [[nodiscard]] auto draw(const Pipeline& pipeline, std::uint32_t vertices, const Push& push, const Rock* rock = nullptr) const -> vkg::Result<void>
         {
-            return vkg::use(pipeline)
+            auto bound = vkg::use(pipeline);
+            if (rock != nullptr) bound.bind("color_map", rock->color).bind("normal_map", rock->normal).bind("arm_map", rock->arm);
+            return bound
                 .push(push)
                 .viewport(static_cast<std::uint32_t>(frame_.framebuffer.width()), static_cast<std::uint32_t>(frame_.framebuffer.height()))
                 .draw(vertices);
@@ -261,9 +268,9 @@ namespace
 
         void start()
         {
-            auto made = make_pipelines();
+            auto made = make_scene();
             if (!made) return fail(made.error());
-            pipelines_.emplace(std::move(*made));
+            scene_.emplace(std::move(*made));
             // GLES's own function: GLubyte is an unsigned char, the text is ASCII
             driver_ = QString::fromLatin1(std::bit_cast<const char*>(glGetString(GL_VERSION)));
         }
@@ -271,11 +278,11 @@ namespace
         void fail(const vkg::Error& error)
         {
             failed_ = true;
-            pipelines_.reset();
+            scene_.reset();
             driver_ = QString::fromStdString(error.report());
         }
 
-        std::optional<Pipelines> pipelines_;
+        std::optional<Scene>     scene_;
         QString                  driver_;
         Frame                    frame_;
         bool                     failed_ = false;
