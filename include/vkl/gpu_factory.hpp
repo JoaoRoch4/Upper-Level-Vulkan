@@ -227,8 +227,12 @@ namespace vkl
         auto validation(bool enabled) noexcept OWL_LIFETIMEBOUND -> GpuFactory&;        ///< Ignored in Release: no layers there
         auto sync_validation(bool enabled) noexcept OWL_LIFETIMEBOUND -> GpuFactory&;   ///< Hazard detection (barriers); slower
         auto presentation(std::span<const char* const> surface_extensions) OWL_LIFETIMEBOUND -> GpuFactory&;
+        /** Core features the vkl doesn't need but somebody on its device does. The ones this GPU lacks stay off. */
+        auto optional_features(const vk::PhysicalDeviceFeatures& wanted) noexcept OWL_LIFETIMEBOUND -> GpuFactory&;
 
         [[nodiscard]] auto build() const -> std::expected<ref_ptr<GpuContext>, vke::GpuError>;
+        /** The same on an instance that is already there (build_instance's, made by a factory with the same settings). */
+        [[nodiscard]] auto build(ref_ptr<GpuInstance> instance) const -> std::expected<ref_ptr<GpuContext>, vke::GpuError>;
 
         /** Only the instance, for a toolkit that creates the device: see GpuInstance. */
         [[nodiscard]] auto build_instance() const -> std::expected<ref_ptr<GpuInstance>, vke::GpuError>;
@@ -240,5 +244,6 @@ namespace vkl
         bool                     sync_validation_;
         std::vector<const char*> instance_exts_;
         bool                     present_;
+        vk::PhysicalDeviceFeatures optional_;
     };
 }

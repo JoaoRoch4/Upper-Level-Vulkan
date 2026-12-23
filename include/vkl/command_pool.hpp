@@ -101,7 +101,7 @@ namespace vkl
         FrameRing(ref_ptr<CommandPool> pool, std::vector<FrameSlot> frames) noexcept;
 
         [[nodiscard]] auto submit_impl(std::span<const vk::SemaphoreSubmitInfo> waits,
-                                       std::span<const vk::SemaphoreSubmitInfo> signals)
+                                       std::span<const vk::SemaphoreSubmitInfo> signaled)
             -> std::expected<void, vk::Result>;
 
         ref_ptr<CommandPool> pool_;     // first: frames are destroyed before the pool

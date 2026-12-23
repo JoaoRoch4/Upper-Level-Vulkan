@@ -6,6 +6,8 @@
 #include <vkl/vk_names.hpp>
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstddef>
 #include <optional>
 
 namespace
@@ -97,6 +99,19 @@ namespace
         }
         return std::nullopt;
     }
+
+    /** The features that both ask for. The struct is nothing but VkBool32s, so it is compared as an array of them. */
+    constexpr auto both(const vk::PhysicalDeviceFeatures& a, const vk::PhysicalDeviceFeatures& b) -> vk::PhysicalDeviceFeatures
+    {
+        using Flags = std::array<vk::Bool32, sizeof(vk::PhysicalDeviceFeatures) / sizeof(vk::Bool32)>;
+        auto       flags = std::bit_cast<Flags>(a);
+        const auto other = std::bit_cast<Flags>(b);
+        for (std::size_t i = 0; i < flags.size(); ++i) flags[i] &= other[i];
+        return std::bit_cast<vk::PhysicalDeviceFeatures>(flags);
+    }
+    static_assert(both(vk::PhysicalDeviceFeatures{}.setWideLines(vk::True).setLargePoints(vk::True),
+                       vk::PhysicalDeviceFeatures{}.setWideLines(vk::True).setMultiViewport(vk::True))
+                  == vk::PhysicalDeviceFeatures{}.setWideLines(vk::True));
 
     struct Candidate
     {
@@ -231,6 +246,7 @@ namespace vkl
         , sync_validation_{ build::debug }
         , instance_exts_{}
         , present_{ false }
+        , optional_{}
     {
     }
 
@@ -246,6 +262,8 @@ namespace vkl
         present_ = true;
         return *this;
     }
+
+    auto GpuFactory::optional_features(const vk::PhysicalDeviceFeatures& wanted) noexcept -> GpuFactory& { optional_ = wanted; return *this; }
 
     auto GpuFactory::build_instance() const -> std::expected<ref_ptr<GpuInstance>, vke::GpuError>
     {
@@ -334,7 +352,13 @@ namespace vkl
     {
         auto instance = build_instance();
         if (!instance) return std::unexpected{ instance.error() };
-        const auto best = (*instance)->best_gpu(min_api_, present_);
+        return build(std::move(*instance));
+    }
+
+    auto GpuFactory::build(ref_ptr<GpuInstance> instance) const -> std::expected<ref_ptr<GpuContext>, vke::GpuError>
+    {
+        if (!instance) return std::unexpected{ vke::GpuError::NoInstance };
+        const auto best = instance->best_gpu(min_api_, present_);
         if (!best) return std::unexpected{ best.error() };
 
         // Explicit count + pointer: with a lone float, overload resolution picks the raw ctor
@@ -347,7 +371,8 @@ namespace vkl
         if (present_) device_extensions.push_back(name(Ext::Swapchain));
 
         vk::DeviceCreateInfo device_info{ {}, queue_info };
-        device_info.setPNext(needs.features());
+        vk::PhysicalDeviceFeatures2 core{ both(best->gpu.getFeatures(), optional_) };
+        device_info.setPNext(needs.features(&core));
         device_info.setPEnabledExtensionNames(device_extensions);
 
         const auto [dev_result, device] = best->gpu.createDevice(device_info);
@@ -364,7 +389,7 @@ namespace vkl
         APP_LOG("[gpu] {} | Vulkan {} | queue {}{}", std::string_view{ props.deviceName.data() },
                 version(best->api), best->queue_family, needs.shader_objects() ? " | shader objects" : "");
 
-        return make_ref<GpuContext>(GpuContext::Key{}, std::move(*instance), *best,
+        return make_ref<GpuContext>(GpuContext::Key{}, std::move(instance), *best,
                                     GpuContext::DeviceOwner{ device, true }, to_vendor(props.vendorID),
                                     needs.shader_objects());
     }

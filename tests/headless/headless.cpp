@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -476,6 +477,37 @@ namespace
         check.expect(errors() == 0, "adopted device: zero validation errors, nothing leaked");
     }
 
+    /**
+     * What Qt needs of a device of ours: every core feature this GPU has. Asking for all of
+     * them must not fail where one is missing, and one of them must really be on: a sampler
+     * with anisotropy is a validation error on a device without that feature.
+     */
+    auto optional(Checker& check) -> void
+    {
+        std::array<vk::Bool32, sizeof(vk::PhysicalDeviceFeatures) / sizeof(vk::Bool32)> all{};
+        all.fill(vk::True);
+        vkl::GpuFactory factory;
+        factory.app_name("vkl optional").optional_features(std::bit_cast<vk::PhysicalDeviceFeatures>(all));
+        auto context = factory.build();
+        check.expect(context.has_value(), "device with every core feature the GPU has");
+        if (!context) return;
+
+        const vk::PhysicalDeviceFeatures has = (*context)->gpu().getFeatures();
+        if (has == std::bit_cast<vk::PhysicalDeviceFeatures>(all)) vkl::println("[SKIP] this GPU lacks no feature: nothing had to stay off");
+        if (has.samplerAnisotropy != vk::True)
+        {
+            vkl::println("[SKIP] no samplerAnisotropy on this GPU");
+            return;
+        }
+        const auto info = vk::SamplerCreateInfo{}.setAnisotropyEnable(vk::True).setMaxAnisotropy(2.0F);
+        {
+            auto [result, sampler] = (*context)->device().createSamplerUnique(info);
+            check.expect(result == vk::Result::eSuccess && errors() == 0, "an optional feature is on: anisotropic sampler, zero errors");
+        }
+        *context = nullptr;
+        check.expect(errors() == 0, "device with optional features: destroyed, zero validation errors");
+    }
+
     auto run(Checker& check) -> void
     {
         auto ctx = vkl::global::init(vkl::GpuFactory{}.app_name("vkl headless"));
@@ -695,6 +727,7 @@ auto main() -> int
 
     Checker check;
     adopted(check);
+    optional(check);
     run(check);
 
     const auto stats = vkl::debug::stats();
