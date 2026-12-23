@@ -1,0 +1,42 @@
+#pragma once
+
+#include <QQuickItem>
+#include <QString>
+#include <QtQmlIntegration/qqmlintegration.h>
+
+/**
+ * A cube drawn by OpenGL ES inside a Qt Quick window: QML turns it (angle)
+ * and places it like any item; the drawing is a scene graph node over vkg.
+ * Position, scale, rotation, opacity and an ancestor's clip all apply. Not
+ * layer.enabled: vkg draws with the window's viewport, and a layer has its own.
+ */
+class GlesCube : public QQuickItem
+{
+    Q_OBJECT
+    QML_ELEMENT
+    /** Degrees around the cube's axis. */
+    Q_PROPERTY(qreal angle READ angle WRITE setAngle NOTIFY angleChanged FINAL)
+    /** What GLES says it runs on once the first frame is drawn, or why nothing is. */
+    Q_PROPERTY(QString driver READ driver NOTIFY driverChanged FINAL)
+
+public:
+    explicit GlesCube(QQuickItem* parent = nullptr);
+
+    [[nodiscard]] auto angle() const -> qreal { return angle_; }
+    void setAngle(qreal degrees);
+    [[nodiscard]] auto driver() const -> QString { return driver_; }
+
+signals:
+    void angleChanged();
+    void driverChanged();
+
+protected:
+    auto updatePaintNode(QSGNode* old, UpdatePaintNodeData* data) -> QSGNode* override;
+    void geometryChange(const QRectF& now, const QRectF& before) override;
+
+private:
+    void setDriver(const QString& driver);
+
+    qreal   angle_ = 0;
+    QString driver_;
+};

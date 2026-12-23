@@ -100,6 +100,7 @@ class Options:
     setup_vcpkg: Path | None
     reflect: bool   # the reflect-cpp example (VKL_REFLECT), from vcpkg
     ktx: bool   # KTX2 textures (VKL_KTX): the libktx from vcpkg.json's ktx feature
+    qml: Path | None   # the Qt Quick example (VKL_BUILD_QML): Qt's folder, or "." for the system's
 
 
 @dataclass(frozen=True)
@@ -172,6 +173,9 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--tidy", action="store_true", help="run clang-tidy (configures build/tidy without PCH)")
     parser.add_argument("--reflect", action="store_true",
                         help="the reflect-cpp introspection example (VKL_REFLECT); needs vcpkg")
+    parser.add_argument("--qml", nargs="?", const=Path(), type=Path, metavar="QT",
+                        help="the Qt Quick example, a cube on GLES in a QML window (VKL_BUILD_QML); "
+                             "QT: Qt's folder (/opt/Qt/6.12.1/gcc_64), default: the system's Qt 6")
     parser.add_argument("--ktx", action="store_true",
                         help="KTX2 textures (VKL_KTX): vkg::Texture::from_ktx2, TextureFactory::from_ktx2; needs vcpkg")
     parser.add_argument("--vcpkg", type=Path, help="vcpkg root (default: $VCPKG_ROOT, then ~/.local/share/vcpkg)")
@@ -252,6 +256,7 @@ def parse_options(argv: list[str]) -> Options:
         setup_vcpkg=setup,
         reflect=bool(args.reflect),
         ktx=bool(args.ktx),
+        qml=args.qml,
     )
 
 
@@ -435,6 +440,8 @@ def configure_args(opts: Options, tools: Toolchain, folder: Path, pch: bool, uni
         f"-DVKL_UNITY_BATCH={opts.batch}",
         f"-DVKL_REFLECT={on_off(opts.reflect)}",
         f"-DVKL_KTX={on_off(opts.ktx)}",
+        f"-DVKL_BUILD_QML={on_off(opts.qml is not None)}",
+        *([f"-DCMAKE_PREFIX_PATH={opts.qml.resolve()}"] if opts.qml not in (None, Path()) else []),
     ]
     if opts.vcpkg is not None:
         args += [
@@ -668,16 +675,22 @@ def setup_vcpkg(target: Path) -> None:
 
 def run_tests(opts: Options, folder: Path) -> None:
     """
-    @brief Runs ctest; the bench test only where a Wayland display exists.
+    @brief Runs ctest; what opens a window only where there is a display.
 
-    Without WAYLAND_DISPLAY (Termux, SSH, CI) the "display" label is skipped
-    instead of failing for a reason that has nothing to do with vkl.
+    The bench ("display") needs Wayland, the Qt Quick example ("window") takes
+    X11 too. Without one (Termux, SSH, CI) the label is skipped instead of
+    failing for a reason that has nothing to do with vkl.
     @param opts Parsed options.
     @param folder Build folder.
     """
     cmd: list[str] = ["ctest", "--test-dir", str(folder), "--output-on-failure"]
+    skipped: list[str] = []
     if not opts.bench or "WAYLAND_DISPLAY" not in os.environ:
-        cmd += ["-LE", "display"]
+        skipped.append("display")
+    if "WAYLAND_DISPLAY" not in os.environ and "DISPLAY" not in os.environ:
+        skipped.append("window")
+    if skipped:
+        cmd += ["-LE", f"^({'|'.join(skipped)})$"]
     if not opts.mingw:
         run(cmd)
         return

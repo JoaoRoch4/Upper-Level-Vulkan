@@ -15,6 +15,8 @@ else()
     set(vkl_bench_default ${VKL_BUILD_TESTS})
 endif()
 option(VKL_BUILD_BENCH "Build the SDL3 + ImGui test bench (needs Wayland)" ${vkl_bench_default})
+# Qt is found only by that example, never by the libraries: off unless asked for (build.py --qml)
+option(VKL_BUILD_QML "Build the Qt Quick example: a cube on GLES in a QML window (needs Qt 6)" OFF)
 option(VKL_REFLECT "Readable introspection example with reflect-cpp (from vcpkg)" OFF)
 # vkc: shader files and compilers. Heavy to build (SPIRV-Tools), and Android never runs Vulkan here
 if(ANDROID)

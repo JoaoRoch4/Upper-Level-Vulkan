@@ -87,6 +87,14 @@ if(VKL_REFLECT)
     set_tests_properties(example_reflect PROPERTIES TIMEOUT 30)
 endif()
 
+# Qt Quick: a cube turning in a QML window, drawn by vkg in Qt's GLES context
+if(VKL_BUILD_QML)
+    if(NOT (VKL_VKC AND VKL_VKG AND VKL_GLES_LIBRARY))
+        message(FATAL_ERROR "VKL_BUILD_QML needs VKL_VKC, VKL_VKG and the GLES library")
+    endif()
+    add_subdirectory(examples/qml_cube)
+endif()
+
 if(NOT VKL_BUILD_BENCH)
     return()   # everything below needs SDL3 + ImGui
 endif()
