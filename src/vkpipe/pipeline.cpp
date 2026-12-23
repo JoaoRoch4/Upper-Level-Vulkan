@@ -59,7 +59,7 @@ namespace vkpipe
                                    .setDepthTestEnable(s.depth_test).setDepthWriteEnable(s.depth_write).setDepthCompareOp(s.depth_compare);
             const auto attachment = vk::PipelineColorBlendAttachmentState{}
                                         .setBlendEnable(s.blend)
-                                        .setSrcColorBlendFactor(vk::BlendFactor::eSrcAlpha)
+                                        .setSrcColorBlendFactor(s.premultiplied ? vk::BlendFactor::eOne : vk::BlendFactor::eSrcAlpha)
                                         .setDstColorBlendFactor(vk::BlendFactor::eOneMinusSrcAlpha)
                                         .setColorBlendOp(vk::BlendOp::eAdd)
                                         .setSrcAlphaBlendFactor(vk::BlendFactor::eOne)

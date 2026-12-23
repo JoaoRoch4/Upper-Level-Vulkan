@@ -481,6 +481,47 @@ void main() { far.v = 1u; }
                     expect(ok(made) && half_covered(drawn(**made, four)) > 32, "four samples, resolved: soft edge (shader objects)");
                 }
             }
+            // Half transparent over nothing. Straight alpha multiplies the color once more; premultiplied leaves it
+            std::ofstream{ dir / "veil.frag.glsl" } << "#version 460\nlayout(location = 0) out vec4 pixel;\n"
+                                                       "void main() { pixel = vec4(0.4, 0.4, 0.4, 0.5); }\n";
+            auto veil = vkshd::shader<Stage::fragment>::compile(dir / "veil.frag.glsl");
+            expect(ok(veil), "a half transparent fragment: compiled");
+            if (veil)
+            {
+                const auto middle = [](const std::vector<std::uint8_t>& pixels) {
+                    return pixels.empty() ? -1 : static_cast<int>(pixels[(canvas.height / 2 * canvas.width + canvas.width / 2) * 4]);
+                };
+                const auto by_pipeline = [&](bool premultiplied) {
+                    auto made = vkpipe::pipeline<vkpipe::kind::graphics>::create({ .vertex = *vs, .fragment = *veil,
+                        .colors = { vk::Format::eR8G8B8A8Unorm }, .state = { .blend = true, .premultiplied = premultiplied } });
+                    return ok(made) ? middle(drawn(**made)) : -1;
+                };
+                const auto by_objects = [&](bool premultiplied) {
+                    auto made = vkshd::Objects::graphics(*vs, *veil, { .blend = true, .premultiplied = premultiplied });
+                    return ok(made) ? middle(drawn(**made)) : -1;
+                };
+                expect(by_pipeline(false) == 51 && by_pipeline(true) == 102, "blending: straight alpha 51, premultiplied 102 (pipeline)");
+                if (vkl::global::gpu->shader_objects())
+                    expect(by_objects(false) == 51 && by_objects(true) == 102, "blending: straight alpha 51, premultiplied 102 (shader objects)");
+            }
+
+            // The same vertex shader as words built into a program: no file behind it
+            auto words = vkc::load<>(dir / "spv" / "triangle.vert.glsl.spv");
+            if (ok(words))
+            {
+                auto built_in = vkshd::shader<Stage::vertex>::load(*words, "built in");
+                expect(ok(built_in), "SPIR-V from memory: loaded and reflected");
+                if (built_in)
+                {
+                    auto made = vkpipe::pipeline<vkpipe::kind::graphics>::create(
+                        { .vertex = *built_in, .fragment = *fs, .colors = { vk::Format::eR8G8B8A8Unorm } });
+                    expect(ok(made) && run_graphics(**made), "SPIR-V from memory: draws the same pixels");
+                }
+                auto other = vkshd::shader<Stage::fragment>::load(*words, "built in");
+                expect(!other && other.error().file == "built in", "a vertex module loaded as fragment: refused, with its name");
+                auto cut = vkshd::shader<Stage::vertex>::load(std::span{ *words }.first(20), "cut short");
+                expect(!cut && cut.error().kind == vkc::ErrorKind::InvalidSpirv, "SPIR-V cut short: refused by the validator");
+            }
             auto no_viewport = draw ? vkpipe::use(vkl::CmdBuffer{}, **draw).draw(3) : vkc::Result<void>{};
             expect(!no_viewport, "draw() without viewport(): refused");
         }

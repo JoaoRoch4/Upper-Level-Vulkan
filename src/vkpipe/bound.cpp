@@ -34,6 +34,9 @@ namespace vkpipe
         constexpr auto alpha_over    = for_every_color(vk::ColorBlendEquationEXT{   // src alpha, 1 - src alpha
             vk::BlendFactor::eSrcAlpha, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd,
             vk::BlendFactor::eOne, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd });
+        constexpr auto premultiplied_over = for_every_color(vk::ColorBlendEquationEXT{   // 1, 1 - src alpha
+            vk::BlendFactor::eOne, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd,
+            vk::BlendFactor::eOne, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd });
 
         /**
          * One recording's descriptor pool. Kept by the command buffer, so it
@@ -203,12 +206,13 @@ namespace vkpipe
                 cmd_.setVertexInputEXT({}, {});   // no vertex buffers: same as the pipelines' empty vertex input
                 if (s.colors > 0)
                 {
-                    const auto& blends = s.blend ? always : never;
+                    const auto& blends   = s.blend ? always : never;
+                    const auto& equation = s.premultiplied ? premultiplied_over : alpha_over;
                     cmd_.setColorBlendEnableEXT(0, vk::ArrayProxy{ s.colors, blends.data() });
                     cmd_.setColorWriteMaskEXT(0, vk::ArrayProxy{ s.colors, every_channel.data() });
                     // Set even with blending off: the validation layer requires it for every
                     // attachment a fragment shader writes (VUID-vkCmdDraw-rasterizerDiscardEnable-09418)
-                    cmd_.setColorBlendEquationEXT(0, vk::ArrayProxy{ s.colors, alpha_over.data() });
+                    cmd_.setColorBlendEquationEXT(0, vk::ArrayProxy{ s.colors, equation.data() });
                 }
             }
         }
