@@ -104,6 +104,7 @@ Opções CMake: `VKL_VKG` (libvkg.a, runtime GLES 3.2; ON quando há `GLES3/gl32
 
 - Sem GPU: lavapipe + `VK_LAYER_KHRONOS_validation` (com sincronização). Qualquer mensagem de validação reprova.
 - Bench sem monitor: `tests/bench_headless.sh build/clang-debug 60 2` (Weston próprio, conferido com `weston-simple-shm`, derrubado no fim). Processo deixado em segundo plano entre turnos é encerrado pelo ambiente: nunca reaproveitar um Weston de outro comando.
+- **Na nuvem** (`.github/workflows/build.yml`, o usuário, 2026-12-24: "E o vkl tambem"): em todo PR e em todo push na `main` que mexe no código, ou à mão (Actions → Build → Run workflow). No Ubuntu 24.04 com o clang 23: o Debug com o `--test` (lavapipe, llvmpipe e a camada de validação) e o `--meta-check`, e o Release, que só compila. Os `.a` de cada um ficam na execução como artifacts. O que abre janela é compilado, mas não roda.
 - Weston headless `--renderer=pixman` + `weston-screenshooter`. **Weston novo por sessão** e conferido antes com `weston-simple-shm` (precisa responder frame callbacks): um Weston que parou de redesenhar trava o present em FIFO para qualquer cliente (provado com `WAYLAND_DEBUG=client`: 0 `done`).
 - Introspecção: `vkl_example_reflect` (reflect-cpp) imprime structs, threads e o heap da VMA em JSON; `Allocator::stats_json()` alimenta `deps/VulkanMemoryAllocator/tools/GpuMemDumpVis`.
 - Adreno 610 expõe só Vulkan 1.1; a vkl pede 1.3, então no celular o headless pode falhar em "no suitable GPU" mesmo compilando.
