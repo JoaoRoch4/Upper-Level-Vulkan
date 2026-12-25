@@ -163,3 +163,7 @@ Opções CMake: `VKL_VKG` (libvkg.a, runtime GLES 3.2; ON quando há `GLES3/gl32
 ## Estilo
 
 C++23, RAII sempre, sem `new`, sem `reinterpret_cast`, `std::expected` para erros, structs `Desc` com designated initializers, comentários em inglês dizendo o porquê. Commits em português.
+
+## O MCP hello3d
+
+Uma cena 3D que o Claude controla numa sessão na nuvem e mostra por screenshots (`.mcp.json`, código de terceiros em `vendor/`). O fluxo, e o que fazer quando as ferramentas não aparecem: `scripts/hello3d.md`.
