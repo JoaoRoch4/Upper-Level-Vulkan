@@ -32,19 +32,19 @@ Window {
             target: null
             maximumPointCount: 1
             dragThreshold: 2
-            onTranslationChanged: (delta) => cube.turnBy(delta.x, delta.y)
+            onTranslationChanged: function(delta: vector2d) { cube.turnBy(delta.x, delta.y) }
         }
 
         PinchHandler {
             target: null
-            onScaleChanged: (delta) => cube.pinchBy(delta, 0)
-            onRotationChanged: (delta) => cube.pinchBy(1, delta)
-            onTranslationChanged: (delta) => cube.turnBy(delta.x, delta.y)
+            onScaleChanged: function(delta: real) { cube.pinchBy(delta, 0) }
+            onRotationChanged: function(delta: real) { cube.pinchBy(1, delta) }
+            onTranslationChanged: function(delta: vector2d) { cube.turnBy(delta.x, delta.y) }
         }
 
         WheelHandler {   // a mouse has no pinch
             target: null
-            onWheel: (event) => cube.pinchBy(Math.pow(1.1, event.angleDelta.y / 120), 0)
+            onWheel: function(event: WheelEvent) { cube.pinchBy(Math.pow(1.1, event.angleDelta.y / 120), 0) }
         }
 
         TapHandler {
