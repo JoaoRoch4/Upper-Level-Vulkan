@@ -142,6 +142,7 @@ Opções CMake: `VKL_VKG` (libvkg.a, runtime GLES 3.2; ON quando há `GLES3/gl32
 - Hot reload compara a data do `.spv` com a de quando foi carregado, não "meu build compilou": dois pipelines do mesmo fonte deixariam o segundo no código velho.
 - O cache do lavapipe guarda só o cabeçalho (32 bytes); o ganho de verdade é em driver de GPU real.
 - Dentro de `vkg::Readback`, `ready()` é o método (a fence), não `vkg::ready()`: o destrutor checava a fence em vez de "GL carregado". Qualificar sempre `vkg::ready()` dentro das classes.
+- O GLSL ES exige o `#version` na primeira linha: a Mesa e a Adreno aceitam os comentários `// vkg` antes dele, o ANGLE (o driver de GLES de Androids novos e do emulador) recusa o shader. A `vkg` lê o cabeçalho e entrega ao driver o texto a partir do `#version`.
 - `vkg::init` escrevia a tabela de funções por cima da que outra thread usava (TSan, com dois `glesk::GpuThread` e o `init` do Qt ao mesmo tempo): hoje cada tabela publicada nunca mais é escrita.
 - O llvmpipe roda compute dentro do próprio `glDispatchCompute`; só a rasterização é assíncrona. Teste de GPU lenta no GLES é com um draw.
 - Tipos do vkg não têm construtor padrão (um Buffer vazio não significa nada): `Result<X>{}` não compila; nos testes, `skipped<X>()`.

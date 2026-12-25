@@ -341,7 +341,7 @@ namespace vkg
     {
         struct ShaderData
         {
-            std::string source;   ///< The whole .gles text (header comments included: GLSL ignores them)
+            std::string source;   ///< The .gles text from its #version on, as the driver wants it
             Reflection  reflection;
             std::string label;    ///< File name, for errors
         };

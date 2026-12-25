@@ -184,6 +184,7 @@ void main() { pixel = textureLod(picture, uv, 2.0); }
         auto cs     = vkg::shader<vkg::Stage::compute>::load(gles("double.comp.glsl"));
         expect(ok(cs) && cs->bindings().size() == 1 && cs->bindings()[0].name == "values" && cs->reflection().local_size[0] == 64,
                "shader<compute>: \"values\" and workgroup 64 from the vkg header");
+        expect(cs && cs->data()->source.starts_with("#version"), "the driver gets the text from its #version on (ANGLE wants it on the first line)");
         auto doubling = cs ? vkg::pipeline<vkg::kind::compute>::create({ .shader = *cs }) : skipped<vkg::pipeline<vkg::kind::compute>>();
         if (ok(buffer) && ok(doubling))
         {
