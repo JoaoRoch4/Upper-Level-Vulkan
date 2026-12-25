@@ -168,10 +168,11 @@ O usuário: "Você vai fazer a mesma coisa, mas usando apenas o SDL3. No Wayland
 
 O usuário: "Cria uma demo dentro do app usando o GLS e o QML … um cubo que dá para girar com o touch, com a pinça ele vai para mais perto … um confete também caindo no cubo", "faz um suporte a HDRI" e "E faz no Vulkan também". No app é GLES (`src/presentation/demo/` do OwlView): o vídeo de lá precisa dele, e a GPU do celular só tem o Vulkan 1.1. A versão em Vulkan fica aqui, no desktop.
 
-![a demo em Vulkan, de dia e de noite](confetti-cube.png)
+![a demo em Vulkan: vidro e pedra, de dia e de noite](confetti-cube.png)
 
 - `vkl_example_confetti_cube` (`tests/examples/confetti_cube/`): um `vkqt::Item`. O movimento, a luz e os shaders são os do app.
 - A luz vem de dois HDRIs de Greg Zaal, da Poly Haven (CC0): o sol vira uma lâmpada, o resto a luz ambiente (9 termos) e 6 níveis de reflexo borrado.
 - Os números de cada quadro vão num buffer novo, que o `cmd.keep` segura: a GPU ainda pode estar lendo o anterior.
-- Conferido no lavapipe com a validação de sincronização, sem nenhum erro: o confete, dia e noite, a pinça e o giro.
+- **O vidro** ("faz com material de vidro"): o raio de cada pixel dobra ao entrar, ricocheteia por dentro quando o ângulo é raso e sai para o HDRI; o confete de trás aparece dobrado. Para isso o `vkqt::Painter` ganhou o `prepare()`, chamado antes de o rendering abrir. A pedra ficou no duplo clique.
+- Conferido no lavapipe com a validação de sincronização, sem nenhum erro: o confete, o vidro e a pedra, dia e noite, a pinça e o giro.
 - **Sem teste:** a RTX 3060, Wayland e Windows.

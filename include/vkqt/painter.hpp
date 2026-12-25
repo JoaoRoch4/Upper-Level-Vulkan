@@ -40,6 +40,13 @@ namespace vkqt
         auto operator=(const Painter&) -> Painter& = delete;
 
         /**
+         * What the frame needs drawn or computed elsewhere first (a picture its
+         * shaders read): called before paint(), with no rendering open, so it may
+         * open its own with cmd.render(). Nothing, unless overridden.
+         */
+        [[nodiscard]] virtual auto prepare(vkl::Cmd /*cmd*/, const Canvas& /*canvas*/) -> Result<void> { return {}; }
+
+        /**
          * Records one frame. Rendering is already open and the canvas is transparent: only
          * bind and draw, with Canvas::extent as the viewport. Write the colors as Qt Quick has
          * them: sRGB, multiplied by their alpha (DrawState::premultiplied).

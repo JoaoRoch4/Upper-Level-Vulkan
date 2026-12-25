@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
 // What every shader of the demo includes. World is filled by confetti_cube.cpp,
-// once a frame. OwlView's src/presentation/demo/shaders are the same in
-// OpenGL ES: change both.
+// once a frame. vkc doesn't see a change here: touch the others after one.
+// OwlView's src/presentation/demo/shaders are the same in OpenGL ES: change
+// both.
 
 const int kPieces = 240;    // CubeWorld::kPieces.
 const float kHalf = 1.0;    // CubeWorld::kHalf.
@@ -19,9 +20,10 @@ layout(std140, set = 0, binding = 3) uniform World {
   mat4 clip_from_world;
   mat4 clip_from_view;   // The view: -1 to 1, y up.
   mat4 world_from_cube;
+  mat4 view_from_world;
   vec4 eye;              // w: the view's width over its height.
   vec4 to_sun;           // w: the item's opacity.
-  vec4 sunlight;         // What a white wall facing the sun sends back.
+  vec4 sunlight;         // What a white wall facing the sun sends back; w: 1 for a glass cube.
   vec4 wall[9];          // What one sends back otherwise (Environment::wall).
   Piece pieces[kPieces];
 } world;

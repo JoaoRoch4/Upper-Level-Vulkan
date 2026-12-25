@@ -30,6 +30,8 @@ class ConfettiCube : public vkqt::Item
     QML_ELEMENT
     /** The place at night, else by day. */
     Q_PROPERTY(bool night READ night WRITE setNight NOTIFY nightChanged FINAL)
+    /** The cube is of glass, else of stone. */
+    Q_PROPERTY(bool glass READ glass WRITE setGlass NOTIFY glassChanged FINAL)
     /** The pictures were read: until then nothing is drawn. */
     Q_PROPERTY(bool ready READ ready NOTIFY readyChanged FINAL)
     /** What couldn't be read; empty while all is well. */
@@ -47,6 +49,8 @@ public:
 
     [[nodiscard]] auto night() const -> bool { return place_ == Place::Night; }
     void setNight(bool night);
+    [[nodiscard]] auto glass() const -> bool { return glass_; }
+    void setGlass(bool glass);
     [[nodiscard]] auto ready() const -> bool { return scenery_ != nullptr; }
     [[nodiscard]] auto broken() const -> QString { return broken_; }
 
@@ -58,6 +62,7 @@ public:
 
 Q_SIGNALS:
     void nightChanged();
+    void glassChanged();
     void readyChanged();
 
 protected:
@@ -68,6 +73,7 @@ protected:
 private:
     owl::presentation::demo::CubeWorld world_;
     Place                              place_;
+    bool                               glass_ = true;
     std::shared_ptr<const Scenery>     scenery_;
     QString                            broken_;
     owl::async::thread<std::jthread>   reader_;   // last: joined before what it reports to goes

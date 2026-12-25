@@ -50,14 +50,22 @@ namespace
         Mat4                                  clip_from_world;
         Mat4                                  clip_from_view;
         Mat4                                  world_from_cube;
+        Mat4                                  view_from_world;
         Vec4                                  eye;
         Vec4                                  to_sun;
         Vec4                                  sunlight;
         std::array<Vec4, 9>                   wall;
         std::array<Piece, CubeWorld::kPieces> pieces;
     };
-    static_assert(sizeof(World) == 384 + 48 * CubeWorld::kPieces);
+    static_assert(sizeof(World) == 448 + 48 * CubeWorld::kPieces);
     static_assert(sizeof(World) <= 16384);   // the least every driver takes (maxUniformBufferRange)
+
+    /** piece.vert.glsl's Draw. */
+    struct Draw
+    {
+        std::int32_t first;
+        std::int32_t alone;   ///< 1 into the picture the glass bends
+    };
 
     /** cube.vert.glsl's six faces of 11 by 11 quads. */
     constexpr std::uint32_t cube_vertices = 6 * 11 * 11 * 6;
@@ -69,6 +77,7 @@ namespace
         World         world{};
         std::uint32_t behind = 0;   ///< So many pieces are drawn before the cube
         Place         place  = Place::Day;
+        bool          glass  = true;
     };
 
     [[nodiscard]] auto vec4(const QVector3D& xyz, float w) -> Vec4 { return { xyz.x(), xyz.y(), xyz.z(), w }; }
@@ -80,6 +89,9 @@ namespace
         return to;
     }
 
+    /** Of the picture of the confetti behind the cube. */
+    constexpr vk::Format behind_format = vk::Format::eR8G8B8A8Unorm;
+
     /** Vulkan's y goes down. The depth goes too: what is behind the eye is cut by its w. */
     [[nodiscard]] auto clip_from_view() -> QMatrix4x4
     {
@@ -88,20 +100,21 @@ namespace
         return clip;
     }
 
-    [[nodiscard]] auto frame_of(const CubeWorld& world, const Environment& light, const QSizeF& size, Place place) -> Frame
+    [[nodiscard]] auto frame_of(const CubeWorld& world, const Environment& light, const QSizeF& size, Place place, bool glass) -> Frame
     {
         QMatrix4x4 world_from_cube;
         world_from_cube.rotate(world.turned());
         const CubeWorld::Order order = world.order();
 
-        Frame  frame{ .behind = static_cast<std::uint32_t>(order.behind), .place = place };
+        Frame  frame{ .behind = static_cast<std::uint32_t>(order.behind), .place = place, .glass = glass };
         World& to          = frame.world;
         to.clip_from_view  = mat4(clip_from_view());
         to.clip_from_world = mat4(clip_from_view() * world.clipFromWorld());
         to.world_from_cube = mat4(world_from_cube);
+        to.view_from_world = mat4(world.clipFromWorld());
         to.eye             = vec4(world.eye(), static_cast<float>(size.width() / size.height()));
         to.to_sun          = vec4(light.to_sun, 1);   // the item's opacity is Qt's business here
-        to.sunlight        = vec4(light.sunlight, 0);
+        to.sunlight        = vec4(light.sunlight, glass ? 1.0F : 0.0F);
         std::ranges::transform(light.wall, to.wall.begin(), [](const QVector3D& term) { return vec4(term, 0); });
         std::ranges::transform(order.pieces, to.pieces.begin(), [&](std::uint16_t which) {
             const CubeWorld::Piece& piece = world.pieces()[which];
@@ -193,11 +206,12 @@ namespace
         return upload(factory, levels, name);
     }
 
-    [[nodiscard]] auto make_pipeline(const std::string& name, const vkqt::Surface& surface, vk::CullModeFlags cull = {}) -> Result<Pipeline>
+    [[nodiscard]] auto make_pipeline(const std::string& name, const vkqt::Surface& surface, vk::CullModeFlags cull = {},
+                                     const std::string& shape = {}) -> Result<Pipeline>
     {
         const std::filesystem::path folder{ VKL_CONFETTI_SOURCES };
         const vkc::BuildDesc        build{ .output = std::filesystem::path{ VKL_CONFETTI_SPV } };
-        auto vertex = vkshd::shader<Stage::vertex>::compile(folder / (name + ".vert.glsl"), build);
+        auto vertex = vkshd::shader<Stage::vertex>::compile(folder / ((shape.empty() ? name : shape) + ".vert.glsl"), build);
         if (!vertex) return std::unexpected{ std::move(vertex.error()) };
         auto fragment = vkshd::shader<Stage::fragment>::compile(folder / (name + ".frag.glsl"), build);
         if (!fragment) return std::unexpected{ std::move(fragment.error()) };
@@ -214,7 +228,9 @@ namespace
     {
         Pipeline ground;
         Pipeline piece;
+        Pipeline alone;   ///< The confetti by itself, for the glass: one sample a pixel
         Pipeline cube;
+        Pipeline glass;
         Pipeline shadow;
     };
 
@@ -226,9 +242,14 @@ namespace
         if (!piece) return std::unexpected{ std::move(piece.error()) };
         auto cube = make_pipeline("cube", surface, vk::CullModeFlagBits::eBack);
         if (!cube) return std::unexpected{ std::move(cube.error()) };
+        auto alone = make_pipeline("piece", { .format = behind_format, .samples = vk::SampleCountFlagBits::e1 });
+        if (!alone) return std::unexpected{ std::move(alone.error()) };
+        auto glass = make_pipeline("glass", surface, vk::CullModeFlagBits::eBack, "cube");   // the stone's shape
+        if (!glass) return std::unexpected{ std::move(glass.error()) };
         auto shadow = make_pipeline("shadow", surface);
         if (!shadow) return std::unexpected{ std::move(shadow.error()) };
-        return Pipelines{ .ground = std::move(*ground), .piece = std::move(*piece), .cube = std::move(*cube), .shadow = std::move(*shadow) };
+        return Pipelines{ .ground = std::move(*ground), .piece = std::move(*piece), .alone = std::move(*alone),
+                          .cube = std::move(*cube), .glass = std::move(*glass), .shadow = std::move(*shadow) };
     }
 
     struct Maps
@@ -271,6 +292,46 @@ namespace
                      .sampler = std::move(sampler) };
     }
 
+    /** An image and its view: drawn into, then read. */
+    class Behind : public vkl::RefCounted<Behind>
+    {
+    public:
+        class Key { Key() = default; friend class Behind; };
+
+        Behind(Key, vkl::ref_ptr<vkl::GpuImage> image, vk::UniqueImageView view, vk::Extent2D extent) noexcept
+            : image_{ std::move(image) }
+            , view_{ std::move(view) }
+            , extent_{ extent }
+        {
+        }
+
+        [[nodiscard]] static auto create(vk::Extent2D extent) -> Result<vkl::ref_ptr<Behind>>
+        {
+            auto image = vkl::global::alloc->create_image({ .extent = extent,
+                                                            .format = behind_format,
+                                                            .usage  = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled,
+                                                            .name   = "confetti behind the glass" });
+            if (!image) return std::unexpected{ refused("the glass's picture", vk::to_string(image.error())) };
+            const auto info = vk::ImageViewCreateInfo{}
+                                  .setImage((*image)->image())
+                                  .setViewType(vk::ImageViewType::e2D)
+                                  .setFormat(behind_format)
+                                  .setSubresourceRange(vkl::color_range);
+            auto [result, view] = vkl::global::gpu->device().createImageViewUnique(info);
+            if (result != vk::Result::eSuccess) return std::unexpected{ refused("vkCreateImageView", vk::to_string(result)) };
+            return vkl::make_ref<Behind>(Key{}, std::move(*image), std::move(view), extent);
+        }
+
+        [[nodiscard]] auto state() -> vkl::ImageState& { return image_->state(); }
+        [[nodiscard]] auto view() const -> vk::ImageView { return *view_; }
+        [[nodiscard]] auto extent() const -> vk::Extent2D { return extent_; }
+
+    private:
+        vkl::ref_ptr<vkl::GpuImage> image_;
+        vk::UniqueImageView         view_;    // after image_: destroyed before it
+        vk::Extent2D                extent_;
+    };
+
     class ConfettiPainter final : public vkqt::Painter
     {
     public:
@@ -282,7 +343,7 @@ namespace
             scenery_ = std::move(scenery);
         }
 
-        auto paint(vkl::Cmd cmd, const vkqt::Canvas& canvas) -> Result<void> override
+        auto prepare(vkl::Cmd cmd, const vkqt::Canvas& canvas) -> Result<void> override
         {
             if (!scenery_) return {};   // still being read
             if (!maps_)
@@ -300,17 +361,24 @@ namespace
             if (!world) return std::unexpected{ refused("the frame's numbers", vk::to_string(world.error())) };
             std::ranges::copy(std::as_bytes(std::span{ &frame_.world, 1 }), (*world)->mapped().begin());
             cmd.keep(*world);
+            world_ = std::move(*world);
+            return frame_.glass ? draw_behind(cmd, canvas) : Result<void>{};
+        }
+
+        auto paint(vkl::Cmd cmd, const vkqt::Canvas& canvas) -> Result<void> override
+        {
+            if (!scenery_) return {};
 
             const auto read = vkl::Layout::eShaderRead;
             const auto with = [&](const Pipeline& pipeline) {
                 auto bound = vkpipe::use(cmd, *pipeline);
-                bound.bind("world", *world).viewport(canvas.extent);
+                bound.bind("world", world_).viewport(canvas.extent);
                 return bound;
             };
             const auto map    = [&](const Texture& texture) { return texture->view(); };
             const auto pieces = [&](std::uint32_t first, std::uint32_t count) -> Result<void> {
                 if (count == 0) return {};
-                return with(pipelines_.piece).push(static_cast<std::int32_t>(first)).draw(quad_vertices, count);
+                return with(pipelines_.piece).push(Draw{ .first = static_cast<std::int32_t>(first), .alone = 0 }).draw(quad_vertices, count);
             };
             constexpr std::uint32_t all = CubeWorld::kPieces;
 
@@ -318,7 +386,12 @@ namespace
             const vk::Sampler   sampler = *maps_->sampler;
             return with(pipelines_.ground).bind("place_map", place, read, sampler).draw(quad_vertices)
                 .and_then([&] { return pieces(0, frame_.behind); })
-                .and_then([&] {
+                .and_then([&]() -> Result<void> {
+                    if (frame_.glass)
+                        return with(pipelines_.glass)
+                            .bind("place_map", place, read, sampler)
+                            .bind("behind_map", behind_->view(), read, sampler)
+                            .draw(cube_vertices);
                     return with(pipelines_.cube)
                         .bind("color_map", map(maps_->color), read, sampler)
                         .bind("normal_map", map(maps_->normal), read, sampler)
@@ -331,7 +404,32 @@ namespace
         }
 
     private:
+        /** The confetti behind the cube, alone, for the glass to bend: half the pixels are enough. */
+        auto draw_behind(vkl::Cmd cmd, const vkqt::Canvas& canvas) -> Result<void>
+        {
+            const vk::Extent2D extent{ std::max(canvas.extent.width / 2, 1U), std::max(canvas.extent.height / 2, 1U) };
+            if (!behind_ || behind_->extent() != extent)
+            {
+                auto made = Behind::create(extent);
+                if (!made) return std::unexpected{ std::move(made.error()) };
+                behind_ = std::move(*made);   // the frames before keep the old one
+            }
+            cmd.keep(behind_);
+            cmd.use(behind_->state(), vke::Use::ColorTarget);
+            Result<void> drawn;
+            {
+                const auto pass = cmd.render({ .view = behind_->view(), .extent = extent, .clear = vk::ClearColorValue{ 0.0F, 0.0F, 0.0F, 0.0F } });
+                if (frame_.behind > 0)
+                    drawn = vkpipe::use(cmd, *pipelines_.alone).bind("world", world_).viewport(extent)
+                                .push(Draw{ .first = 0, .alone = 1 }).draw(quad_vertices, frame_.behind);
+            }
+            cmd.use(behind_->state(), vke::Use::ShaderRead);
+            return drawn;
+        }
+
         Pipelines                      pipelines_;
+        vkl::ref_ptr<vkl::GpuBuffer>   world_;    ///< This frame's
+        vkl::ref_ptr<Behind>           behind_;
         std::optional<Maps>            maps_;
         Frame                          frame_;
         std::shared_ptr<const Scenery> scenery_;
@@ -360,6 +458,14 @@ void ConfettiCube::setNight(bool night)
     place_ = night ? Place::Night : Place::Day;
     update();
     Q_EMIT nightChanged();
+}
+
+void ConfettiCube::setGlass(bool glass)
+{
+    if (glass == glass_) return;
+    glass_ = glass;
+    update();
+    Q_EMIT glassChanged();
 }
 
 void ConfettiCube::advance(qreal seconds)
@@ -397,5 +503,5 @@ void ConfettiCube::sync(vkqt::Painter& painter)
 {
     if (!scenery_) return;
     const Environment& light = scenery_->places.at(static_cast<std::size_t>(place_));
-    static_cast<ConfettiPainter&>(painter).set(frame_of(world_, light, size(), place_), scenery_);   // make_painter() gave it
+    static_cast<ConfettiPainter&>(painter).set(frame_of(world_, light, size(), place_, glass_), scenery_);   // make_painter() gave it
 }

@@ -51,6 +51,11 @@ Window {
             acceptedButtons: Qt.RightButton
             onTapped: cube.night = !cube.night
         }
+
+        TapHandler {
+            acceptedButtons: Qt.LeftButton
+            onDoubleTapped: cube.glass = !cube.glass
+        }
     }
 
     Text {
@@ -67,6 +72,6 @@ Window {
         styleColor: "#80121212"
         font.pixelSize: 13
         text: cube.broken !== "" ? cube.broken
-                                 : qsTr("Drag to turn, pinch or scroll to come closer, right click for day or night") + "\n" + cube.driver
+                                 : qsTr("Drag to turn, pinch or scroll to come closer, right click for day or night, double click for glass or stone") + "\n" + cube.driver
     }
 }

@@ -13,5 +13,6 @@ void main() {
   // None where the round edge has left the face's plane.
   float on = 1.0 - smoothstep(0.004, 0.05, outside(at));
   float dark = shadow.z * (1.0 - smoothstep(shadow.x, shadow.y, length(spot))) * on;
+  dark *= mix(1.0, 0.35, world.sunlight.w);  // Glass has little of its own to darken.
   pixel = vec4(0.0, 0.0, 0.0, dark * world.to_sun.w);
 }

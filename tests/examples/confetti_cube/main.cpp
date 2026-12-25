@@ -57,26 +57,31 @@ namespace
         constexpr QPointF middle{ 0.5, 0.5 };
         constexpr QPointF corner{ 0.08, 0.88 };   // never the cube
 
-        const QImage bare = shot(window, "bare");
+        const QImage bare = shot(window, "bare");   // of glass
         pass(cube, 8);   // the confetti falls and lands
         const QImage day = shot(window, "day");
+        cube.setGlass(false);
+        const QImage stone = shot(window, "stone");
         cube.setNight(true);
         const QImage night = shot(window, "night");
         cube.pinchBy(1.5, 0);
         const QImage close = shot(window, "close");
+        cube.setGlass(true);
+        const QImage glass = shot(window, "glass");
         cube.grab();
         cube.turnBy(90, 40);
         pass(cube, 0.3);
         const QImage turned = shot(window, "turned");
 
         const bool moves   = apart(bare, day, middle) > 0.01;
-        const bool places  = apart(day, night, corner) > 0.03;
+        const bool places  = apart(stone, night, corner) > 0.03;
         const bool nearer  = apart(night, close, { 0.5, 0.75 }) > 0.03 && apart(night, close, corner) < 0.03;
-        const bool turning = apart(close, turned, middle) > 0.01;
+        const bool materials = apart(day, stone, middle) > 0.05 && apart(day, stone, corner) < 0.005 && apart(close, glass, middle) > 0.05;
+        const bool turning = apart(glass, turned, middle) > 0.01;
         const auto word    = [](bool good) { return good ? "ok" : "WRONG"; };
         vkl::println("{}", cube.driver().toStdString());
-        vkl::println("confetti {}, day and night {}, closer {}, turned {}", word(moves), word(places), word(nearer), word(turning));
-        return cube.driver().contains("Vulkan") && moves && places && nearer && turning;
+        vkl::println("confetti {}, glass and stone {}, day and night {}, closer {}, turned {}", word(moves), word(materials), word(places), word(nearer), word(turning));
+        return cube.driver().contains("Vulkan") && moves && materials && places && nearer && turning;
     }
 
     [[nodiscard]] auto show() -> int
