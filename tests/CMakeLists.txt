@@ -93,6 +93,7 @@ if(VKL_BUILD_QML)
         message(FATAL_ERROR "VKL_BUILD_QML needs VKL_VKC, VKL_VKG, VKL_VKQT and the GLES library")
     endif()
     add_subdirectory(examples/qml_cube)
+    add_subdirectory(examples/confetti_cube)
 endif()
 
 if(NOT VKL_BUILD_BENCH)

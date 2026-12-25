@@ -146,6 +146,10 @@ namespace vkg
                 return std::unexpected{ Error{ .kind    = ErrorKind::WrongType,
                                                .message = std::format("a {} shader, asked as {}", stage_name(reflection->stage), stage_name(expected)),
                                                .file    = label } };
+            // GLSL ES wants #version on the very first line. Mesa and Adreno let the
+            // header's comments come before it; ANGLE, the GLES driver of newer
+            // Androids and of the emulator, refuses the shader.
+            if (const auto start = text.find("\n#version"); !text.starts_with("#version") && start != std::string::npos) text.erase(0, start + 1);
             return std::make_shared<const ShaderData>(ShaderData{ std::move(text), std::move(*reflection), std::move(label) });
         }
 
@@ -173,7 +177,7 @@ namespace vkg
                 std::string log(static_cast<std::size_t>(std::max(length, 1)), '\0');
                 gl().GetShaderInfoLog(shader, length, nullptr, log.data());
                 gl().DeleteShader(shader);
-                return std::unexpected{ Error{ .kind = ErrorKind::Compile, .message = "the GLES driver rejected the shader", .file = s.label, .output = log.c_str() } };
+                return std::unexpected{ Error{ .kind = ErrorKind::Compile, .message = "the GLES driver rejected the shader (its lines count from #version)", .file = s.label, .output = log.c_str() } };
             }
 
             /**

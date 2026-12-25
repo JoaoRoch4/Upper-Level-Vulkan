@@ -41,6 +41,7 @@ namespace vkqt::detail
                 const Canvas& canvas) -> Result<void>
     {
         const auto label = cmd.label("vkqt picture");
+        if (auto ready = painter.prepare(cmd, canvas); !ready) return ready;
         cmd.use(many.state(), vke::Use::ColorTarget);
         cmd.use(picture, vke::Use::ColorTarget);
         const auto pass = cmd.render({

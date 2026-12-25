@@ -163,3 +163,16 @@ O usuário: "Você vai fazer a mesma coisa, mas usando apenas o SDL3. No Wayland
 - Conferido num Weston sem monitor, com a validação de sincronização: a pedra, o relevo, a luz, a sombra, a mudança de tamanho e o fechamento da janela. O teste falha sem a sombra, com a lâmpada apagada, sem a cor da pedra e sem o mapa de normais (visto no cubo em GLES; o juiz é o mesmo dos dois).
 - Debug e Release sem avisos no código daqui; os 12 ctests passam, com a stl baixada do commit fixado.
 - **Sem teste:** a RTX 3060, a Adreno e um desktop Wayland de verdade (KDE, GNOME).
+
+## A demo do OwlView em Vulkan (2026-12-25)
+
+O usuário: "Cria uma demo dentro do app usando o GLS e o QML … um cubo que dá para girar com o touch, com a pinça ele vai para mais perto … um confete também caindo no cubo", "faz um suporte a HDRI" e "E faz no Vulkan também". No app é GLES (`src/presentation/demo/` do OwlView): o vídeo de lá precisa dele, e a GPU do celular só tem o Vulkan 1.1. A versão em Vulkan fica aqui, no desktop.
+
+![a demo em Vulkan: vidro e pedra, de dia e de noite](confetti-cube.png)
+
+- `vkl_example_confetti_cube` (`tests/examples/confetti_cube/`): um `vkqt::Item`. O movimento, a luz e os shaders são os do app.
+- A luz vem de dois HDRIs de Greg Zaal, da Poly Haven (CC0): o sol vira uma lâmpada, o resto a luz ambiente (9 termos) e 6 níveis de reflexo borrado.
+- Os números de cada quadro vão num buffer novo, que o `cmd.keep` segura: a GPU ainda pode estar lendo o anterior.
+- **O vidro** ("faz com material de vidro"): o raio de cada pixel dobra ao entrar, ricocheteia por dentro quando o ângulo é raso e sai para o HDRI; o confete de trás aparece dobrado. Para isso o `vkqt::Painter` ganhou o `prepare()`, chamado antes de o rendering abrir. A pedra ficou no duplo clique.
+- Conferido no lavapipe com a validação de sincronização, sem nenhum erro: o confete, o vidro e a pedra, dia e noite, a pinça e o giro.
+- **Sem teste:** a RTX 3060, Wayland e Windows.

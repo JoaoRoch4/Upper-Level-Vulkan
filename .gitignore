@@ -6,3 +6,6 @@ vcpkg_installed/
 .cache/
 vkl-crash/
 __pycache__/
+
+# The hello3d MCP (scripts/hello3d.md).
+node_modules/
