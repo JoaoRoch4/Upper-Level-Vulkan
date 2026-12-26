@@ -1,5 +1,6 @@
 #include "gl.hpp"
 #include <algorithm>
+#include <bit>
 #include <format>
 
 namespace vkg
@@ -153,6 +154,17 @@ namespace vkg
         if (auto applied = apply(true); !applied) return applied;
         if (instances == 1) gl().DrawArrays(program_->state.mode, 0, static_cast<GLsizei>(vertices));
         else gl().DrawArraysInstanced(program_->state.mode, 0, static_cast<GLsizei>(vertices), static_cast<GLsizei>(instances));
+        return {};
+    }
+
+    auto Bound::draw_indexed(GLuint vertex_array, std::uint32_t first, std::uint32_t count) -> Result<void>
+    {
+        if (auto applied = apply(true); !applied) return applied;
+        gl().BindVertexArray(vertex_array);   // in the place of the program's empty one
+        // GL takes the place in the index buffer as a pointer: the same number
+        const auto from = std::bit_cast<const void*>(std::size_t{ first } * sizeof(std::uint32_t));
+        gl().DrawElements(program_->state.mode, static_cast<GLsizei>(count), GL_UNSIGNED_INT, from);
+        gl().BindVertexArray(0);
         return {};
     }
 }

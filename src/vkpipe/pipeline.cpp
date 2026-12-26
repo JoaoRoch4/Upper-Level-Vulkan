@@ -49,7 +49,11 @@ namespace vkpipe
                 vk::PipelineShaderStageCreateInfo{}.setStage(vk::ShaderStageFlagBits::eVertex).setModule(desc.vertex.module()).setPName(desc.vertex.entry().c_str()),
                 vk::PipelineShaderStageCreateInfo{}.setStage(vk::ShaderStageFlagBits::eFragment).setModule(desc.fragment.module()).setPName(desc.fragment.entry().c_str()),
             };
-            const vk::PipelineVertexInputStateCreateInfo   vertex_input{};   // vertices come from the shader (gl_VertexIndex) or buffers it reads
+            // Without attributes the vertices come from the shader (gl_VertexIndex), or from buffers it reads
+            const vk::VertexInputBindingDescription buffer{ 0, desc.vertices.stride, vk::VertexInputRate::eVertex };
+            auto vertex_input = vk::PipelineVertexInputStateCreateInfo{};
+            if (!desc.vertices.attributes.empty())
+                vertex_input.setVertexBindingDescriptions(buffer).setVertexAttributeDescriptions(desc.vertices.attributes);
             const vk::PipelineInputAssemblyStateCreateInfo assembly{ {}, s.topology };
             const auto viewport = vk::PipelineViewportStateCreateInfo{}.setViewportCount(1).setScissorCount(1);   // values are dynamic
             const auto raster   = vk::PipelineRasterizationStateCreateInfo{}

@@ -524,6 +524,11 @@ namespace vkg
 
         [[nodiscard]] auto dispatch(std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) -> Result<void>;
         [[nodiscard]] auto draw(std::uint32_t vertices, std::uint32_t instances = 1) -> Result<void>;
+        /**
+         * A mesh: 'count' of the 32-bit indices from 'first' on. The vertex
+         * array is the caller's own, and has their buffer and the vertices'.
+         */
+        [[nodiscard]] auto draw_indexed(GLuint vertex_array, std::uint32_t first, std::uint32_t count) -> Result<void>;
 
     private:
         struct Use

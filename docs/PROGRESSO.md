@@ -79,6 +79,15 @@ O usuário, para as texturas do Owl 3D: "Usa 8x8", "Entao faz um patch pra 8x8".
 - `BuildDesc::gles_version` (320, ou 310): o emulador do Android só vai até o GLES 3.1.
 - Testes no `vkl_example_gles` com `VKL_KTX` e `slangc`: 0 falhas, também com o ASTC desligado no Mesa (`MESA_EXTENSION_OVERRIDE=-GL_KHR_texture_compression_astc_ldr MESA_GLES_VERSION_OVERRIDE=3.2`).
 
+## pbr: as mesmas classes em Vulkan, OpenGL e OpenGL ES (2026-12-26)
+
+O usuário: "Faz mais classes no VKL para cuidar do PBR", "faz uma abstração tanto para Vulkan quanto para OpenGL e OpenGLS". Saiu do Owl 3D, que desenhava um modelo com o próprio código.
+
+- `pbr::Mesh`, `Material`, `ShadowMap`, `Canvas` e `Renderer`, com a API no template (resumo no `CLAUDE.md`).
+- `vkg::Bound::draw_indexed` e `vkpipe::Bound::draw_indexed`; `vkpipe::GraphicsDesc::vertices` (antes toda pipeline tirava os vértices do shader).
+- `vkl_example_pbr` no llvmpipe e no lavapipe, três cenas (lisa, com relevo, materiais em KTX2 ASTC 8×8): OpenGL igual ao OpenGL ES em todos os pixels, Vulkan a 0,3% (as bordas), sem nenhum erro da camada de validação.
+- **Em aberto:** com a camada de validação 1.4 do Ubuntu 24.04 atualizada, o `example_pipe` acusa um `SYNC-HAZARD-READ-AFTER-WRITE` (um compute que amostra uma imagem preparada pelo `Use::ShaderRead`, que só cobre o fragment shader). Já era assim antes da pbr.
+
 ## glesk: contexto e thread de GLES (2026-12-22)
 
 O usuário: "Da mesma forma que tem glk faça glesk", "Faz a glesk", "Mas você não vai incluir o GLEs no include?".

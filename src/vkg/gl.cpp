@@ -104,6 +104,18 @@ namespace vkg
         load(gl.FramebufferTexture2D, "glFramebufferTexture2D", get, missing);
         load(gl.CheckFramebufferStatus, "glCheckFramebufferStatus", get, missing);
         load(gl.ReadPixels, "glReadPixels", get, missing);
+        load(gl.GenRenderbuffers, "glGenRenderbuffers", get, missing);
+        load(gl.DeleteRenderbuffers, "glDeleteRenderbuffers", get, missing);
+        load(gl.BindRenderbuffer, "glBindRenderbuffer", get, missing);
+        load(gl.RenderbufferStorageMultisample, "glRenderbufferStorageMultisample", get, missing);
+        load(gl.FramebufferRenderbuffer, "glFramebufferRenderbuffer", get, missing);
+        load(gl.BlitFramebuffer, "glBlitFramebuffer", get, missing);
+        load(gl.InvalidateFramebuffer, "glInvalidateFramebuffer", get, missing);
+        load(gl.ColorMask, "glColorMask", get, missing);
+        load(gl.DepthFunc, "glDepthFunc", get, missing);
+        load(gl.ClearColor, "glClearColor", get, missing);
+        load(gl.ClearDepthf, "glClearDepthf", get, missing);
+        load(gl.Clear, "glClear", get, missing);
         load(gl.FenceSync, "glFenceSync", get, missing);
         load(gl.ClientWaitSync, "glClientWaitSync", get, missing);
         load(gl.DeleteSync, "glDeleteSync", get, missing);
@@ -128,6 +140,9 @@ namespace vkg
         load(gl.BindVertexArray, "glBindVertexArray", get, missing);
         load(gl.DrawArrays, "glDrawArrays", get, missing);
         load(gl.DrawArraysInstanced, "glDrawArraysInstanced", get, missing);
+        load(gl.DrawElements, "glDrawElements", get, missing);
+        load(gl.EnableVertexAttribArray, "glEnableVertexAttribArray", get, missing);
+        load(gl.VertexAttribPointer, "glVertexAttribPointer", get, missing);
         load(gl.DispatchCompute, "glDispatchCompute", get, missing);
         if (!missing.empty())
         {

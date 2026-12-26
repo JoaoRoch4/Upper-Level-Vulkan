@@ -214,6 +214,30 @@ if(VKL_VKG)
     endif()
 endif()
 
+# ── libpbr-gl.a and libpbr-vulkan.a: meshes in physically based light, the same classes on each API ──
+# (the user, 2026-12-26: "Faz mais classes no VKL para cuidar do PBR", "faz uma abstração tanto para Vulkan
+# quanto para OpenGL e OpenGLS"). Each has what the API does its own way; include/pbr/pbr.hpp has the rest.
+if(VKL_VKG)
+    add_library(pbr-gl STATIC src/pbr/pbr.cpp src/pbr/gl.cpp src/pbr/shaders_gles.cpp)
+    add_library(vkl::pbr-gl ALIAS pbr-gl)
+    target_link_libraries(pbr-gl PUBLIC vkg)
+    target_compile_options(pbr-gl PRIVATE ${VKL_WARNINGS})
+endif()
+if(VKL_VKC)
+    add_library(pbr-vulkan STATIC src/pbr/pbr.cpp src/pbr/vulkan.cpp src/pbr/shaders_spirv.cpp)
+    add_library(vkl::pbr-vulkan ALIAS pbr-vulkan)
+    target_link_libraries(pbr-vulkan PUBLIC vkc)
+    target_compile_options(pbr-vulkan PRIVATE ${VKL_WARNINGS})
+    target_compile_definitions(pbr-vulkan PRIVATE VKL_KTX=$<BOOL:${VKL_KTX}>)
+    if(VKL_KTX)
+        target_link_libraries(pbr-vulkan PRIVATE KTX::ktx)
+    endif()
+    # The shaders of both, out of shaders/pbr (build.py --pbr)
+    add_executable(vkl_pbr_shaders EXCLUDE_FROM_ALL tools/pbr_shaders.cpp)
+    target_link_libraries(vkl_pbr_shaders PRIVATE vkc)
+    target_compile_options(vkl_pbr_shaders PRIVATE ${VKL_WARNINGS})
+endif()
+
 # ── libglesk.a: a GLES 3.2 context of its own, a thread that owns it and the driver's messages, over vkg ──
 # (the user, 2026-12-22: "Faz a glesk"). Links EGL and GLES, never Vulkan or Qt.
 find_path(VKL_EGL_INCLUDE EGL/egl.h)
@@ -282,13 +306,16 @@ endif()
 if(VKL_VKG)
     install(TARGETS vkg ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(DIRECTORY include/vkg DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(TARGETS pbr-gl ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY include/pbr DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(DIRECTORY shaders/pbr DESTINATION ${CMAKE_INSTALL_DATADIR}/vkl/shaders)   # for an app's own Slang to import
 endif()
 if(VKL_GLESK)
     install(TARGETS glesk ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})   # its vkl/*.hpp come with include/vkl above
     install(DIRECTORY include/glesk DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()
 if(VKL_VKC)
-    install(TARGETS vkc ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(TARGETS vkc pbr-vulkan ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(DIRECTORY include/vkc include/vkshd include/vkpipe DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()
 if(VKL_VKQT)

@@ -40,6 +40,18 @@ namespace vkg::detail
         PFNGLFRAMEBUFFERTEXTURE2DPROC     FramebufferTexture2D{};
         PFNGLCHECKFRAMEBUFFERSTATUSPROC   CheckFramebufferStatus{};
         PFNGLREADPIXELSPROC               ReadPixels{};
+        PFNGLGENRENDERBUFFERSPROC         GenRenderbuffers{};
+        PFNGLDELETERENDERBUFFERSPROC      DeleteRenderbuffers{};
+        PFNGLBINDRENDERBUFFERPROC         BindRenderbuffer{};
+        PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC RenderbufferStorageMultisample{};
+        PFNGLFRAMEBUFFERRENDERBUFFERPROC  FramebufferRenderbuffer{};
+        PFNGLBLITFRAMEBUFFERPROC          BlitFramebuffer{};
+        PFNGLINVALIDATEFRAMEBUFFERPROC    InvalidateFramebuffer{};
+        PFNGLCOLORMASKPROC                ColorMask{};
+        PFNGLDEPTHFUNCPROC                DepthFunc{};
+        PFNGLCLEARCOLORPROC               ClearColor{};
+        PFNGLCLEARDEPTHFPROC              ClearDepthf{};
+        PFNGLCLEARPROC                    Clear{};
         // sync
         PFNGLFENCESYNCPROC                FenceSync{};
         PFNGLCLIENTWAITSYNCPROC           ClientWaitSync{};
@@ -67,6 +79,9 @@ namespace vkg::detail
         PFNGLBINDVERTEXARRAYPROC          BindVertexArray{};
         PFNGLDRAWARRAYSPROC               DrawArrays{};
         PFNGLDRAWARRAYSINSTANCEDPROC      DrawArraysInstanced{};
+        PFNGLDRAWELEMENTSPROC             DrawElements{};
+        PFNGLENABLEVERTEXATTRIBARRAYPROC  EnableVertexAttribArray{};
+        PFNGLVERTEXATTRIBPOINTERPROC      VertexAttribPointer{};
         PFNGLDISPATCHCOMPUTEPROC          DispatchCompute{};
 
         auto operator==(const Gl&) const -> bool = default;   // init() again with the same driver: the same table

@@ -81,6 +81,13 @@ namespace vkpipe
         std::string                   name = "compute";
     };
 
+    /** How a pipeline reads its vertices from a buffer; empty, they come from the shader (gl_VertexIndex). */
+    struct VertexInput
+    {
+        std::uint32_t                                    stride = 0;     ///< Bytes from one vertex to the next
+        std::vector<vk::VertexInputAttributeDescription> attributes{};   ///< By the shader's locations, all of binding 0
+    };
+
     struct GraphicsDesc
     {
         vkshd::shader<Stage::vertex>   vertex;
@@ -88,6 +95,7 @@ namespace vkpipe
         std::vector<vk::Format>        colors{};                          ///< One per color attachment, as rendered into
         vk::Format                     depth = vk::Format::eUndefined;   ///< eUndefined: no depth attachment
         DrawState                      state{};                           ///< state.colors follows colors.size()
+        VertexInput                    vertices{};                        ///< For draw_indexed
         vkl::ref_ptr<Cache>            cache{};
         std::string                    name = "graphics";
     };
@@ -166,6 +174,13 @@ namespace vkpipe
 
         [[nodiscard]] auto dispatch(std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) -> Result<void>;
         [[nodiscard]] auto draw(std::uint32_t vertices, std::uint32_t instances = 1) -> Result<void>;
+        /**
+         * A mesh: 'count' of the 32-bit indices from 'first' on, the vertices
+         * read as GraphicsDesc::vertices says. Both buffers live until the GPU
+         * is done.
+         */
+        [[nodiscard]] auto draw_indexed(const vkl::ref_ptr<vkl::GpuBuffer>& vertices, const vkl::ref_ptr<vkl::GpuBuffer>& indices,
+                                        std::uint32_t first, std::uint32_t count) -> Result<void>;
 
     private:
         struct Write
