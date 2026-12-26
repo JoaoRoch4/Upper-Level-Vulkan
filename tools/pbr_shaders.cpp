@@ -17,7 +17,7 @@ namespace
 {
     namespace fs = std::filesystem;
     constexpr std::string_view head = "// Written by python build.py --pbr from shaders/pbr/*.slang: change those.\n#include <pbr/pbr.hpp>\n";
-    constexpr std::array       entries{ "skinVertex", "skinFragment", "sunVertex", "sunFragment" };
+    constexpr std::array       entries{ "skinVertex", "ownVertex", "skinFragment", "sunVertex", "sunFragment" };
 
     auto text_of(const fs::path& path) -> std::string
     {

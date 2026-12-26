@@ -64,6 +64,7 @@ if(VKL_VKC)
     if(VKL_VKG AND VKL_EGL_LIBRARY)
         add_executable(vkl_example_pbr examples/pbr.cpp)
         target_compile_options(vkl_example_pbr PRIVATE ${VKL_WARNINGS})
+        target_compile_definitions(vkl_example_pbr PRIVATE PBR_SHADERS="${PROJECT_SOURCE_DIR}/shaders/pbr")
         target_link_libraries(vkl_example_pbr PRIVATE vkl::pbr-vulkan vkl::pbr-gl ${VKL_EGL_LIBRARY})
         if(VKL_KTX)
             target_link_libraries(vkl_example_pbr PRIVATE KTX::ktx)   # the test makes its own .ktx2

@@ -292,9 +292,13 @@ namespace pbr
         const bool skin   = desc.program == Program::skin;
         const auto colors = skin ? std::vector{ color_format } : std::vector<vk::Format>{};   // The lamp's has none
         const auto shader = [](std::string entry) { return vkc::BuildDesc{ .entry = std::move(entry) }; };
-        auto vertex = vkshd::shader<vkc::Stage::vertex>::load(detail::spirv(), "pbr", shader(skin ? "skinVertex" : "sunVertex"));
+        auto vertex = vkshd::shader<vkc::Stage::vertex>::load(detail::spirv(), "pbr", shader(desc.code ? "ownVertex" : skin ? "skinVertex" : "sunVertex"));
         if (!vertex) return std::unexpected{ Error{ vertex.error().report() } };
-        auto fragment = vkshd::shader<vkc::Stage::fragment>::load(detail::spirv(), "pbr", shader(skin ? "skinFragment" : "sunFragment"));
+        // A SPIR-V file is words of 32 bits; its bytes may start anywhere
+        std::vector<std::uint32_t> own(desc.code ? desc.code->spirv.size() / sizeof(std::uint32_t) : 0);
+        if (!own.empty()) std::memcpy(own.data(), desc.code->spirv.data(), own.size() * sizeof(std::uint32_t));
+        auto fragment = vkshd::shader<vkc::Stage::fragment>::load(desc.code ? std::span<const std::uint32_t>{ own } : detail::spirv(), desc.code ? "pbr own skin" : "pbr",
+                                                                  shader(skin ? "skinFragment" : "sunFragment"));
         if (!fragment) return std::unexpected{ Error{ fragment.error().report() } };
         auto made = vkpipe::pipeline<vkpipe::kind::graphics>::create({ .vertex   = std::move(*vertex),
                                                                        .fragment = std::move(*fragment),
@@ -311,6 +315,8 @@ namespace pbr
         if (!made) return std::unexpected{ Error{ made.error().report() } };
         return std::move(*made);
     }
+
+    auto Vulkan::reads(const Pipeline& pipeline, std::string_view name) -> bool { return pipeline->layout()->find(name) != nullptr; }
 
     auto Vulkan::block(Device&) -> Result<Block> { return Block{}; }   // fill() makes each frame's
 
