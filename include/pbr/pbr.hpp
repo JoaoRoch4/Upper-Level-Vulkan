@@ -1,4 +1,5 @@
 #pragma once
+#include <pbr/pace.hpp>
 #include <owl/attributes.h>
 #include <algorithm>
 #include <array>
@@ -166,7 +167,8 @@ namespace pbr
     {
         std::uint32_t width;
         std::uint32_t height;
-        std::uint32_t samples = 1;   ///< Averaged into the picture at the end
+        std::uint32_t samples = 1;       ///< Averaged into the picture at the end
+        bool          shadow  = false;   ///< Only how far, with one sample: the picture is what a Sampler2DShadow compares with
     };
 
     /**
@@ -278,7 +280,7 @@ namespace pbr
         Texture<A> arm_;
     };
 
-    /** How far the lamp sees, in a square picture (pbr.slang's sunAt reads it). */
+    /** How far the lamp sees, in a square picture: the depth itself, which the GPU compares with (pbr.slang's sunAt). */
     template <Api A>
     class ShadowMap
     {
@@ -287,7 +289,7 @@ namespace pbr
     public:
         [[nodiscard]] static auto create(Device<A>& device, std::uint32_t side = 1024) -> Result<ShadowMap>
         {
-            return B::target(device, { .width = side, .height = side }).transform([](auto target) { return ShadowMap{ std::move(target) }; });
+            return B::target(device, { .width = side, .height = side, .shadow = true }).transform([](auto target) { return ShadowMap{ std::move(target) }; });
         }
 
         [[nodiscard]] auto picture() const noexcept OWL_LIFETIMEBOUND -> const Texture<A>& { return B::picture(target_); }

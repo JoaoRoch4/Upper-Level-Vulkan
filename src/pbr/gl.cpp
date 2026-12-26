@@ -121,11 +121,12 @@ namespace pbr::detail
     auto GlBackend::target(Device&, const TargetDesc& desc) -> Result<Target>
     {
         const Bound before;
-        auto picture = vkg::Texture::create({ .width = desc.width, .height = desc.height });
+        auto picture = vkg::Texture::create({ .width = desc.width, .height = desc.height, .format = desc.shadow ? vkg::Format::depth24 : vkg::Format::rgba8 });
         if (!picture) return failed(picture.error());
         auto whole = vkg::Target::create(*picture);
         if (!whole) return failed(whole.error());
-        Target made{ .picture = std::move(*picture), .whole = std::move(*whole), .averaged = desc.samples > 1 };
+        Target made{ .picture = std::move(*picture), .whole = std::move(*whole), .averaged = desc.samples > 1, .shadow = desc.shadow };
+        if (desc.shadow) return made;   // Its picture is its depth
 
         const auto attach = [&desc](const GlObject& surface, GLenum format, GLenum as) {
             gl().BindRenderbuffer(GL_RENDERBUFFER, surface.id());
@@ -210,6 +211,11 @@ namespace pbr::detail
             gl().BindFramebuffer(GL_READ_FRAMEBUFFER, target.samples.id());
             gl().BindFramebuffer(GL_DRAW_FRAMEBUFFER, target.whole.id());
             gl().BlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+        if (target.shadow)
+        {
+            gl().BindFramebuffer(GL_FRAMEBUFFER, frame.framebuffer());
+            return;
         }
         // A phone's GPU needn't write out of its tiles what nobody reads again
         gl().InvalidateFramebuffer(GL_READ_FRAMEBUFFER, target.averaged ? 2 : 1, spent.data());

@@ -193,16 +193,7 @@ namespace pbr
         return 1.0 - smoothstep(0.02, 0.22, most);
     }
 
-    // ── Shadows: how far the lamp sees, in the three bytes any API can draw into ──
-
-    public float4 packed(float far)
-    {
-        float3 code = frac(saturate(far) * 0.99999 * float3(1.0, 255.0, 65025.0));
-        code.xy -= code.yz / 255.0;
-        return float4(code, 1.0);
-    }
-
-    public float unpacked(float4 texel) { return dot(texel.rgb, float3(1.0, 1.0 / 255.0, 1.0 / 65025.0)); }
+    // ── Shadows ──
 
     /** An OpenGL position (y up, depth -1 to 1) as Vulkan's; vkc makes it OpenGL's again. */
     public float4 clipOf(float4 gl) { return float4(gl.x, -gl.y, 0.5 * (gl.z + gl.w), gl.w); }
@@ -211,12 +202,14 @@ namespace pbr
     public float4 sunClip(float4 seen) { return float4(seen.x, -seen.y, seen.z, 1.0); }
 
     /**
-     * How much of the lamp reaches a point, 0 to 1: four by four texels of
-     * what it sees, the outer ones by how much of them is within, so an edge
-     * moves smoothly. rows: 1 where a drawn picture's first row is its bottom
-     * (OpenGL), -1 where it is its top (Vulkan).
+     * How much of the lamp reaches a point, 0 to 1: four by four texels of how
+     * far it sees, the outer ones by how much of them is within, so an edge
+     * moves smoothly. The GPU compares, four texels at a time: read between
+     * them by the outer one's part, each of the four reads is two by two of
+     * them with their own shares. rows: 1 where a drawn picture's first row is
+     * its bottom (OpenGL), -1 where it is its top (Vulkan).
      */
-    public float sunAt(Sampler2D sun_map, float4x4 sun_from_world, float rows, float3 place, float3 even, float3 to_sun)
+    public float sunAt(Sampler2DShadow sun_map, float4x4 sun_from_world, float rows, float3 place, float3 even, float3 to_sun)
     {
         float2 size;
         sun_map.GetDimensions(size.x, size.y);
@@ -227,15 +220,16 @@ namespace pbr
         float2 texel = (0.5 + 0.5 * seen.xy * float2(1.0, rows)) * size - 0.5;
         float2 base  = floor(texel);
         float2 part  = texel - base;
-        float  light = 0.0;
-        for (int y = -1; y <= 2; ++y)
-            for (int x = -1; x <= 2; ++x)
-            {
-                int2   at    = clamp(int2(base) + int2(x, y), int2(0), int2(size) - 1);
-                float2 share = float2(x == -1 ? 1.0 - part.x : (x == 2 ? part.x : 1.0),
-                                      y == -1 ? 1.0 - part.y : (y == 2 ? part.y : 1.0));
-                light += share.x * share.y * step(seen.z, unpacked(sun_map.Load(int3(at, 0))));
-            }
+        float  far   = saturate(seen.z);
+        // Of the four across: the first two weigh 1 - part and 1, the others 1 and part
+        float2 first  = 2.0 - part;
+        float2 second = 1.0 + part;
+        float2 near   = (base - 0.5 + 1.0 / first) / size;
+        float2 next   = (base + 1.5 + part / second) / size;
+        float  light  = first.x * first.y * sun_map.SampleCmpLevelZero(near, far)
+                      + second.x * first.y * sun_map.SampleCmpLevelZero(float2(next.x, near.y), far)
+                      + first.x * second.y * sun_map.SampleCmpLevelZero(float2(near.x, next.y), far)
+                      + second.x * second.y * sun_map.SampleCmpLevelZero(next, far);
         return light / 9.0;
     }
 }

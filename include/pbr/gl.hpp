@@ -82,6 +82,7 @@ namespace pbr
                 GlObject     color{ GlKind::renderbuffer };
                 GlObject     depth{ GlKind::renderbuffer };
                 bool         averaged;   ///< More than one sample: drawn into 'samples', then into 'whole'
+                bool         shadow;     ///< The picture is the depth, and there is no other
             };
 
             [[nodiscard]] static auto mesh(Device& device, const MeshData& data) -> Result<Mesh>;

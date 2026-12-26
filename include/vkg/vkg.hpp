@@ -140,9 +140,10 @@ namespace vkg
         astc_4x4,   ///< GL_COMPRESSED_RGBA_ASTC_4x4: 16 bytes per 4x4 block, 8 bits a pixel (GLES 3.2, KHR_texture_compression_astc_ldr)
         astc_8x8,   ///< GL_COMPRESSED_RGBA_ASTC_8x8: the same 16 bytes for 64 pixels, 2 bits each (the user, 2026-12-26: "Usa 8x8")
         rgba16f,    ///< Half floats, 8 bytes a pixel: light brighter than white, as an EXR's (the user, 2026-12-26: "é para usar EXR")
+        depth24,    ///< How far, drawn by a Target and never sent: a sampler2DShadow compares with it, smoothly
     };
     /** How many Formats there are: the last one's place, and one. */
-    inline constexpr std::size_t format_count = static_cast<std::size_t>(Format::rgba16f) + 1;
+    inline constexpr std::size_t format_count = static_cast<std::size_t>(Format::depth24) + 1;
 
     /** The pixels a block of format covers along each side; 1, no blocks. */
     [[nodiscard]] constexpr auto block_side(Format format) noexcept -> std::uint32_t
@@ -150,7 +151,8 @@ namespace vkg
         switch (format)
         {
             case Format::rgba8:
-            case Format::rgba16f:  return 1;
+            case Format::rgba16f:
+            case Format::depth24:  return 1;
             case Format::astc_4x4: return 4;
             case Format::astc_8x8: return 8;
         }
@@ -165,6 +167,7 @@ namespace vkg
             case Format::astc_4x4: return "ASTC 4x4";
             case Format::astc_8x8: return "ASTC 8x8";
             case Format::rgba16f:  return "RGBA16F";
+            case Format::depth24:  return "depth 24";
         }
         std::unreachable();
     }
@@ -197,7 +200,7 @@ namespace vkg
     };
 
     /**
-     * Whether this GL samples format (rgba8 and rgba16f: always; the ASTC ones: with
+     * Whether this GL samples format (rgba8, rgba16f and depth24: always; the ASTC ones: with
      * GL_KHR_texture_compression_astc_ldr). GL thread, after init(); read once.
      */
     [[nodiscard]] auto supports(Format format) -> bool;
@@ -247,25 +250,27 @@ namespace vkg
         [[nodiscard]] auto external() const noexcept -> bool { return external_; }
         [[nodiscard]] auto width() const noexcept -> std::uint32_t { return width_; }
         [[nodiscard]] auto height() const noexcept -> std::uint32_t { return height_; }
+        [[nodiscard]] auto format() const noexcept -> Format { return format_; }
         /** Its mip levels (1 for a plain texture). */
         [[nodiscard]] auto levels() const noexcept -> std::uint32_t { return levels_; }
 
     private:
-        Texture(GLuint id, std::uint32_t width, std::uint32_t height, bool external, bool owned, std::uint32_t levels = 1) noexcept
-            : id_{ id }, width_{ width }, height_{ height }, levels_{ levels }, external_{ external }, owned_{ owned } {}
+        Texture(GLuint id, std::uint32_t width, std::uint32_t height, bool external, bool owned, std::uint32_t levels = 1, Format format = Format::rgba8) noexcept
+            : id_{ id }, width_{ width }, height_{ height }, levels_{ levels }, format_{ format }, external_{ external }, owned_{ owned } {}
         GLuint        id_;
         std::uint32_t width_;
         std::uint32_t height_;
         std::uint32_t levels_;   ///< Mip levels in the storage (1 without a pyramid)
+        Format        format_;
         bool          external_;
         bool          owned_;
     };
 
-    /** A framebuffer drawing into a texture (offscreen: thumbnails, previews, reduction). */
+    /** A framebuffer drawing into a texture (offscreen: thumbnails, previews, reduction); into a depth24 one, only how far. */
     class Target
     {
     public:
-        [[nodiscard]] static auto create(const Texture& color) -> Result<Target>;
+        [[nodiscard]] static auto create(const Texture& picture) -> Result<Target>;
         ~Target();
         Target(Target&& other) noexcept;
         auto operator=(Target&& other) noexcept -> Target&;

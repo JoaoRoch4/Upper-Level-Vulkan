@@ -34,7 +34,7 @@ namespace pbr
         static_assert(count_of(1) == vk::SampleCountFlagBits::e1 && count_of(8) == vk::SampleCountFlagBits::e8);
 
         /** An image to draw into, and to read afterwards if it is a picture. */
-        auto drawn_image(Vulkan::Device& device, const TargetDesc& desc, vk::Format format, vk::ImageUsageFlags usage, std::string_view name)
+        auto drawn_image(Vulkan::Device& device, const TargetDesc& desc, vk::Format format, vk::ImageUsageFlags usage, std::string_view name, vk::Sampler sampler = {})
             -> Result<std::pair<vkl::ref_ptr<vkl::GpuImage>, Vulkan::Texture>>
         {
             auto image = device.alloc()->create_image({ .extent  = vk::Extent2D{ desc.width, desc.height },
@@ -53,7 +53,7 @@ namespace pbr
             const auto [result, view] = gpu.createImageView(info);
             if (result != vk::Result::eSuccess) return failed("vkCreateImageView", result);
             vkl::debug::name(gpu, view, "{} view", name);
-            return std::pair{ *image, Vulkan::Texture{ *image, view } };
+            return std::pair{ *image, Vulkan::Texture{ *image, view, sampler } };
         }
 
         /** A picture's levels, all packed alike. */
@@ -145,6 +145,23 @@ namespace pbr
         }
 #endif
 
+        /** target's depth from one use to the next. */
+        auto depth_barrier(const Vulkan::Target& target, vk::PipelineStageFlags2 before, vk::AccessFlags2 wrote, vk::ImageLayout from, vk::PipelineStageFlags2 after,
+                           vk::AccessFlags2 does, vk::ImageLayout to) -> vk::ImageMemoryBarrier2
+        {
+            return vk::ImageMemoryBarrier2{}
+                .setSrcStageMask(before)
+                .setSrcAccessMask(wrote)
+                .setDstStageMask(after)
+                .setDstAccessMask(does)
+                .setOldLayout(from)
+                .setNewLayout(to)
+                .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
+                .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
+                .setImage(target.deep->image())
+                .setSubresourceRange({ vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1 });
+        }
+
         /** What program reads of Vertex, by the locations of renderer.slang's Corner: for a shadow, only where. */
         auto vertex_input(Program program) -> vkpipe::VertexInput
         {
@@ -171,10 +188,17 @@ namespace pbr
                               .setMaxLod(vk::LodClampNone);
         auto [result, sampler] = alloc->context()->device().createSamplerUnique(info);
         if (result != vk::Result::eSuccess) return failed("vkCreateSampler", result);
-        return Device{ std::move(alloc), std::move(*textures), std::move(sampler) };
+        auto compares = info;
+        compares.setMipmapMode(vk::SamplerMipmapMode::eNearest).setCompareEnable(true).setCompareOp(vk::CompareOp::eLessOrEqual);
+        auto [why, comparer] = alloc->context()->device().createSamplerUnique(compares);
+        if (why != vk::Result::eSuccess) return failed("vkCreateSampler", why);
+        return Device{ std::move(alloc), std::move(*textures), std::move(sampler), std::move(comparer) };
     }
 
-    Vulkan::Texture::Texture(vkl::ref_ptr<vkl::GpuImage> image, vk::ImageView view) noexcept : drawn_{ vkl::make_ref<Drawn>(std::move(image), view) } {}
+    Vulkan::Texture::Texture(vkl::ref_ptr<vkl::GpuImage> image, vk::ImageView view, vk::Sampler sampler) noexcept
+        : drawn_{ vkl::make_ref<Drawn>(std::move(image), view) }, sampler_{ sampler }
+    {
+    }
 
     Vulkan::Texture::Drawn::~Drawn() { image->owner()->context()->deletion().retire(view); }
 
@@ -219,6 +243,19 @@ namespace pbr
     auto Vulkan::target(Device& device, const TargetDesc& desc) -> Result<Target>
     {
         using enum vk::ImageUsageFlagBits;
+        if (desc.shadow)
+        {
+            auto far = drawn_image(device, desc, depth_format, eDepthStencilAttachment | eSampled, "pbr shadow", device.comparer());
+            if (!far) return std::unexpected{ far.error() };
+            return Target{ .extent  = vk::Extent2D{ desc.width, desc.height },
+                           .image   = far->first,
+                           .picture = far->second,
+                           .many    = {},
+                           .samples = far->second,
+                           .deep    = far->first,
+                           .depth   = far->second,
+                           .shadow  = true };
+        }
         TargetDesc one = desc;
         one.samples    = 1;
         auto picture   = drawn_image(device, one, color_format, eColorAttachment | eSampled | eTransferSrc, "pbr picture drawn");
@@ -249,6 +286,7 @@ namespace pbr
     auto Vulkan::pipeline(Device&, const PipelineDesc& desc) -> Result<Pipeline>
     {
         const bool skin   = desc.program == Program::skin;
+        const auto colors = skin ? std::vector{ color_format } : std::vector<vk::Format>{};   // The lamp's has none
         const auto shader = [](std::string entry) { return vkc::BuildDesc{ .entry = std::move(entry) }; };
         auto vertex = vkshd::shader<vkc::Stage::vertex>::load(detail::spirv(), "pbr", shader(skin ? "skinVertex" : "sunVertex"));
         if (!vertex) return std::unexpected{ Error{ vertex.error().report() } };
@@ -256,7 +294,7 @@ namespace pbr
         if (!fragment) return std::unexpected{ Error{ fragment.error().report() } };
         auto made = vkpipe::pipeline<vkpipe::kind::graphics>::create({ .vertex   = std::move(*vertex),
                                                                        .fragment = std::move(*fragment),
-                                                                       .colors   = { color_format },
+                                                                       .colors   = colors,
                                                                        .depth    = depth_format,
                                                                        .state    = { .blend         = desc.see_through,
                                                                                      .premultiplied = true,
@@ -284,22 +322,14 @@ namespace pbr
     void Vulkan::begin(Frame& frame, Target& target, const Vec4& clear)
     {
         const bool averaged = target.many.get() != nullptr;
-        frame.cmd.use(target.image->state(), vke::Use::ColorTarget);
+        if (!target.shadow) frame.cmd.use(target.image->state(), vke::Use::ColorTarget);
         if (averaged) frame.cmd.use(target.many->state(), vke::Use::ColorTarget);
-        // What the depth held goes: only that the frame before is done with it matters
-        using Stage = vk::PipelineStageFlagBits2;
+        // What the depth held goes: only that the frame before is done with it matters, a shadow's by who read it
+        using Stage  = vk::PipelineStageFlagBits2;
         using Access = vk::AccessFlagBits2;
-        const auto deep = vk::ImageMemoryBarrier2{}
-                              .setSrcStageMask(Stage::eLateFragmentTests)
-                              .setSrcAccessMask(Access::eDepthStencilAttachmentWrite)
-                              .setDstStageMask(Stage::eEarlyFragmentTests | Stage::eLateFragmentTests)
-                              .setDstAccessMask(Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite)
-                              .setOldLayout(vk::ImageLayout::eUndefined)
-                              .setNewLayout(vk::ImageLayout::eDepthAttachmentOptimal)
-                              .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
-                              .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
-                              .setImage(target.deep->image())
-                              .setSubresourceRange({ vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1 });
+        const auto deep = depth_barrier(target, Stage::eLateFragmentTests | (target.shadow ? Stage::eFragmentShader : Stage::eNone),
+                                        Access::eDepthStencilAttachmentWrite, vk::ImageLayout::eUndefined, Stage::eEarlyFragmentTests | Stage::eLateFragmentTests,
+                                        Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite, vk::ImageLayout::eDepthAttachmentOptimal);
         frame.cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(deep));
 
         auto color = vk::RenderingAttachmentInfo{}
@@ -316,10 +346,11 @@ namespace pbr
                                .setImageView(target.depth.view())
                                .setImageLayout(vk::ImageLayout::eDepthAttachmentOptimal)
                                .setLoadOp(vk::AttachmentLoadOp::eClear)
-                               .setStoreOp(vk::AttachmentStoreOp::eDontCare)
+                               .setStoreOp(target.shadow ? vk::AttachmentStoreOp::eStore : vk::AttachmentStoreOp::eDontCare)
                                .setClearValue(vk::ClearDepthStencilValue{ 1.0F, 0 });
-        frame.cmd.beginRendering(
-            vk::RenderingInfo{}.setRenderArea({ { 0, 0 }, target.extent }).setLayerCount(1).setColorAttachments(color).setPDepthAttachment(&depth));
+        auto rendering = vk::RenderingInfo{}.setRenderArea({ { 0, 0 }, target.extent }).setLayerCount(1).setPDepthAttachment(&depth);
+        if (!target.shadow) rendering.setColorAttachments(color);
+        frame.cmd.beginRendering(rendering);
         for (const Texture* used : { &target.picture, &target.samples, &target.depth }) used->keep(frame.cmd);
     }
 
@@ -331,7 +362,7 @@ namespace pbr
         bound.bind("scene", block).viewport(target.extent);
         for (const auto& [name, texture] : textures)
         {
-            bound.bind(name, texture->view(), vk::ImageLayout::eShaderReadOnlyOptimal, frame.sampler);
+            bound.bind(name, texture->view(), vk::ImageLayout::eShaderReadOnlyOptimal, texture->sampler() ? texture->sampler() : frame.sampler);
             texture->keep(frame.cmd);
         }
         if (auto drawn = bound.draw_indexed(mesh.vertices, mesh.indices, first, count); !drawn) return std::unexpected{ Error{ drawn.error().report() } };
@@ -341,6 +372,11 @@ namespace pbr
     void Vulkan::end(Frame& frame, Target& target)
     {
         frame.cmd.endRendering();
-        frame.cmd.use(target.image->state(), vke::Use::ShaderRead);
+        if (!target.shadow) return static_cast<void>(frame.cmd.use(target.image->state(), vke::Use::ShaderRead));
+        using Stage  = vk::PipelineStageFlagBits2;
+        using Access = vk::AccessFlagBits2;
+        const auto read = depth_barrier(target, Stage::eLateFragmentTests, Access::eDepthStencilAttachmentWrite, vk::ImageLayout::eDepthAttachmentOptimal,
+                                        Stage::eFragmentShader, Access::eShaderSampledRead, vk::ImageLayout::eShaderReadOnlyOptimal);
+        frame.cmd.pipelineBarrier2(vk::DependencyInfo{}.setImageMemoryBarriers(read));
     }
 }

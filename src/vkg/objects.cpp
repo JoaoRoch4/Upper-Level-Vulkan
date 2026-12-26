@@ -103,6 +103,7 @@ namespace vkg
                 case Format::astc_4x4: return GL_COMPRESSED_RGBA_ASTC_4x4;   // 0x93B0, core in GLES 3.2
                 case Format::astc_8x8: return GL_COMPRESSED_RGBA_ASTC_8x8;   // 0x93B7
                 case Format::rgba16f:  return GL_RGBA16F;
+                case Format::depth24:  return GL_DEPTH_COMPONENT24;
             }
             std::unreachable();
         }
@@ -129,7 +130,9 @@ namespace vkg
                         return refused(std::format("level {} is {}x{}: after {}x{} comes {}x{}", i, level.width, level.height, levels[i - 1].width, levels[i - 1].height, w, h));
                 }
                 const std::size_t want = level_bytes(format, level.width, level.height);
-                const bool        none_ok = format == Format::rgba8 && level.bytes.empty();
+                // A render target's, filled later; how far is only ever drawn
+                const bool        none_ok = (format == Format::rgba8 || format == Format::depth24) && level.bytes.empty();
+                if (format == Format::depth24 && !none_ok) return refused("a depth texture is drawn, not sent");
                 if (!none_ok && level.bytes.size() != want)
                     return refused(std::format("level {} ({}x{}) has {} bytes, {} wants {}", i, level.width, level.height, level.bytes.size(), to_string(format), want));
             }
@@ -156,7 +159,7 @@ namespace vkg
         for (GLint i = 0; i < count; ++i)
         {
             const Level& level = levels[static_cast<std::size_t>(i)];
-            if (level.bytes.empty()) continue;   // RGBA8 storage, filled later (a render target)
+            if (level.bytes.empty()) continue;   // Filled later: a render target
             const auto w = static_cast<GLsizei>(level.width), h = static_cast<GLsizei>(level.height);
             if (block_side(desc.format) == 1)
                 gl().TexSubImage2D(GL_TEXTURE_2D, i, 0, 0, w, h, GL_RGBA, desc.format == Format::rgba16f ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, level.bytes.data());
@@ -169,13 +172,19 @@ namespace vkg
         gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (desc.format == Format::depth24)
+        {
+            // Read by a sampler2DShadow: 1 where what is asked is no farther, and between the texels, some of it
+            gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+            gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+        }
         gl().BindTexture(GL_TEXTURE_2D, 0);
         if (const GLenum e = gl().GetError(); e != GL_NO_ERROR)
         {
             gl().DeleteTextures(1, &id);
             return std::unexpected{ Error{ .kind = ErrorKind::Limit, .message = std::format("texture {}x{} ({} levels): GL error 0x{:04x}", width, height, count, e) } };
         }
-        return Texture{ id, width, height, false, true, static_cast<std::uint32_t>(count) };
+        return Texture{ id, width, height, false, true, static_cast<std::uint32_t>(count), desc.format };
     }
 
     /** External textures allow only linear/nearest filtering and clamp-to-edge (OES_EGL_image_external). */
@@ -196,7 +205,7 @@ namespace vkg
     }
 
     Texture::Texture(Texture&& other) noexcept
-        : id_{ std::exchange(other.id_, 0) }, width_{ other.width_ }, height_{ other.height_ }, levels_{ other.levels_ }, external_{ other.external_ }, owned_{ other.owned_ }
+        : id_{ std::exchange(other.id_, 0) }, width_{ other.width_ }, height_{ other.height_ }, levels_{ other.levels_ }, format_{ other.format_ }, external_{ other.external_ }, owned_{ other.owned_ }
     {
     }
 
@@ -209,6 +218,7 @@ namespace vkg
             width_    = other.width_;
             height_   = other.height_;
             levels_   = other.levels_;
+            format_   = other.format_;
             external_ = other.external_;
             owned_    = other.owned_;
         }
@@ -217,21 +227,22 @@ namespace vkg
 
     // ───────────── Target ─────────────
 
-    auto Target::create(const Texture& color) -> Result<Target>
+    auto Target::create(const Texture& picture) -> Result<Target>
     {
         if (!ready()) return std::unexpected{ not_ready() };
-        if (color.external()) return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = "an external texture can't be a render target" } };
+        if (picture.external()) return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = "an external texture can't be a render target" } };
         const FramebufferScope keep{ GL_DRAW_FRAMEBUFFER };
         GLuint fbo = 0;
         gl().GenFramebuffers(1, &fbo);
         gl().BindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
-        gl().FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color.id(), 0);
+        gl().FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, picture.format() == Format::depth24 ? GL_DEPTH_ATTACHMENT : GL_COLOR_ATTACHMENT0,
+                                  GL_TEXTURE_2D, picture.id(), 0);
         if (const GLenum status = gl().CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER); status != GL_FRAMEBUFFER_COMPLETE)
         {
             gl().DeleteFramebuffers(1, &fbo);
             return std::unexpected{ Error{ .kind = ErrorKind::WrongType, .message = std::format("framebuffer incomplete: 0x{:04x}", status) } };
         }
-        return Target{ fbo, color.width(), color.height() };
+        return Target{ fbo, picture.width(), picture.height() };
     }
 
     Target::~Target()

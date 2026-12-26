@@ -26,13 +26,16 @@ namespace pbr
             [[nodiscard]] auto alloc() const noexcept OWL_LIFETIMEBOUND -> const vkl::ref_ptr<vkl::Allocator>& { return alloc_; }
             [[nodiscard]] auto textures() noexcept OWL_LIFETIMEBOUND -> vkl::TextureFactory& { return textures_; }
             [[nodiscard]] auto sampler() const noexcept -> vk::Sampler { return *sampler_; }
+            /** A shadow's: it compares, and between the texels says some of it. */
+            [[nodiscard]] auto comparer() const noexcept -> vk::Sampler { return *comparer_; }
 
         private:
-            Device(vkl::ref_ptr<vkl::Allocator> alloc, vkl::TextureFactory textures, vk::UniqueSampler sampler) noexcept
-                : alloc_{ std::move(alloc) }, textures_{ std::move(textures) }, sampler_{ std::move(sampler) } {}
+            Device(vkl::ref_ptr<vkl::Allocator> alloc, vkl::TextureFactory textures, vk::UniqueSampler sampler, vk::UniqueSampler comparer) noexcept
+                : alloc_{ std::move(alloc) }, textures_{ std::move(textures) }, sampler_{ std::move(sampler) }, comparer_{ std::move(comparer) } {}
             vkl::ref_ptr<vkl::Allocator> alloc_;
             vkl::TextureFactory          textures_;
             vk::UniqueSampler            sampler_;   ///< Linear, between the levels too; clamped
+            vk::UniqueSampler            comparer_;
         };
 
         /** What this frame records into; outside of any rendering. */
@@ -47,11 +50,12 @@ namespace pbr
         {
         public:
             /*implicit*/ Texture(vkl::ref_ptr<vkl::GpuTexture> texture) noexcept : read_{ std::move(texture) } {}
-            /** A drawn one, with its view. */
-            Texture(vkl::ref_ptr<vkl::GpuImage> image, vk::ImageView view) noexcept;
+            /** A drawn one, with its view; sampler: its own way to be read, if not the frame's. */
+            Texture(vkl::ref_ptr<vkl::GpuImage> image, vk::ImageView view, vk::Sampler sampler = {}) noexcept;
 
             [[nodiscard]] auto view() const noexcept -> vk::ImageView { return read_ ? read_->view() : drawn_->view; }
             [[nodiscard]] auto image() const noexcept -> vk::Image { return read_ ? read_->image() : drawn_->image->image(); }
+            [[nodiscard]] auto sampler() const noexcept -> vk::Sampler { return sampler_; }
             /** What the GPU holds: BC7 for a KTX2 file's, where it samples BC7. */
             [[nodiscard]] auto format() const noexcept -> vk::Format { return read_ ? read_->format() : drawn_->image->state().format(); }
             /** Lives until cmd is done with it. */
@@ -70,6 +74,7 @@ namespace pbr
             };
             vkl::ref_ptr<vkl::GpuTexture> read_;
             vkl::ref_ptr<Drawn>           drawn_;
+            vk::Sampler                   sampler_{};
         };
 
         struct Mesh
@@ -87,6 +92,7 @@ namespace pbr
             Texture                     samples;
             vkl::ref_ptr<vkl::GpuImage> deep;
             Texture                     depth;
+            bool                        shadow = false;   ///< The picture is the depth, and there is no other
         };
 
         using Pipeline = vkl::ref_ptr<vkpipe::pipeline<vkpipe::kind::graphics>>;

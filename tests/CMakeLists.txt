@@ -69,6 +69,10 @@ if(VKL_VKC)
             target_link_libraries(vkl_example_pbr PRIVATE KTX::ktx)   # the test makes its own .ktx2
         endif()
         add_test(NAME example_pbr COMMAND vkl_example_pbr)
+        add_executable(vkl_example_pace examples/pace.cpp)
+        target_compile_options(vkl_example_pace PRIVATE ${VKL_WARNINGS})
+        target_link_libraries(vkl_example_pace PRIVATE vkl::pbr-vulkan)
+        add_test(NAME example_pace COMMAND vkl_example_pace)
         set_tests_properties(example_pbr PROPERTIES TIMEOUT 120)
         # The compiled shaders are the sources'; it needs slangc, as they do
         find_program(VKL_SLANGC slangc)
