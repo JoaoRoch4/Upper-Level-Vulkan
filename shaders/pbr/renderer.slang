@@ -19,7 +19,8 @@ struct Scene
     float  rows;       // pbr::sunAt's
     float  shadows;    // 0: none
     float  occlusion;  // pbr::openAt's side
-    float2 unused;
+    float  bumps;      // Times the normals' tilt
+    float  unused;
 };
 [[vk::binding(3)]] ConstantBuffer<Scene> scene;
 
@@ -102,7 +103,7 @@ float4 skinFragment(Fragment from, bool front : SV_IsFrontFace) : SV_Target
     skin.paint  = min(pow(color_map.SampleGrad(spot, right, down).rgb, float3(2.2)) * scene.paler, 0.9);
     skin.even   = even;
     // Seen almost edge on, a real bump hides its own far side: the map's tilt fades out there, or it shows as dark dashes
-    skin.normal = pbr::bumped(normal_map.SampleGrad(spot, right, down).xyz, smoothstep(0.0, 0.35, edge), u, v, even);
+    skin.normal = pbr::bumped(normal_map.SampleGrad(spot, right, down).xyz, scene.bumps * smoothstep(0.0, 0.35, edge), u, v, even);
     skin.rough  = clamp(arm.g, 0.05, 1.0);
     skin.metal  = scene.relief > 0.0 ? 0.0 : arm.b;
     skin.open   = pbr::openAt(arm_map, arm.r, spot, right, down, scene.occlusion);

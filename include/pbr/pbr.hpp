@@ -132,7 +132,8 @@ namespace pbr
         float               rows   = 1.0F;      ///< The Renderer's own: which way a drawn picture's rows go
         float               shadows   = 1.0F;     ///< 0: nothing stands in the lamp's way, and cast() draws nothing
         float               occlusion = whole;    ///< The arm's ambient occlusion no finer than so many texels a side; 0: none of it
-        std::array<float, 2> unused{};
+        float               bumps     = 1.0F;     ///< Times how steep the normals' picture is
+        float               unused    = 0.0F;
 
         static constexpr float whole = 65536.0F;   ///< As fine as its picture
     };

@@ -424,6 +424,9 @@ auto main() -> int
         };
         expect(all_of(none) > all_of(soft) && all_of(none) > all_of(bare), "no occlusion: brighter than any");
         expect(differing(bare, soft) > 0.01, "a coarse occlusion is another picture");
+        pbr::Scene steep = scene(0.06F);
+        steep.bumps      = 3.0F;
+        expect(differing(deep, on_all(steep, skin, "steep")) > 0.01, "steeper bumps are another picture");
     }
 
     // One sample a pixel: what is opaque is there or isn't, and the edges have no halves
