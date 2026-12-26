@@ -17,6 +17,9 @@ struct Scene
     float  paler;      // Times the picture's color
     float  relief;     // Over 0: the arm picture's blue is a height, so deep, and nothing is of metal
     float  rows;       // pbr::sunAt's
+    float  shadows;    // 0: none
+    float  occlusion;  // pbr::openAt's side
+    float2 unused;
 };
 [[vk::binding(3)]] ConstantBuffer<Scene> scene;
 
@@ -75,6 +78,8 @@ float4 skinFragment(Fragment from, bool front : SV_IsFrontFace) : SV_Target
     float3 to_eye = normalize(scene.eye.xyz - from.place);
     float3 to_sun = scene.to_sun.xyz;
     float  edge   = dot(even, to_eye);
+    float  risen  = dot(even, to_sun);
+    bool   shaded = scene.shadows > 0.0 && risen > 0.0;
 
     float2 spot  = from.spot.xy;
     float2 right = ddx(spot);
@@ -87,10 +92,10 @@ float4 skinFragment(Fragment from, bool front : SV_IsFrontFace) : SV_Target
         // Gone where the skin turns away: its outline is smooth
         pbr::Relief relief = { spot, scene.relief * smoothstep(0.05, 0.4, edge), pbr::levelOf(right, down, size) };
         spot = pbr::reliefAt(arm_map, relief, float3(dot(to_eye, u), dot(to_eye, v), edge));
-        sun  = pbr::reliefSun(arm_map, relief, spot, float3(dot(to_sun, u), dot(to_sun, v), dot(to_sun, even)));
+        if (shaded) sun = pbr::reliefSun(arm_map, relief, spot, float3(dot(to_sun, u), dot(to_sun, v), risen));
         spot = frac(spot);
     }
-    if (dot(even, to_sun) > 0.0) sun *= pbr::sunAt(sun_map, scene.sun_from_world, scene.rows, from.place, even, to_sun);
+    if (shaded) sun *= pbr::sunAt(sun_map, scene.sun_from_world, scene.rows, from.place, even, to_sun);
 
     float3 arm = arm_map.SampleGrad(spot, right, down).rgb;
     pbr::Skin skin;
@@ -100,7 +105,7 @@ float4 skinFragment(Fragment from, bool front : SV_IsFrontFace) : SV_Target
     skin.normal = pbr::bumped(normal_map.SampleGrad(spot, right, down).xyz, smoothstep(0.0, 0.35, edge), u, v, even);
     skin.rough  = clamp(arm.g, 0.05, 1.0);
     skin.metal  = scene.relief > 0.0 ? 0.0 : arm.b;
-    skin.open   = arm.r;
+    skin.open   = pbr::openAt(arm_map, arm.r, spot, right, down, scene.occlusion);
     skin.opaque = from.spot.z;
 
     pbr::Light light = { to_sun, scene.sunlight.rgb, scene.wall };

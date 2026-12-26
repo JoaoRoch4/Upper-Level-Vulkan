@@ -28,11 +28,9 @@ namespace pbr
             return std::unexpected{ Error{ std::format("{}: {}", what, vk::to_string(result)) } };
         }
 
-        /** The device's own way of asking for that many samples. */
-        constexpr auto count_of(std::uint32_t samples) noexcept -> vk::SampleCountFlagBits
-        {
-            return samples > 1 ? vk::SampleCountFlagBits::e4 : vk::SampleCountFlagBits::e1;
-        }
+        /** That many samples; 1, 2, 4 and 8 are the bits themselves. */
+        constexpr auto count_of(std::uint32_t samples) noexcept -> vk::SampleCountFlagBits { return static_cast<vk::SampleCountFlagBits>(samples); }
+        static_assert(count_of(1) == vk::SampleCountFlagBits::e1 && count_of(8) == vk::SampleCountFlagBits::e8);
 
         /** An image to draw into, and to read afterwards if it is a picture. */
         auto drawn_image(Vulkan::Device& device, const TargetDesc& desc, vk::Format format, vk::ImageUsageFlags usage, std::string_view name)
@@ -194,6 +192,15 @@ namespace pbr
                        .samples = many->second,
                        .deep    = depth->first,
                        .depth   = depth->second };
+    }
+
+    auto Vulkan::most_samples(const Device& device) -> std::uint32_t
+    {
+        const auto limits = device.alloc()->context()->gpu().getProperties().limits;
+        const auto counts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
+        for (const std::uint32_t samples : { 8U, 4U, 2U })
+            if (counts & count_of(samples)) return samples;
+        return 1;
     }
 
     auto Vulkan::pipeline(Device&, const PipelineDesc& desc) -> Result<Pipeline>
