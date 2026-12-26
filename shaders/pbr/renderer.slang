@@ -28,7 +28,7 @@ struct Scene
 [[vk::binding(1)]] Sampler2D normal_map;   // x along the picture, y up it
 [[vk::binding(2)]] Sampler2D arm_map;      // Ambient occlusion, roughness, metalness or height
 [[vk::binding(4)]] Sampler2D place_map;
-[[vk::binding(5)]] Sampler2D sun_map;
+[[vk::binding(5)]] Sampler2DShadow sun_map;
 
 // pbr::Vertex.
 struct Corner
@@ -46,12 +46,6 @@ struct Fragment
     [[vk::location(1)]] float3 facing;
     [[vk::location(2)]] float4 along;
     [[vk::location(3)]] float3 spot;    // On the pictures; z: how opaque
-};
-
-struct Seen
-{
-    float4 clip : SV_Position;
-    [[vk::location(0)]] float far;
 };
 
 float3 placeOf(Corner corner) { return mul(scene.world_from_model, float4(corner.at.xyz * scene.reach, 1.0)).xyz; }
@@ -114,14 +108,7 @@ float4 skinFragment(Fragment from, bool front : SV_IsFrontFace) : SV_Target
 }
 
 [shader("vertex")]
-Seen sunVertex(Corner corner)
-{
-    float4 seen = mul(scene.sun_from_world, float4(placeOf(corner), 1.0));
-    Seen to;
-    to.clip = pbr::sunClip(seen);
-    to.far  = seen.z;
-    return to;
-}
+float4 sunVertex(Corner corner) : SV_Position { return pbr::sunClip(mul(scene.sun_from_world, float4(placeOf(corner), 1.0))); }
 
 [shader("fragment")]
-float4 sunFragment(Seen from) : SV_Target { return pbr::packed(from.far); }
+void sunFragment() {}   // Its depth is all of it
