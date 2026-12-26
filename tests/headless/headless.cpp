@@ -5,6 +5,7 @@
 #include <vkl/barrier.hpp>
 #include <vkl/log.hpp>
 #include "../common/validation_gate.hpp"
+#include <vkl/bc7.hpp>
 #include <vkl/blit.hpp>
 #include <vkl/build.hpp>
 #include <vkl/command_pool.hpp>
@@ -403,6 +404,79 @@ namespace
     }
 
     /**
+     * BC7 made by the vkl and read by the GPU: a picture whose sides are no multiple of 4, with a level
+     * for each half, blitted into RGBA8 and compared with what it was made from.
+     */
+    auto blocks(Checker& check, vkl::TextureFactory& textures) -> void
+    {
+        using vke::Packing;
+        {
+            const std::array<std::uint8_t, 2 * 2 * 8> halves{};
+            const std::array level{ vkl::TextureLevel{ halves, { 2, 2 } } };
+            const auto       light = textures.from_levels(level, vke::ColorSpace::Srgb, "light", Packing::Rgba16f);
+            check.expect(textures.supports(Packing::Rgba16f) && light && (*light)->format() == vk::Format::eR16G16B16A16Sfloat, "a texture in half floats");
+            check.expect(!textures.from_levels(level, vke::ColorSpace::Srgb, "light"), "half floats taken for pixels: refused");
+        }
+        constexpr vk::Extent2D size{ 37, 21 };
+        std::vector<std::byte> pixels;
+        for (std::uint32_t y = 0; y < size.height; ++y)
+            for (std::uint32_t x = 0; x < size.width; ++x)
+                for (const std::uint32_t value : { x * 6U, y * 12U, 200U - x * 3U, x < 8U ? 90U + y * 4U : 255U })
+                    pixels.push_back(static_cast<std::byte>(value));
+        const auto blocks = vkl::bc7::encode(pixels, size);
+        check.expect(blocks.size() == vkl::bc7::size_of(size) && blocks.size() == vkl::level_bytes(Packing::Bc7, size), "BC7: a block for every 4x4, whole ones on the edges");
+        check.expect(vkl::bc7::encode(pixels, { 37, 20 }).empty() && vkl::bc7::encode({}, {}).empty(), "BC7 of pixels that aren't as many as they say: nothing");
+
+        check.expect(textures.supports(Packing::Rgba8), "every GPU samples RGBA8");
+        if (!textures.supports(Packing::Bc7))
+        {
+            const std::array<std::uint8_t, 16> block{};
+            const auto refused = textures.from_levels(std::array{ vkl::TextureLevel{ block, { 4, 4 } } }, vke::ColorSpace::Linear, "bc7", Packing::Bc7);
+            check.expect(!refused && refused.error() == vke::TextureError::NotSampled, "no BC7 on this GPU: refused");
+            return;
+        }
+        const auto numbers = [](std::span<const std::byte> bytes) { return std::span{ std::bit_cast<const std::uint8_t*>(bytes.data()), bytes.size() }; };
+        std::vector<std::vector<std::byte>> halves{ blocks };
+        std::vector<vkl::TextureLevel>      levels;
+        for (std::uint32_t i = 1; i < vkl::mip_count(size); ++i)
+        {
+            const vk::Extent2D of = vkl::mip_extent(size, i);
+            halves.push_back(vkl::bc7::encode(std::vector(std::size_t{ 4 } * of.width * of.height, std::byte{ 77 }), of));
+        }
+        for (std::uint32_t i = 0; i < halves.size(); ++i) levels.push_back({ numbers(halves[i]), vkl::mip_extent(size, i) });
+        check.expect(!textures.from_levels(levels, vke::ColorSpace::Linear, "short"), "blocks taken for pixels: refused");
+        auto texture = textures.from_levels(levels, vke::ColorSpace::Linear, "bc7", Packing::Bc7);
+        check.expect(texture && (*texture)->format() == vk::Format::eBc7UnormBlock, "a BC7 texture with all its levels");
+
+        auto drawn    = vkl::global::alloc->create_image({ .extent = size, .format = vk::Format::eR8G8B8A8Unorm,
+                                                           .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc, .name = "bc7 as pixels" });
+        auto readback = vkl::global::alloc->create_buffer({ .size = pixels.size(), .usage = BufferUsage::eTransferDst,
+                                                            .memory = vke::Memory::Readback, .name = "bc7 back" });
+        const auto can = vkl::global::gpu->gpu().getFormatProperties(vk::Format::eBc7UnormBlock).optimalTilingFeatures;
+        if (!texture || !drawn || !readback || !(can & vk::FormatFeatureFlagBits::eBlitSrc))
+        {
+            vkl::println("[SKIP] BC7 can't be blitted here: its pixels weren't compared");
+            return;
+        }
+        vkl::CmdBuffer cmd;
+        cmd.use((*texture)->state(), vke::Use::BlitSrc);
+        cmd.use((*drawn)->state(), vke::Use::BlitDst);
+        const auto to = std::array{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ 37, 21, 1 } };
+        cmd.blitImage((*texture)->image(), vkl::info(vke::Use::BlitSrc).layout, (*drawn)->image(), vkl::info(vke::Use::BlitDst).layout,
+                      vk::ImageBlit{ { vkl::Aspect::eColor, 0, 0, 1 }, to, { vkl::Aspect::eColor, 0, 0, 1 }, to }, vk::Filter::eNearest);
+        cmd.use((*drawn)->state(), vke::Use::CopySrc);
+        cmd.copyImageToBuffer((*drawn)->image(), Layout::eCopySrc, (*readback)->buffer(),
+                              vk::BufferImageCopy{ 0, 0, 0, { vkl::Aspect::eColor, 0, 0, 1 }, { 0, 0, 0 }, { size.width, size.height, 1 } });
+        cmd.use((*texture)->state(), vke::Use::ShaderRead);
+        cmd.to_host();
+        const bool ran  = std::move(cmd).run().has_value();
+        int        most = 0;
+        for (std::size_t i = 0; i < pixels.size(); ++i)
+            most = std::max(most, std::abs(std::to_integer<int>((*readback)->mapped()[i]) - std::to_integer<int>(pixels[i])));
+        check.expect(ran && most <= 12, std::format("the GPU reads the picture out of BC7 (at most {} of 255 off)", most));
+    }
+
+    /**
      * A device created by hand, as a window toolkit would, adopted by the vkl:
      * uploads a texture with mips on it, and leaves it alive in the end.
      */
@@ -468,6 +542,7 @@ namespace
             const bool ran = std::move(cmd).run().has_value();
             check.expect(ran && std::ranges::all_of((*readback)->mapped().first(8), [](std::byte b) { return b == std::byte{ 120 }; }),
                          "level 2 holds its own pixels");
+            blocks(check, *textures);
         }
 
         vkl::global::shutdown();

@@ -52,6 +52,8 @@ namespace pbr
 
             [[nodiscard]] auto view() const noexcept -> vk::ImageView { return read_ ? read_->view() : drawn_->view; }
             [[nodiscard]] auto image() const noexcept -> vk::Image { return read_ ? read_->image() : drawn_->image->image(); }
+            /** What the GPU holds: BC7 for a KTX2 file's, where it samples BC7. */
+            [[nodiscard]] auto format() const noexcept -> vk::Format { return read_ ? read_->format() : drawn_->image->state().format(); }
             /** Lives until cmd is done with it. */
             void keep(const vkl::Cmd& cmd) const;
 

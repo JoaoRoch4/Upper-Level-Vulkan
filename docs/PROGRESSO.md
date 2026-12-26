@@ -195,3 +195,14 @@ O usuário: "Cria uma demo dentro do app usando o GLS e o QML … um cubo que d�
 - **O vidro** ("faz com material de vidro"): o raio de cada pixel dobra ao entrar, ricocheteia por dentro quando o ângulo é raso e sai para o HDRI; o confete de trás aparece dobrado. Para isso o `vkqt::Painter` ganhou o `prepare()`, chamado antes de o rendering abrir. A pedra ficou no duplo clique.
 - Conferido no lavapipe com a validação de sincronização, sem nenhum erro: o confete, o vidro e a pedra, dia e noite, a pinça e o giro.
 - **Sem teste:** a RTX 3060, Wayland e Windows.
+
+## BC e meia precisão (2026-12-26)
+
+O usuário: "faz ser compativel com bc pro vk", sobre as texturas em ASTC 8×8 do Owl 3D, e "é para usar EXR", com a página do tutorial do Vulkan sobre KTX2.
+
+- As placas de PC não leem ASTC. Até aqui a `pbr` em Vulkan decodificava o arquivo para RGBA8, 16 vezes o tamanho do ASTC 8×8. Agora os pixels viram BC7 ao carregar: 5,3 MB por textura de 2048×2048 com os níveis, em vez de 21,3.
+- `vkl::bc7::encode()`: só o modo 6 (duas cores com alfa e 16 passos entre elas), com a reta dos pixels por análise de componentes e até dois ajustes por mínimos quadrados. Medido com as texturas do Owl 3D, lidas de volta por outro decodificador (`texture2ddecoder`): cor 51 dB, normais 41 a 45, oclusão, aspereza e metal 41 a 48; de 89 a 97 ms cada uma em 4 núcleos.
+- Um KTX2 em Basis vai direto para BC7 pela libktx, e um em BC1, BC3, BC7 ou meia precisão, como está. Sem BC7 na placa, os pixels, como antes.
+- `R16G16B16A16_SFLOAT` nos dois carregadores (`vke::Packing::Rgba16f`, `vkg::Format::rgba16f`), para luz mais clara que o branco. São 8 bytes por pixel: não é para as texturas de um modelo.
+- Conferido no lavapipe e no llvmpipe: a placa lê o BC7 (até 10 de 255 de diferença numa figura de 37×21, que não é múltipla de 4), e a cena da `pbr` com arquivos em ASTC, Basis e BC7 difere da de pixels em 0,51%, 0,29% e 0,29%. Nenhum erro da validação.
+- **Sem teste:** a RTX 3060, o BC6H (luz em blocos) e um arquivo em BC1 ou BC3.

@@ -316,8 +316,10 @@ namespace
     }
 
 #if VKL_KTX
-    /** pixels (64x64) as a KTX2 file in ASTC 8x8, with its levels: what the apps carry. */
-    auto ktx2_of(const Pixels& pixels) -> Pixels
+    enum class Kind { astc, basis, bc7 };
+
+    /** pixels (64x64) as a KTX2 file, with its levels: in ASTC 8x8, what the apps carry, or for a desktop. */
+    auto ktx2_of(const Pixels& pixels, Kind kind = Kind::astc) -> Pixels
     {
         const auto levels = pbr::detail::pyramid({ .bytes = pixels, .width = 64, .height = 64 });
         ktxTextureCreateInfo info{};
@@ -344,7 +346,14 @@ namespace
         ktx_uint8_t* file = nullptr;
         ktx_size_t   size = 0;
         Pixels       out;
-        if (ktxTexture2_CompressAstcEx(made, &blocks) == KTX_SUCCESS && ktxTexture2_DeflateZstd(made, 3) == KTX_SUCCESS
+        ktxBasisParams basis{};
+        basis.structSize  = sizeof(basis);
+        basis.threadCount = 1;
+        basis.uastc       = KTX_TRUE;
+        const bool packed = kind == Kind::astc ? ktxTexture2_CompressAstcEx(made, &blocks) == KTX_SUCCESS
+                                               : ktxTexture2_CompressBasisEx(made, &basis) == KTX_SUCCESS
+                                                     && (kind == Kind::basis || ktxTexture2_TranscodeBasis(made, KTX_TTF_BC7_RGBA, 0) == KTX_SUCCESS);
+        if (packed && ktxTexture2_DeflateZstd(made, 3) == KTX_SUCCESS
             && ktxTexture_WriteToMemory(ktxTexture(made), &file, &size) == KTX_SUCCESS)
         {
             const auto bytes = std::as_bytes(std::span{ file, size });
@@ -424,6 +433,9 @@ auto main() -> int
         };
         expect(all_of(none) > all_of(soft) && all_of(none) > all_of(bare), "no occlusion: brighter than any");
         expect(differing(bare, soft) > 0.01, "a coarse occlusion is another picture");
+        pbr::Scene steep = scene(0.06F);
+        steep.bumps      = 3.0F;
+        expect(differing(deep, on_all(steep, skin, "steep")) > 0.01, "steeper bumps are another picture");
     }
 
     // One sample a pixel: what is opaque is there or isn't, and the edges have no halves
@@ -443,6 +455,34 @@ auto main() -> int
     const Pixels color = ktx2_of(pictures.color), normal = ktx2_of(pictures.normal), arm = ktx2_of(pictures.arm);
     const Pixels packed = on_all(scene(0.0F), { .color = { color }, .normal = { normal }, .arm = { arm } }, "ktx2");
     expect(differing(flat, packed) < 0.35, "ASTC 8x8 files give nearly the pixels' picture");
+
+    // On Vulkan each is a texture in BC7, whatever the file has
+    if (vulkan)
+    {
+        auto made = pbr::Device<Api::vulkan>::create(vkl::global::alloc);
+        expect(made.has_value(), "a device for the textures");
+        if (!made) return 1;
+        pbr::Device<Api::vulkan>& device = *made;
+        const bool bc7 = device.textures().supports(vke::Packing::Bc7);
+        for (const auto& [kind, name] : { std::pair{ Kind::astc, "ASTC" }, std::pair{ Kind::basis, "Basis" }, std::pair{ Kind::bc7, "BC7" } })
+        {
+            const Pixels file    = ktx2_of(pictures.color, kind);
+            const auto   texture = pbr::Backend<Api::vulkan>::texture(device, { .bytes = file });
+            if (kind == Kind::bc7 && !bc7)
+            {
+                expect(!texture, "a BC7 file on a GPU without it: refused");
+                continue;
+            }
+            const vk::Format wanted = bc7 ? vk::Format::eBc7UnormBlock : vk::Format::eR8G8B8A8Unorm;
+            expect(texture && texture->format() == wanted, std::format("a file in {}: {} on the GPU", name, vk::to_string(wanted)));
+            const Pixels normals = ktx2_of(pictures.normal, kind), arms = ktx2_of(pictures.arm, kind);
+            const Pixels drawing = drawn<Api::vulkan>(scene(0.0F), { .color = { file }, .normal = { normals }, .arm = { arms } }, pbr::usual_samples);
+            keep(drawing, std::format("ktx2-{}-vulkan", name));
+            // Better files are nearer to the pixels: ASTC 8x8 is the one that loses the most
+            const double away = differing(flat, drawing);
+            expect(away < (kind == Kind::astc ? 0.35 : 0.05), std::format("{} on Vulkan gives nearly the pixels' picture ({:.2f}% differs)", name, away * 100));
+        }
+    }
 #endif
 
     // What can't be: an error, and no crash

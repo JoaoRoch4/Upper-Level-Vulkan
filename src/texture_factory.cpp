@@ -79,20 +79,32 @@ namespace vkl
         return from_levels(level, space, label);
     }
 
+    /** The formats say so themselves: the feature textureCompressionBC only promises all of them at once. */
+    auto TextureFactory::supports(vke::Packing packing) const -> bool
+    {
+        using enum vk::FormatFeatureFlagBits;
+        constexpr auto wanted = eSampledImage | eSampledImageFilterLinear | eTransferDst;
+        const auto     has    = [gpu = alloc_->context()->gpu(), wanted](vk::Format format) {
+            return (gpu.getFormatProperties(format).optimalTilingFeatures & wanted) == wanted;
+        };
+        return has(info(packing).linear) && has(info(packing).srgb);
+    }
+
     /**
-     * Uploads tightly packed RGBA8 pixels into a new device-local texture.
+     * Uploads tightly packed levels into a new device-local texture.
      * Staging buffer lives only for this call; the upload is synchronous.
      */
-    auto TextureFactory::from_levels(std::span<const TextureLevel> levels, vke::ColorSpace space, std::string_view label)
-        -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
+    auto TextureFactory::from_levels(std::span<const TextureLevel> levels, vke::ColorSpace space, std::string_view label,
+                                     vke::Packing packing) -> std::expected<ref_ptr<GpuTexture>, vke::TextureError>
     {
+        if (!supports(packing)) return std::unexpected{ vke::TextureError::NotSampled };
         if (levels.empty() || levels.size() > mip_count(levels.front().extent))
             return std::unexpected{ vke::TextureError::BadSize };
         const vk::Extent2D extent = levels.front().extent;
         vk::DeviceSize     bytes{ 0 };
         for (std::uint32_t i = 0; const TextureLevel& level : levels)
         {
-            const vk::DeviceSize wanted = static_cast<vk::DeviceSize>(level.extent.width) * level.extent.height * 4U;
+            const vk::DeviceSize wanted = level_bytes(packing, level.extent);
             if (level.extent != mip_extent(extent, i++) || level.pixels.size() != wanted)
                 return std::unexpected{ vke::TextureError::BadSize };
             bytes += wanted;
@@ -114,8 +126,7 @@ namespace vkl
             out = out.subspan(level.pixels.size());
         }
 
-        const vk::Format format = space == vke::ColorSpace::Srgb ? vk::Format::eR8G8B8A8Srgb
-                                                                 : vk::Format::eR8G8B8A8Unorm;
+        const vk::Format format = space == vke::ColorSpace::Srgb ? info(packing).srgb : info(packing).linear;
         auto image = alloc_->create_image({
             .extent = extent,
             .format = format,
@@ -158,7 +169,7 @@ namespace vkl
             for (std::uint32_t mip = 0; const TextureLevel& level : levels)
             {
                 regions.push_back(vk::BufferImageCopy{
-                    offset, 0, 0,   // row length, height: 0 = tightly packed
+                    offset, 0, 0,   // row length, height: 0 = tightly packed, blocks too
                     { Aspect::eColor, mip++, 0, 1 },
                     { 0, 0, 0 },
                     { level.extent.width, level.extent.height, 1 },

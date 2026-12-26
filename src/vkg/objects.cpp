@@ -102,6 +102,7 @@ namespace vkg
                 case Format::rgba8:    return GL_RGBA8;
                 case Format::astc_4x4: return GL_COMPRESSED_RGBA_ASTC_4x4;   // 0x93B0, core in GLES 3.2
                 case Format::astc_8x8: return GL_COMPRESSED_RGBA_ASTC_8x8;   // 0x93B7
+                case Format::rgba16f:  return GL_RGBA16F;
             }
             std::unreachable();
         }
@@ -157,8 +158,8 @@ namespace vkg
             const Level& level = levels[static_cast<std::size_t>(i)];
             if (level.bytes.empty()) continue;   // RGBA8 storage, filled later (a render target)
             const auto w = static_cast<GLsizei>(level.width), h = static_cast<GLsizei>(level.height);
-            if (desc.format == Format::rgba8)
-                gl().TexSubImage2D(GL_TEXTURE_2D, i, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, level.bytes.data());
+            if (block_side(desc.format) == 1)
+                gl().TexSubImage2D(GL_TEXTURE_2D, i, 0, 0, w, h, GL_RGBA, desc.format == Format::rgba16f ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, level.bytes.data());
             else
                 gl().CompressedTexSubImage2D(GL_TEXTURE_2D, i, 0, 0, w, h, internal_format(desc.format), static_cast<GLsizei>(level.bytes.size()), level.bytes.data());
         }

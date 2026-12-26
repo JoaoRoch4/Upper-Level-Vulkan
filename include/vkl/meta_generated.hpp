@@ -106,6 +106,18 @@ namespace vkl::meta
     };
 
     template <>
+    inline constexpr auto enum_info<vke::Packing> = EnumInfo<vke::Packing, 5>{
+        "vke::Packing", "How a texture's pixels are packed: each a row of vkl::packings.",
+        { {
+            { vke::Packing::Rgba8, "Rgba8", "4 bytes a pixel: every GPU" },
+            { vke::Packing::Bc1, "Bc1", "Half a byte a pixel, with no alpha or one bit of it: a desktop's GPU, as the next ones" },
+            { vke::Packing::Bc3, "Bc3", "A byte a pixel, the alpha apart" },
+            { vke::Packing::Bc7, "Bc7", "A byte a pixel, the best of them (vkl::bc7 makes it)" },
+            { vke::Packing::Rgba16f, "Rgba16f", "Half floats, 8 bytes a pixel: light brighter than white, as an EXR's. Every GPU" },
+        } },
+    };
+
+    template <>
     inline constexpr auto enum_info<vke::PoolUsage> = EnumInfo<vke::PoolUsage, 2>{
         "vke::PoolUsage", "",
         { {
@@ -147,7 +159,7 @@ namespace vkl::meta
     };
 
     template <>
-    inline constexpr auto enum_info<vke::TextureError> = EnumInfo<vke::TextureError, 5>{
+    inline constexpr auto enum_info<vke::TextureError> = EnumInfo<vke::TextureError, 6>{
         "vke::TextureError", "",
         { {
             { vke::TextureError::DecodeFailed, "DecodeFailed", "" },
@@ -155,6 +167,7 @@ namespace vkl::meta
             { vke::TextureError::AllocFailed, "AllocFailed", "" },
             { vke::TextureError::UploadFailed, "UploadFailed", "" },
             { vke::TextureError::ViewFailed, "ViewFailed", "" },
+            { vke::TextureError::NotSampled, "NotSampled", "" },
         } },
     };
 

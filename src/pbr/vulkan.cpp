@@ -1,4 +1,5 @@
 #include <pbr/vulkan.hpp>
+#include <vkl/bc7.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/gpu_global.hpp>
 #include <array>
@@ -55,17 +56,45 @@ namespace pbr
             return std::pair{ *image, Vulkan::Texture{ *image, view } };
         }
 
+        /** A picture's levels, all packed alike. */
+        struct Levels
+        {
+            vke::Packing               packing{ vke::Packing::Rgba8 };
+            std::vector<detail::Level> levels{};
+        };
+
 #if VKL_KTX
         struct DestroyKtx
         {
             void operator()(ktxTexture2* texture) const noexcept { ktxTexture2_Destroy(texture); }
         };
 
+        // The vkFormat values a file may carry as it is: numbers here, as the libktx has them
+        struct KtxPacking
+        {
+            std::uint32_t vk_format;
+            vke::Packing  packing;
+        };
+        constexpr std::array known_packings{
+            KtxPacking{ 37, vke::Packing::Rgba8 },   // VK_FORMAT_R8G8B8A8_UNORM, and _SRGB
+            KtxPacking{ 43, vke::Packing::Rgba8 },
+            KtxPacking{ 97, vke::Packing::Rgba16f }, // VK_FORMAT_R16G16B16A16_SFLOAT
+            KtxPacking{ 133, vke::Packing::Bc1 },    // VK_FORMAT_BC1_RGBA_UNORM_BLOCK, and _SRGB_
+            KtxPacking{ 134, vke::Packing::Bc1 },
+            KtxPacking{ 131, vke::Packing::Bc1 },    // VK_FORMAT_BC1_RGB_UNORM_BLOCK, and _SRGB_: the same colors, and nothing here reads the alpha
+            KtxPacking{ 132, vke::Packing::Bc1 },
+            KtxPacking{ 137, vke::Packing::Bc3 },    // VK_FORMAT_BC3_UNORM_BLOCK, and _SRGB_
+            KtxPacking{ 138, vke::Packing::Bc3 },
+            KtxPacking{ 145, vke::Packing::Bc7 },    // VK_FORMAT_BC7_UNORM_BLOCK, and _SRGB_
+            KtxPacking{ 146, vke::Packing::Bc7 },
+        };
+
         /**
-         * A KTX2 file's levels as pixels: a desktop's GPU samples no ASTC, so
-         * its blocks are decoded here, once.
+         * A KTX2 file's levels as this GPU samples them. Blocks of BC go as they are. A desktop's GPU samples
+         * no ASTC: its blocks are decoded here, once, and made BC7 where there is BC7 (the user, 2026-12-26:
+         * "faz ser compativel com bc pro vk"), a fourth of the memory of the pixels.
          */
-        auto decoded(std::span<const std::byte> file) -> Result<std::vector<detail::Level>>
+        auto read(std::span<const std::byte> file, const vkl::TextureFactory& factory) -> Result<Levels>
         {
             const auto refused = [](KTX_error_code code) { return std::unexpected{ Error{ std::format("KTX2: {}", ktxErrorString(code)) } }; };
             ktxTexture2* raw = nullptr;
@@ -73,18 +102,27 @@ namespace pbr
             const auto   code = ktxTexture2_CreateFromMemory(std::bit_cast<const ktx_uint8_t*>(file.data()), file.size(), KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT, &raw);
             const std::unique_ptr<ktxTexture2, DestroyKtx> texture{ raw };
             if (code != KTX_SUCCESS) return refused(code);
-            constexpr std::uint32_t rgba8 = 37, rgba8_srgb = 43;   // VkFormat
+            if (raw->numLayers != 1 || raw->numFaces != 1 || raw->baseDepth != 1)
+                return std::unexpected{ Error{ "KTX2 with layers, faces or depth: only a 2D picture is drawn" } };
+            const bool bc7 = factory.supports(vke::Packing::Bc7);
+            Levels     made;
+            bool       encode = false;
             if (ktxTexture2_NeedsTranscoding(raw))
             {
-                if (const auto why = ktxTexture2_TranscodeBasis(raw, KTX_TTF_RGBA32, 0); why != KTX_SUCCESS) return refused(why);
+                // Basis: the libktx goes to BC7 by itself
+                if (const auto why = ktxTexture2_TranscodeBasis(raw, bc7 ? KTX_TTF_BC7_RGBA : KTX_TTF_RGBA32, 0); why != KTX_SUCCESS)
+                    return refused(why);
+                made.packing = bc7 ? vke::Packing::Bc7 : vke::Packing::Rgba8;
             }
-            else if (raw->vkFormat != rgba8 && raw->vkFormat != rgba8_srgb)
+            else if (const auto known = std::ranges::find(known_packings, raw->vkFormat, &KtxPacking::vk_format); known != known_packings.end())
+                made.packing = known->packing;
+            else
             {
                 if (const auto why = ktxTexture2_DecodeAstc(raw); why != KTX_SUCCESS) return refused(why);
+                encode = bc7;
             }
             auto* const                base = ktxTexture(raw);
             const std::span            data{ ktxTexture_GetData(base), ktxTexture_GetDataSize(base) };
-            std::vector<detail::Level> levels;
             for (ktx_uint32_t i = 0; i < raw->numLevels; ++i)
             {
                 ktx_size_t offset = 0;
@@ -92,12 +130,16 @@ namespace pbr
                 const ktx_size_t size = ktxTexture_GetImageSize(base, i);
                 if (offset > data.size() || size > data.size() - offset) return std::unexpected{ Error{ "KTX2: a level runs past the file" } };
                 const auto bytes = std::as_bytes(data.subspan(offset, size));
-                levels.push_back({ .width = std::max(raw->baseWidth >> i, 1U), .height = std::max(raw->baseHeight >> i, 1U), .bytes = { bytes.begin(), bytes.end() } });
+                const vk::Extent2D extent = vkl::mip_extent({ raw->baseWidth, raw->baseHeight }, i);
+                made.levels.push_back({ .width  = extent.width,
+                                        .height = extent.height,
+                                        .bytes  = encode ? vkl::bc7::encode(bytes, extent) : std::vector<std::byte>{ bytes.begin(), bytes.end() } });
             }
-            return levels;
+            if (encode) made.packing = vke::Packing::Bc7;
+            return made;
         }
 #else
-        auto decoded(std::span<const std::byte>) -> Result<std::vector<detail::Level>>
+        auto read(std::span<const std::byte>, const vkl::TextureFactory&) -> Result<Levels>
         {
             return std::unexpected{ Error{ "a KTX2 file, and vkl was built without VKL_KTX" } };
         }
@@ -160,15 +202,16 @@ namespace pbr
 
     auto Vulkan::texture(Device& device, const Picture& picture) -> Result<Texture>
     {
-        const auto levels = picture.width == 0 ? decoded(picture.bytes) : detail::pyramid(picture);
-        if (!levels) return std::unexpected{ levels.error() };
+        const auto made_of = [](std::vector<detail::Level> levels) { return Levels{ .levels = std::move(levels) }; };
+        const auto read_in = picture.width == 0 ? read(picture.bytes, device.textures()) : detail::pyramid(picture).transform(made_of);
+        if (!read_in) return std::unexpected{ read_in.error() };
         std::vector<vkl::TextureLevel> sent;
-        for (const detail::Level& level : *levels)
+        for (const detail::Level& level : read_in->levels)
             // The factory takes pixels as numbers: the same bytes
             sent.push_back({ .pixels = { std::bit_cast<const std::uint8_t*>(level.bytes.data()), level.bytes.size() },
                              .extent = vk::Extent2D{ level.width, level.height } });
         // Linear: the shaders undo the screen's code themselves, as OpenGL ES's do
-        auto made = device.textures().from_levels(sent, vke::ColorSpace::Linear, "pbr picture");
+        auto made = device.textures().from_levels(sent, vke::ColorSpace::Linear, "pbr picture", read_in->packing);
         if (!made) return std::unexpected{ Error{ std::string{ vke::to_string(made.error()) } } };
         return Texture{ std::move(*made) };
     }
