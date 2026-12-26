@@ -37,7 +37,7 @@ namespace vkg
 
         // What supports() answered, per Format: asked once, forgotten when another table is published
         enum class Known : std::uint8_t { Unasked, Yes, No };
-        std::array<std::atomic<Known>, 2> g_supported{};
+        std::array<std::atomic<Known>, format_count> g_supported{};
 
         /** Whether the current context lists extension (glGetStringi, GLES 3's way: no one long string). */
         auto has_extension(std::string_view extension) -> bool
@@ -104,6 +104,18 @@ namespace vkg
         load(gl.FramebufferTexture2D, "glFramebufferTexture2D", get, missing);
         load(gl.CheckFramebufferStatus, "glCheckFramebufferStatus", get, missing);
         load(gl.ReadPixels, "glReadPixels", get, missing);
+        load(gl.GenRenderbuffers, "glGenRenderbuffers", get, missing);
+        load(gl.DeleteRenderbuffers, "glDeleteRenderbuffers", get, missing);
+        load(gl.BindRenderbuffer, "glBindRenderbuffer", get, missing);
+        load(gl.RenderbufferStorageMultisample, "glRenderbufferStorageMultisample", get, missing);
+        load(gl.FramebufferRenderbuffer, "glFramebufferRenderbuffer", get, missing);
+        load(gl.BlitFramebuffer, "glBlitFramebuffer", get, missing);
+        load(gl.InvalidateFramebuffer, "glInvalidateFramebuffer", get, missing);
+        load(gl.ColorMask, "glColorMask", get, missing);
+        load(gl.DepthFunc, "glDepthFunc", get, missing);
+        load(gl.ClearColor, "glClearColor", get, missing);
+        load(gl.ClearDepthf, "glClearDepthf", get, missing);
+        load(gl.Clear, "glClear", get, missing);
         load(gl.FenceSync, "glFenceSync", get, missing);
         load(gl.ClientWaitSync, "glClientWaitSync", get, missing);
         load(gl.DeleteSync, "glDeleteSync", get, missing);
@@ -128,6 +140,9 @@ namespace vkg
         load(gl.BindVertexArray, "glBindVertexArray", get, missing);
         load(gl.DrawArrays, "glDrawArrays", get, missing);
         load(gl.DrawArraysInstanced, "glDrawArraysInstanced", get, missing);
+        load(gl.DrawElements, "glDrawElements", get, missing);
+        load(gl.EnableVertexAttribArray, "glEnableVertexAttribArray", get, missing);
+        load(gl.VertexAttribPointer, "glVertexAttribPointer", get, missing);
         load(gl.DispatchCompute, "glDispatchCompute", get, missing);
         if (!missing.empty())
         {
@@ -162,7 +177,8 @@ namespace vkg
         switch (format)
         {
             case Format::rgba8:    has = true; break;
-            case Format::astc_4x4: has = has_extension("GL_KHR_texture_compression_astc_ldr"); break;
+            case Format::astc_4x4:   // one extension has every block size
+            case Format::astc_8x8: has = has_extension("GL_KHR_texture_compression_astc_ldr"); break;
         }
         // Two threads asking at once both get the driver's one answer
         known.store(has ? Known::Yes : Known::No, std::memory_order_relaxed);

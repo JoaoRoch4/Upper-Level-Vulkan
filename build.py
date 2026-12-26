@@ -15,6 +15,7 @@ Examples:
     python build.py --gcc                # GCC instead of the default clang
     python build.py --mingw --test       # Windows .exe from Linux (MinGW-w64), tests run in wine
     python build.py --meta               # regenerate include/vkl/meta_generated.hpp from the AST
+    python build.py --pbr                # recompile shaders/pbr/*.slang into src/pbr/shaders_*.cpp (slangc)
     python build.py --setup-vcpkg        # clone + bootstrap vcpkg
     python build.py --reflect            # + the reflect-cpp example, from vcpkg
     python build.py --qml <Qt folder>    # + libvkqt.a (the vkl inside Qt) and the rock cube on GLES and on Vulkan
@@ -97,6 +98,7 @@ class Options:
     emit: frozenset[str]
     tidy: bool
     meta: str | None
+    pbr: bool   # recompile pbr's shaders into the library's sources
     vcpkg: Path | None
     setup_vcpkg: Path | None
     reflect: bool   # the reflect-cpp example (VKL_REFLECT), from vcpkg
@@ -171,6 +173,8 @@ def parse_options(argv: list[str]) -> Options:
     parser.add_argument("--emit", default="", help="comma list of ast, ir, asm (clang only; turns unity off)")
     parser.add_argument("--meta", action="store_true", help="regenerate vkl/meta_generated.hpp (clang AST)")
     parser.add_argument("--meta-check", action="store_true", help="fail if meta_generated.hpp is stale")
+    parser.add_argument("--pbr", action="store_true",
+                        help="recompile shaders/pbr/*.slang into src/pbr/shaders_*.cpp (needs slangc on the PATH)")
     parser.add_argument("--tidy", action="store_true", help="run clang-tidy (configures build/tidy without PCH)")
     parser.add_argument("--reflect", action="store_true",
                         help="the reflect-cpp introspection example (VKL_REFLECT); needs vcpkg")
@@ -253,6 +257,7 @@ def parse_options(argv: list[str]) -> Options:
         emit=emit,
         tidy=bool(args.tidy),
         meta="check" if bool(args.meta_check) else ("write" if bool(args.meta) else None),
+        pbr=bool(args.pbr),
         vcpkg=setup if setup is not None and wants_vcpkg else vcpkg,
         setup_vcpkg=setup,
         reflect=bool(args.reflect),
@@ -788,6 +793,11 @@ def main() -> None:
         link_compile_commands(folder)
         print(f"\nconfigured: {folder}")
         return
+    if opts.pbr:
+        # As --meta, before building: the library compiles what this writes
+        run(configure_args(opts, tools, folder, opts.pch, opts.unity))
+        run(["cmake", "--build", str(folder), "--target", "vkl_pbr_shaders"])
+        run([str(folder / "bin" / "vkl_pbr_shaders"), str(ROOT / "shaders" / "pbr"), str(ROOT / "src" / "pbr")])
     if opts.meta is not None:
         # Generate before building: the tests include the generated header
         run(configure_args(opts, tools, folder, opts.pch, opts.unity))

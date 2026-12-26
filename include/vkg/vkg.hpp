@@ -138,22 +138,47 @@ namespace vkg
     {
         rgba8,      ///< 4 bytes a pixel
         astc_4x4,   ///< GL_COMPRESSED_RGBA_ASTC_4x4: 16 bytes per 4x4 block, 8 bits a pixel (GLES 3.2, KHR_texture_compression_astc_ldr)
+        astc_8x8,   ///< GL_COMPRESSED_RGBA_ASTC_8x8: the same 16 bytes for 64 pixels, 2 bits each (the user, 2026-12-26: "Usa 8x8")
     };
+    /** How many Formats there are: the last one's place, and one. */
+    inline constexpr std::size_t format_count = static_cast<std::size_t>(Format::astc_8x8) + 1;
+
+    /** The pixels a block of format covers along each side; 1, no blocks. */
+    [[nodiscard]] constexpr auto block_side(Format format) noexcept -> std::uint32_t
+    {
+        switch (format)
+        {
+            case Format::rgba8:    return 1;
+            case Format::astc_4x4: return 4;
+            case Format::astc_8x8: return 8;
+        }
+        std::unreachable();
+    }
+
+    [[nodiscard]] constexpr auto to_string(Format format) noexcept -> std::string_view
+    {
+        switch (format)
+        {
+            case Format::rgba8:    return "RGBA8";
+            case Format::astc_4x4: return "ASTC 4x4";
+            case Format::astc_8x8: return "ASTC 8x8";
+        }
+        std::unreachable();
+    }
 
     /** The bytes one mip level of format takes at width x height. */
     [[nodiscard]] constexpr auto level_bytes(Format format, std::uint32_t width, std::uint32_t height) noexcept -> std::size_t
     {
-        switch (format)
-        {
-            case Format::rgba8:    return std::size_t{ width } * height * 4;
-            case Format::astc_4x4: return std::size_t{ (width + 3) / 4 } * ((height + 3) / 4) * 16;   // partial blocks are whole blocks
-        }
-        std::unreachable();
+        const std::uint32_t side = block_side(format);
+        if (side == 1) return std::size_t{ width } * height * 4;
+        return std::size_t{ (width + side - 1) / side } * ((height + side - 1) / side) * 16;   // partial blocks are whole blocks
     }
     static_assert(level_bytes(Format::rgba8, 8, 8) == 256);
     static_assert(level_bytes(Format::astc_4x4, 8, 8) == 64);
     static_assert(level_bytes(Format::astc_4x4, 1, 1) == 16);   // a 1x1 level is still a whole block
     static_assert(level_bytes(Format::astc_4x4, 333, 77) == 84 * 20 * 16);
+    static_assert(level_bytes(Format::astc_8x8, 8, 8) == 16);
+    static_assert(level_bytes(Format::astc_8x8, 333, 77) == 42 * 10 * 16);
 
     /** The size of the level after one of `side` pixels: half, rounded down, at least 1 (GL's rule). */
     [[nodiscard]] constexpr auto next_level(std::uint32_t side) noexcept -> std::uint32_t { return side > 1 ? side / 2 : 1; }
@@ -168,7 +193,7 @@ namespace vkg
     };
 
     /**
-     * Whether this GL samples format (rgba8: always; astc_4x4: with
+     * Whether this GL samples format (rgba8: always; the ASTC ones: with
      * GL_KHR_texture_compression_astc_ldr). GL thread, after init(); read once.
      */
     [[nodiscard]] auto supports(Format format) -> bool;
@@ -198,8 +223,9 @@ namespace vkg
         [[nodiscard]] static auto create(const Desc& desc) -> Result<Texture>;
         /**
          * A KTX2 file with all its levels: UASTC or ETC1S is transcoded to
-         * ASTC 4x4 where supports(astc_4x4), else RGBA8; an RGBA8 or ASTC 4x4
-         * file is sent as it is. Rows from the top, as the file has them: the
+         * ASTC 4x4 where supports(astc_4x4), else RGBA8; an RGBA8, ASTC 4x4
+         * or ASTC 8x8 file is sent as it is, and an ASTC one decoded to RGBA8
+         * where this GL samples none. Rows from the top, as the file has them: the
          * picture shows upright, as the same file does on Vulkan. Needs
          * VKL_KTX (else an error saying so).
          */
@@ -498,6 +524,11 @@ namespace vkg
 
         [[nodiscard]] auto dispatch(std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) -> Result<void>;
         [[nodiscard]] auto draw(std::uint32_t vertices, std::uint32_t instances = 1) -> Result<void>;
+        /**
+         * A mesh: 'count' of the 32-bit indices from 'first' on. The vertex
+         * array is the caller's own, and has their buffer and the vertices'.
+         */
+        [[nodiscard]] auto draw_indexed(GLuint vertex_array, std::uint32_t first, std::uint32_t count) -> Result<void>;
 
     private:
         struct Use

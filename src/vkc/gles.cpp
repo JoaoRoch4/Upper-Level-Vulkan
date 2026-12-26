@@ -58,7 +58,7 @@ namespace vkc::gles
         {
             spirv_cross::CompilerGLSL glsl{ std::vector<std::uint32_t>{ words.begin(), words.end() } };
             auto opts                                  = glsl.get_common_options();
-            opts.version                               = 320;
+            opts.version                               = options.version;
             opts.es                                    = true;
             opts.vulkan_semantics                      = false;
             opts.emit_push_constant_as_uniform_buffer  = true;   // GLES has no push constants: a UBO at push_binding

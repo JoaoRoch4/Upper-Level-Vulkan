@@ -413,6 +413,8 @@ void scaled(uint3 id : SV_DispatchThreadID, uniform uint factor)
             fs::remove(file("video"));
             expect(vkc::build(slang, { .gles = true }).transform([](const auto& b) { return b[0].compiled; }).value_or(false) && fs::exists(file("video")),
                    "Slang: one text missing, built again");
+            const auto older = vkc::build(slang, { .gles = true, .gles_version = 310 });
+            expect(older && (*older)[0].compiled && text(file("vertexMain")).contains("#version 310 es"), "Slang: asked for GLSL ES 3.10, built again as that");
             expect(vkc::clean(slang).has_value() && !fs::exists(slang / "spv"), "Slang: clean leaves no .gles behind");
 
             write(slang / "all.slang", "[shader(\"vertex\")] float4 main(uint id : SV_VertexID) : SV_Position { return float4(id); }\n");
@@ -432,6 +434,10 @@ void scaled(uint3 id : SV_DispatchThreadID, uniform uint factor)
             const std::array levels{ vkg::Level{ .width = 4, .height = 4, .bytes = std::as_bytes(std::span{ block }) } };
             auto astc = vkg::Texture::create({ .format = vkg::Format::astc_4x4, .levels = levels });
             expect(ok(astc) && every_pixel(*plain, *astc, 4, { 255, 0, 128, 255 }), "astc 4x4: a void-extent block samples its colour");
+            // The same block, for 64 pixels
+            const std::array wide{ vkg::Level{ .width = 8, .height = 8, .bytes = std::as_bytes(std::span{ block }) } };
+            auto astc8 = vkg::Texture::create({ .format = vkg::Format::astc_8x8, .levels = wide });
+            expect(ok(astc8) && every_pixel(*plain, *astc8, 8, { 255, 0, 128, 255 }), "astc 8x8: a void-extent block samples its colour");
         }
 
         // rgba8_mip_levels_upload: an 8x8 RGBA8 pyramid, one colour per level; level 2 (2x2) is blue.
@@ -458,6 +464,14 @@ void scaled(uint3 id : SV_DispatchThreadID, uniform uint factor)
             auto wrong = vkg::Texture::create({ .format = vkg::Format::astc_4x4, .levels = levels });
             expect(!wrong && wrong.error().kind == vkg::ErrorKind::WrongType && wrong.error().message.find("64") != std::string::npos,
                    "a level with the wrong byte count: refused before GL");
+        }
+
+        // An 8x8 block is the whole 8x8 level: 16 bytes, not 4x4's 64.
+        {
+            const std::array<std::byte, 64> four_blocks{};
+            const std::array levels{ vkg::Level{ .width = 8, .height = 8, .bytes = four_blocks } };
+            auto wrong = vkg::Texture::create({ .format = vkg::Format::astc_8x8, .levels = levels });
+            expect(!wrong && wrong.error().message.contains("ASTC 8x8 wants 16"), "astc 8x8: 4x4's bytes are refused");
         }
 
         // level_not_half_of_previous_is_refused: after 8x8 comes 4x4, not 3x3.
@@ -533,6 +547,35 @@ void scaled(uint3 id : SV_DispatchThreadID, uniform uint factor)
                 }
                 std::free(file);   // the libktx's malloc
             }
+            // The same picture's file in ASTC 8x8, one block a level: sent as it is, or decoded where this GL has no ASTC
+            info.vkFormat = 37;
+            made    = nullptr;
+            made_ok = ktxTexture2_Create(&info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &made) == KTX_SUCCESS;
+            const std::vector<std::uint8_t> pink = [] {
+                std::vector<std::uint8_t> out(8 * 8 * 4);
+                for (std::size_t i = 0; i < out.size(); ++i) out[i] = std::array<std::uint8_t, 4>{ 240, 80, 160, 255 }[i % 4];
+                return out;
+            }();
+            for (std::uint32_t level = 0, side = 8; made_ok && level < 4; ++level, side /= 2)
+                made_ok = ktxTexture_SetImageFromMemory(ktxTexture(made), level, 0, 0, pink.data(), std::size_t{ side } * side * 4) == KTX_SUCCESS;
+            ktxAstcParams blocks{};
+            blocks.structSize     = sizeof(blocks);
+            blocks.threadCount    = 1;
+            blocks.blockDimension = KTX_PACK_ASTC_BLOCK_DIMENSION_8x8;
+            blocks.mode           = KTX_PACK_ASTC_ENCODER_MODE_LDR;
+            file                  = nullptr;
+            made_ok = made_ok && ktxTexture2_CompressAstcEx(made, &blocks) == KTX_SUCCESS && ktxTexture2_DeflateZstd(made, 3) == KTX_SUCCESS
+                 && ktxTexture_WriteToMemory(ktxTexture(made), &file, &bytes) == KTX_SUCCESS;
+            if (made != nullptr) ktxTexture2_Destroy(made);
+            expect(made_ok, "ktx2: an 8x8 file in ASTC 8x8 with 4 levels, made by the libktx");
+            if (made_ok)
+            {
+                const auto loaded = vkg::Texture::from_ktx2(std::as_bytes(std::span{ file, bytes }));
+                expect(ok(loaded) && loaded->levels() == 4 && every_pixel(*plain, *loaded, 8, { 240, 80, 160, 255 }),
+                       vkg::supports(vkg::Format::astc_8x8) ? "ktx2: ASTC 8x8 sampled as it is" : "ktx2: ASTC 8x8 decoded, this GL samples none");
+                std::free(file);
+            }
+
             const std::array<std::byte, 64> junk{};
             auto refused = vkg::Texture::from_ktx2(junk);
             expect(!refused && refused.error().kind == vkg::ErrorKind::WrongType, "ktx2: bytes that aren't KTX2 are refused");

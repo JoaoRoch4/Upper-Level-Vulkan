@@ -60,6 +60,24 @@ if(VKL_VKC)
         set_tests_properties(example_gles PROPERTIES TIMEOUT 120)
     endif()
 
+    # pbr: one scene on Vulkan, OpenGL and OpenGL ES by the same code, and the pictures compared
+    if(VKL_VKG AND VKL_EGL_LIBRARY)
+        add_executable(vkl_example_pbr examples/pbr.cpp)
+        target_compile_options(vkl_example_pbr PRIVATE ${VKL_WARNINGS})
+        target_link_libraries(vkl_example_pbr PRIVATE vkl::pbr-vulkan vkl::pbr-gl ${VKL_EGL_LIBRARY})
+        if(VKL_KTX)
+            target_link_libraries(vkl_example_pbr PRIVATE KTX::ktx)   # the test makes its own .ktx2
+        endif()
+        add_test(NAME example_pbr COMMAND vkl_example_pbr)
+        set_tests_properties(example_pbr PROPERTIES TIMEOUT 120)
+        # The compiled shaders are the sources'; it needs slangc, as they do
+        find_program(VKL_SLANGC slangc)
+        if(VKL_SLANGC)
+            set_target_properties(vkl_pbr_shaders PROPERTIES EXCLUDE_FROM_ALL OFF)
+            add_test(NAME pbr_shaders COMMAND vkl_pbr_shaders ${PROJECT_SOURCE_DIR}/shaders/pbr ${PROJECT_SOURCE_DIR}/src/pbr --check)
+        endif()
+    endif()
+
     # vkshd + vkpipe: reflection, compute and graphics by pipeline and by shader object, hot reload, cache
     add_executable(vkl_example_pipe examples/pipe.cpp)
     target_compile_options(vkl_example_pipe PRIVATE ${VKL_WARNINGS})

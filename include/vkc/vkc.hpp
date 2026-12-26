@@ -57,6 +57,8 @@ namespace vkc
          */
         bool gles = false;
         bool gles_highp = true;   ///< Fragment precision of the GLES output (mediump: faster on Adreno, fp16)
+        /** Its #version: 310 for an app that also runs in Android's emulator, whose GLES stops at 3.1. */
+        std::uint32_t gles_version = 320;
     };
 
     /** Where build() puts the GLES text for a .spv: blur.comp.glsl.spv -> blur.comp.glsl.gles. */

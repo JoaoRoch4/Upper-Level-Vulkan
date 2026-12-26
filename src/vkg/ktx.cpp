@@ -6,6 +6,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdlib>
 #include <format>
@@ -26,10 +27,19 @@ namespace vkg
         using KtxFile = std::unique_ptr<ktxTexture2, DestroyKtx>;
 
         // The vkFormat values a file may carry as it is (VkFormat, without the Vulkan header)
-        constexpr std::uint32_t vk_rgba8      = 37;    // VK_FORMAT_R8G8B8A8_UNORM
-        constexpr std::uint32_t vk_rgba8_srgb = 43;    // VK_FORMAT_R8G8B8A8_SRGB
-        constexpr std::uint32_t vk_astc       = 157;   // VK_FORMAT_ASTC_4x4_UNORM_BLOCK
-        constexpr std::uint32_t vk_astc_srgb  = 158;   // VK_FORMAT_ASTC_4x4_SRGB_BLOCK
+        struct KtxFormat
+        {
+            std::uint32_t vk_format;
+            Format        format;
+        };
+        constexpr auto known_formats = std::to_array<KtxFormat>({
+            { .vk_format = 37, .format = Format::rgba8 },       // VK_FORMAT_R8G8B8A8_UNORM
+            { .vk_format = 43, .format = Format::rgba8 },       // VK_FORMAT_R8G8B8A8_SRGB
+            { .vk_format = 157, .format = Format::astc_4x4 },   // VK_FORMAT_ASTC_4x4_UNORM_BLOCK
+            { .vk_format = 158, .format = Format::astc_4x4 },   // VK_FORMAT_ASTC_4x4_SRGB_BLOCK
+            { .vk_format = 171, .format = Format::astc_8x8 },   // VK_FORMAT_ASTC_8x8_UNORM_BLOCK
+            { .vk_format = 172, .format = Format::astc_8x8 },   // VK_FORMAT_ASTC_8x8_SRGB_BLOCK
+        });
 
         auto refused(std::string message) -> std::unexpected<Error>
         {
@@ -39,9 +49,8 @@ namespace vkg
         /** The format the file's bytes are in once read (and transcoded). */
         auto format_of(std::uint32_t vk_format) -> std::optional<Format>
         {
-            if (vk_format == vk_rgba8 || vk_format == vk_rgba8_srgb) return Format::rgba8;
-            if (vk_format == vk_astc || vk_format == vk_astc_srgb) return Format::astc_4x4;
-            return std::nullopt;
+            const auto it = std::ranges::find(known_formats, vk_format, &KtxFormat::vk_format);
+            return it == known_formats.end() ? std::nullopt : std::optional{ it->format };
         }
     } // namespace
 
@@ -65,9 +74,18 @@ namespace vkg
                 return refused(std::format("KTX2 transcode: {}", ktxErrorString(why)));
         }
         else if (const auto known = format_of(texture->vkFormat))
+        {
             format = *known;
+            if (!supports(format))
+            {
+                // No ASTC here (a computer's GPU): its pixels, decoded on the CPU
+                if (const auto why = ktxTexture2_DecodeAstc(texture.get()); why != KTX_SUCCESS)
+                    return refused(std::format("KTX2 {} decode: {}", to_string(format), ktxErrorString(why)));
+                format = Format::rgba8;
+            }
+        }
         else
-            return refused(std::format("KTX2 vkFormat {} isn't RGBA8 or ASTC 4x4", texture->vkFormat));
+            return refused(std::format("KTX2 vkFormat {} isn't RGBA8, ASTC 4x4 or ASTC 8x8", texture->vkFormat));
         if (texture->numLayers != 1 || texture->numFaces != 1 || texture->baseDepth != 1)
             return refused("KTX2 with layers, faces or depth: only a 2D picture is drawn");
 

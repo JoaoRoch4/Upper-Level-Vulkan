@@ -271,4 +271,16 @@ namespace vkpipe
         cmd_.draw(vertices, instances, 0, 0);
         return {};
     }
+
+    auto Bound::draw_indexed(const vkl::ref_ptr<vkl::GpuBuffer>& vertices, const vkl::ref_ptr<vkl::GpuBuffer>& indices,
+                             std::uint32_t first, std::uint32_t count) -> Result<void>
+    {
+        if (auto flushed = flush(vk::PipelineBindPoint::eGraphics); !flushed) return flushed;
+        cmd_.bindVertexBuffers(0, vertices->buffer(), vk::DeviceSize{ 0 });
+        cmd_.bindIndexBuffer(indices->buffer(), 0, vk::IndexType::eUint32);
+        cmd_.drawIndexed(count, 1, first, 0, 0);
+        cmd_.keep(vertices);
+        cmd_.keep(indices);
+        return {};
+    }
 }
