@@ -162,13 +162,6 @@ namespace pbr
         std::uint32_t samples = 1;   ///< Averaged into the picture at the end
     };
 
-    /** A mesh's buffers are of two kinds. */
-    enum class Role : std::uint8_t
-    {
-        vertices,
-        indices,
-    };
-
     /**
      * The few things below, on one API; <pbr/gl.hpp> and <pbr/vulkan.hpp> have
      * them. An API of your own is another specialization of it, for which

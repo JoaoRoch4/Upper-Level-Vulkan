@@ -69,7 +69,7 @@ float4 skinFragment(Fragment from, bool front : SV_IsFrontFace) : SV_Target
 {
     // A sheet of metal has two sides, and one skin
     float  side   = front ? 1.0 : -1.0;
-    float3 even = normalize(from.facing) * side;
+    float3 even   = normalize(from.facing) * side;
     float3 u      = normalize(from.along.xyz - even * dot(from.along.xyz, even));
     float3 v      = cross(even, u) * (from.along.w * side);
     float3 to_eye = normalize(scene.eye.xyz - from.place);
@@ -95,7 +95,7 @@ float4 skinFragment(Fragment from, bool front : SV_IsFrontFace) : SV_Target
     float3 arm = arm_map.SampleGrad(spot, right, down).rgb;
     pbr::Skin skin;
     skin.paint  = min(pow(color_map.SampleGrad(spot, right, down).rgb, float3(2.2)) * scene.paler, 0.9);
-    skin.even = even;
+    skin.even   = even;
     // Seen almost edge on, a real bump hides its own far side: the map's tilt fades out there, or it shows as dark dashes
     skin.normal = pbr::bumped(normal_map.SampleGrad(spot, right, down).xyz, smoothstep(0.0, 0.35, edge), u, v, even);
     skin.rough  = clamp(arm.g, 0.05, 1.0);
