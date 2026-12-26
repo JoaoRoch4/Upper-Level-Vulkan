@@ -7,7 +7,7 @@
 #include <vector>
 
 /**
- * SPIR-V -> GLSL ES 3.20 for vkg (the GLES runtime): the same shader source
+ * SPIR-V -> GLSL ES 3.20 (or 3.10) for vkg (the GLES runtime): the same shader source
  * serves Vulkan on the PC and OpenGL ES on Android. Runs at build time
  * (SPIRV-Cross lives in libvkc); the phone only loads the text.
  *
@@ -39,6 +39,7 @@ namespace vkc::gles
     {
         bool flip_y = true;   ///< Same picture as Vulkan on screen (Vulkan's clip-space Y points down, GL's up)
         bool highp  = true;   ///< Default float precision in fragment shaders; mediump is faster on Adreno, at fp16
+        std::uint32_t version = 320;   ///< The text's #version ... es: 320 or 310
     };
 
     /** One entry point as GLSL ES: a GL shader has only one. */

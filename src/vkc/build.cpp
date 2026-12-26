@@ -381,9 +381,9 @@ namespace vkc
         const auto& [with, exe] = *picked;
 
         const std::filesystem::path output = output_of(source, desc);
-        // The stamp also records the GLES flags: turning gles on (or mediump) rebuilds
+        // The stamp also records the GLES flags: turning gles on (or mediump, or another version) rebuilds
         const std::string line = joined(command(with, exe, *kind, source, output, stage, desc))
-                               + (desc.gles ? std::format("\n+gles{}", desc.gles_highp ? "" : " mediump") : "");
+                               + (desc.gles ? std::format("\n+gles {}{}", desc.gles_version, desc.gles_highp ? "" : " mediump") : "");
         const auto exists = [](const std::filesystem::path& file) {
             std::error_code error;
             return std::filesystem::exists(file, error);
@@ -421,7 +421,7 @@ namespace vkc
         if (desc.gles)
         {
             auto words = spirv::read(made);
-            auto texts = words ? gles::translate(*words, read_text(source), { .highp = desc.gles_highp })
+            auto texts = words ? gles::translate(*words, read_text(source), { .highp = desc.gles_highp, .version = desc.gles_version })
                                : Result<std::vector<gles::Text>>{ std::unexpected{ words.error() } };
             if (!texts)
             {

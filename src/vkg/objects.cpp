@@ -101,10 +101,12 @@ namespace vkg
             {
                 case Format::rgba8:    return GL_RGBA8;
                 case Format::astc_4x4: return GL_COMPRESSED_RGBA_ASTC_4x4;   // 0x93B0, core in GLES 3.2
+                case Format::astc_8x8: return GL_COMPRESSED_RGBA_ASTC_8x8;   // 0x93B7
             }
             std::unreachable();
         }
         static_assert(internal_format(Format::astc_4x4) == 0x93B0);
+        static_assert(internal_format(Format::astc_8x8) == 0x93B7);
 
         auto refused(std::string message) -> Error { return Error{ .kind = ErrorKind::WrongType, .message = std::move(message) }; }
 
@@ -128,7 +130,7 @@ namespace vkg
                 const std::size_t want = level_bytes(format, level.width, level.height);
                 const bool        none_ok = format == Format::rgba8 && level.bytes.empty();
                 if (!none_ok && level.bytes.size() != want)
-                    return refused(std::format("level {} ({}x{}) has {} bytes, {} wants {}", i, level.width, level.height, level.bytes.size(), format == Format::rgba8 ? "RGBA8" : "ASTC 4x4", want));
+                    return refused(std::format("level {} ({}x{}) has {} bytes, {} wants {}", i, level.width, level.height, level.bytes.size(), to_string(format), want));
             }
             return std::nullopt;
         }

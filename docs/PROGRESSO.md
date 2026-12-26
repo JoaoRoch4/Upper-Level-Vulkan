@@ -70,6 +70,15 @@ Para as miniaturas do OwlView em ASTC 4×4 (o desenho mora no OwlView: `docs/sup
 - Antes de qualquer chamada GL, a textura recusa: um nível que não é a metade do anterior (`next_level`), bytes diferentes de `level_bytes(format, w, h)` (`constexpr`, com `static_assert`), e ASTC onde `vkg::supports(astc_4x4)` é falso (a extensão `GL_KHR_texture_compression_astc_ldr`, lida uma vez pelo `glGetStringi`).
 - Testes no `vkl_example_gles`: um bloco ASTC void-extent escrito à mão amostrado de volta com a cor dele, uma pirâmide RGBA8 lida no nível 2 pelo `textureLod`, e as duas recusas. **O llvmpipe do Mesa daqui (Ubuntu 24.04) tem a extensão e decodifica o ASTC**, então o teste roda, sem `[SKIP]`. Tirar o filtro trilinear faz o teste da pirâmide falhar (conferido).
 
+## vkg: ASTC 8×8, e GLSL ES 3.10 na vkc (2026-12-26)
+
+O usuário, para as texturas do Owl 3D: "Usa 8x8", "Entao faz um patch pra 8x8".
+
+- `vkg::Format::astc_8x8` (`GL_COMPRESSED_RGBA_ASTC_8x8`, 0x93B7): os mesmos 16 bytes por bloco para 64 pixels, 2 bits por pixel. `block_side()`, `to_string(Format)` e `format_count` são novos; a tabela das respostas do `supports()` tem o tamanho do enum (tinha 2 fixo, e o terceiro formato estouraria).
+- `Texture::from_ktx2` aceita um arquivo ASTC 8×8 como está. Um arquivo ASTC, 4×4 ou 8×8, é decodificado na CPU para RGBA8 onde o GL não tem a extensão (antes era recusado).
+- `BuildDesc::gles_version` (320, ou 310): o emulador do Android só vai até o GLES 3.1.
+- Testes no `vkl_example_gles` com `VKL_KTX` e `slangc`: 0 falhas, também com o ASTC desligado no Mesa (`MESA_EXTENSION_OVERRIDE=-GL_KHR_texture_compression_astc_ldr MESA_GLES_VERSION_OVERRIDE=3.2`).
+
 ## glesk: contexto e thread de GLES (2026-12-22)
 
 O usuário: "Da mesma forma que tem glk faça glesk", "Faz a glesk", "Mas você não vai incluir o GLEs no include?".

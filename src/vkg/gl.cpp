@@ -37,7 +37,7 @@ namespace vkg
 
         // What supports() answered, per Format: asked once, forgotten when another table is published
         enum class Known : std::uint8_t { Unasked, Yes, No };
-        std::array<std::atomic<Known>, 2> g_supported{};
+        std::array<std::atomic<Known>, format_count> g_supported{};
 
         /** Whether the current context lists extension (glGetStringi, GLES 3's way: no one long string). */
         auto has_extension(std::string_view extension) -> bool
@@ -162,7 +162,8 @@ namespace vkg
         switch (format)
         {
             case Format::rgba8:    has = true; break;
-            case Format::astc_4x4: has = has_extension("GL_KHR_texture_compression_astc_ldr"); break;
+            case Format::astc_4x4:   // one extension has every block size
+            case Format::astc_8x8: has = has_extension("GL_KHR_texture_compression_astc_ldr"); break;
         }
         // Two threads asking at once both get the driver's one answer
         known.store(has ? Known::Yes : Known::No, std::memory_order_relaxed);
