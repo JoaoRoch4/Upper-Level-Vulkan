@@ -2,6 +2,7 @@
 #include <owl/attributes.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -129,8 +130,13 @@ namespace pbr
         float               paler  = 1.0F;      ///< Times the picture's color
         float               relief = 0.0F;      ///< Over 0: the arm's blue is a height, so deep, in the pictures' own width
         float               rows   = 1.0F;      ///< The Renderer's own: which way a drawn picture's rows go
+        float               shadows   = 1.0F;     ///< 0: nothing stands in the lamp's way, and cast() draws nothing
+        float               occlusion = whole;    ///< The arm's ambient occlusion no finer than so many texels a side; 0: none of it
+        std::array<float, 2> unused{};
+
+        static constexpr float whole = 65536.0F;   ///< As fine as its picture
     };
-    static_assert(sizeof(Scene) == 3 * 64 + 3 * 16 + 9 * 16 + 16);
+    static_assert(sizeof(Scene) == 3 * 64 + 3 * 16 + 9 * 16 + 32);
 
     /**
      * Scene::sun_from_world for a lamp to_sun away that lights what is within
@@ -192,6 +198,7 @@ namespace pbr
         { B::draw(frame, target, pipeline, block, textures, mesh, 0U, 0U) } -> std::same_as<Result<void>>;
         { B::end(frame, target) };
         { B::picture(target) } -> std::same_as<const typename B::Texture&>;
+        { B::most_samples(device) } -> std::same_as<std::uint32_t>;
         { B::rows } -> std::convertible_to<float>;
     };
 
@@ -201,6 +208,15 @@ namespace pbr
     using Frame = typename Backend<A>::Frame;      ///< What records this frame's drawing
     template <Api A>
     using Texture = typename Backend<A>::Texture;
+
+    /** Samples a pixel, for the edges' smoothness: 1, 2, 4 or 8, and 4 always there. */
+    inline constexpr std::uint32_t usual_samples = 4;
+    /** The most this GPU has of them. */
+    template <Api A>
+    [[nodiscard]] auto most_samples(const Device<A>& device) -> std::uint32_t
+    {
+        return std::min(Backend<A>::most_samples(device), 8U);
+    }
 
     // ───────────── the classes, on any of them ─────────────
 
@@ -288,12 +304,14 @@ namespace pbr
         using B = Backend<A>;
 
     public:
-        static constexpr std::uint32_t samples = 4;   // The most every one of the three always has
-
-        [[nodiscard]] static auto create(Device<A>& device, std::uint32_t width, std::uint32_t height) -> Result<Canvas>
+        /** samples: the ones of the Renderer that draws in it. */
+        [[nodiscard]] static auto create(Device<A>& device, std::uint32_t width, std::uint32_t height, std::uint32_t samples = usual_samples)
+            -> Result<Canvas>
         {
+            if (!std::has_single_bit(samples) || samples > most_samples<A>(device))
+                return std::unexpected{ Error{ std::to_string(samples) + " samples a pixel: this GPU has up to " + std::to_string(most_samples<A>(device)) } };
             return B::target(device, { .width = width, .height = height, .samples = samples }).transform([&](auto target) {
-                return Canvas{ std::move(target), width, height };
+                return Canvas{ std::move(target), width, height, samples };
             });
         }
 
@@ -302,13 +320,15 @@ namespace pbr
         [[nodiscard]] auto target() noexcept OWL_LIFETIMEBOUND -> typename B::Target& { return target_; }
         [[nodiscard]] auto width() const noexcept -> std::uint32_t { return width_; }
         [[nodiscard]] auto height() const noexcept -> std::uint32_t { return height_; }
+        [[nodiscard]] auto samples() const noexcept -> std::uint32_t { return samples_; }
 
     private:
-        Canvas(typename B::Target target, std::uint32_t width, std::uint32_t height) noexcept
-            : target_{ std::move(target) }, width_{ width }, height_{ height } {}
+        Canvas(typename B::Target target, std::uint32_t width, std::uint32_t height, std::uint32_t samples) noexcept
+            : target_{ std::move(target) }, width_{ width }, height_{ height }, samples_{ samples } {}
         typename B::Target target_;
         std::uint32_t      width_;
         std::uint32_t      height_;
+        std::uint32_t      samples_;
     };
 
     /** Something else of the app's, drawn among a Renderer's own: into what is bound, by the API's own calls. */
@@ -332,11 +352,12 @@ namespace pbr
         static_assert(Drawable<B>);
 
     public:
-        [[nodiscard]] static auto create(Device<A>& device) -> Result<Renderer>
+        /** samples: its canvases'. Vulkan's programs are made for a number of them; OpenGL's take any. */
+        [[nodiscard]] static auto create(Device<A>& device, std::uint32_t samples = usual_samples) -> Result<Renderer>
         {
-            auto skin = B::pipeline(device, { .program = Program::skin, .samples = Canvas<A>::samples });
+            auto skin = B::pipeline(device, { .program = Program::skin, .samples = samples });
             if (!skin) return std::unexpected{ std::move(skin.error()) };
-            auto glass = B::pipeline(device, { .program = Program::skin, .see_through = true, .samples = Canvas<A>::samples });
+            auto glass = B::pipeline(device, { .program = Program::skin, .see_through = true, .samples = samples });
             if (!glass) return std::unexpected{ std::move(glass.error()) };
             auto sun = B::pipeline(device, { .program = Program::sun });
             if (!sun) return std::unexpected{ std::move(sun.error()) };
@@ -349,17 +370,19 @@ namespace pbr
         [[nodiscard]] auto light(Device<A>& device, Frame<A>& frame, Scene scene) -> Result<void>
         {
             scene.rows = B::rows;
+            shadows_   = scene.shadows > 0.0F;
             return B::fill(device, frame, block_, scene);
         }
 
-        /** What the lamp sees of mesh, and of more. */
+        /** What the lamp sees of mesh, and of more; with no Scene::shadows, only an empty map, however small. */
         template <Drawing More = NoMore>
         [[nodiscard]] auto cast(Frame<A>& frame, const Mesh<A>& mesh, ShadowMap<A>& shadow, More more = {}) -> Result<void>
         {
             auto& target = shadow.target();
             B::begin(frame, target, { 1.0F, 1.0F, 1.0F, 1.0F });   // White: nothing, as far as can be
+            Result<void> drawn;
             // What is see-through casts none
-            auto drawn = B::draw(frame, target, sun_, block_, {}, mesh.buffers(), 0U, mesh.opaque()).and_then(more);
+            if (shadows_) drawn = B::draw(frame, target, sun_, block_, {}, mesh.buffers(), 0U, mesh.opaque()).and_then(more);
             B::end(frame, target);
             return drawn;
         }
@@ -396,6 +419,7 @@ namespace pbr
         typename B::Pipeline glass_;
         typename B::Pipeline sun_;
         typename B::Block    block_;
+        bool                 shadows_ = true;   ///< The last light()'s
     };
 
     namespace detail

@@ -86,6 +86,7 @@ O usuário: "Faz mais classes no VKL para cuidar do PBR", "faz uma abstração t
 - `pbr::Mesh`, `Material`, `ShadowMap`, `Canvas` e `Renderer`, com a API no template (resumo no `CLAUDE.md`).
 - `vkg::Bound::draw_indexed` e `vkpipe::Bound::draw_indexed`; `vkpipe::GraphicsDesc::vertices` (antes toda pipeline tirava os vértices do shader).
 - `vkl_example_pbr` no llvmpipe e no lavapipe, três cenas (lisa, com relevo, materiais em KTX2 ASTC 8×8): OpenGL igual ao OpenGL ES em todos os pixels, Vulkan a 0,3% (as bordas), sem nenhum erro da camada de validação.
+- Sombra e oclusão ajustáveis (o usuário: "adiciona um combo de resolução da sombra e ao", "um combo box de anti-aliasing"): `Scene::shadows`, `Scene::occlusion` e as amostras do `Canvas`. O teste desenha cada caso nas três APIs.
 - **Em aberto:** com a camada de validação do Ubuntu 24.04 (1.3.275), o `example_pipe` acusa um `SYNC-HAZARD-READ-AFTER-WRITE` (um compute que amostra uma imagem preparada pelo `Use::ShaderRead`, que só cobre o fragment shader). Já era assim antes da pbr.
 
 ## glesk: contexto e thread de GLES (2026-12-22)

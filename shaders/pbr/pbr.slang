@@ -128,6 +128,23 @@ namespace pbr
         return normalize(n * bump.z + u * bump.x + v * bump.y);
     }
 
+    // ── Ambient occlusion: a picture's red ──
+
+    public float levelOf(float2 right, float2 down, float2 size)
+    {
+        return max(0.5 * log2(max(dot(right * size, right * size), dot(down * size, down * size))), 0.0);
+    }
+
+    /** How open the place is around spot, no finer than side texels across; 0: open all around. whole: the red already read there. */
+    public float openAt(Sampler2D occlusion, float whole, float2 spot, float2 right, float2 down, float side)
+    {
+        if (side <= 0.0) return 1.0;
+        float2 size;
+        occlusion.GetDimensions(size.x, size.y);
+        float least = log2(size.x / side);
+        return least > levelOf(right, down, size) ? occlusion.SampleLevel(spot, least).r : whole;
+    }
+
     // ── A relief: heights under a flat skin, in one channel of a picture that repeats ──
 
     /** What a relief is seen through, in the skin's own frame: right, up and out of it. */
@@ -137,11 +154,6 @@ namespace pbr
         public float  deep;     ///< From the lowest to the skin, in the pictures' own width
         public float  level;    ///< Of the heights' picture, for this pixel (levelOf)
     };
-
-    public float levelOf(float2 right, float2 down, float2 size)
-    {
-        return max(0.5 * log2(max(dot(right * size, right * size), dot(down * size, down * size))), 0.0);
-    }
 
     public float heightAt(Sampler2D heights, float2 at, float level) { return heights.SampleLevel(frac(at), level).b; }
 
@@ -206,11 +218,12 @@ namespace pbr
      */
     public float sunAt(Sampler2D sun_map, float4x4 sun_from_world, float rows, float3 place, float3 even, float3 to_sun)
     {
-        // Off the skin a little, more where the lamp grazes it: no skin shades itself
-        float  graze = 1.0 - saturate(dot(even, to_sun));
-        float4 seen  = mul(sun_from_world, float4(place + even * (0.006 + 0.014 * graze), 1.0));
         float2 size;
         sun_map.GetDimensions(size.x, size.y);
+        // Off the skin by a texel or a few, more where the lamp grazes it: no skin shades itself
+        float  wide  = 2.0 / (size.x * length(sun_from_world[0].xyz));
+        float  graze = 1.0 - saturate(dot(even, to_sun));
+        float4 seen  = mul(sun_from_world, float4(place + even * wide * (1.4 + 3.3 * graze), 1.0));
         float2 texel = (0.5 + 0.5 * seen.xy * float2(1.0, rows)) * size - 0.5;
         float2 base  = floor(texel);
         float2 part  = texel - base;

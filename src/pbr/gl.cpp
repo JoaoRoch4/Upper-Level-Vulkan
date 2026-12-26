@@ -142,6 +142,13 @@ namespace pbr::detail
         return made;
     }
 
+    auto GlBackend::most_samples(const Device&) -> std::uint32_t
+    {
+        GLint most = 1;
+        gl().GetIntegerv(GL_MAX_SAMPLES, &most);
+        return static_cast<std::uint32_t>(most);
+    }
+
     auto GlBackend::pipeline(Device&, const PipelineDesc& desc) -> Result<Pipeline>
     {
         const bool             skin  = desc.program == Program::skin;

@@ -103,6 +103,7 @@ namespace pbr
             -> Result<void>;
         static void               end(Frame& frame, Target& target);
         [[nodiscard]] static auto picture(const Target& target OWL_LIFETIMEBOUND) noexcept -> const Texture& { return target.picture; }
+        [[nodiscard]] static auto most_samples(const Device& device) -> std::uint32_t;
         static constexpr float    rows = -1.0F;   ///< A picture's first row is its top
     };
 }
