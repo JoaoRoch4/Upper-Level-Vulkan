@@ -225,6 +225,7 @@ namespace vkg
              * call (sizes, byte counts, the format's support).
              */
             std::span<const Level>     levels{};
+            bool                       repeats = false;   ///< Past its edges, it again; else its last texels
         };
 
         [[nodiscard]] static auto create(const Desc& desc) -> Result<Texture>;
@@ -236,7 +237,7 @@ namespace vkg
          * picture shows upright, as the same file does on Vulkan. Needs
          * VKL_KTX (else an error saying so).
          */
-        [[nodiscard]] static auto from_ktx2(std::span<const std::byte> file) -> Result<Texture>;
+        [[nodiscard]] static auto from_ktx2(std::span<const std::byte> file, bool repeats = false) -> Result<Texture>;
         /** Not owned; linear filtering and clamping are set on it (the only ones external textures allow). */
         [[nodiscard]] static auto adopt_external(GLuint id, std::uint32_t width, std::uint32_t height) -> Texture;
         ~Texture();

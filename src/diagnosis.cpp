@@ -53,7 +53,7 @@ namespace
         Advice{ R::eErrorExtensionNotPresent, Severity::Fatal, "", "The driver lacks a requested extension: check vulkaninfo, or make the feature optional." },
         Advice{ R::eErrorFeatureNotPresent, Severity::Fatal, "", "The GPU lacks a requested feature: check vulkaninfo, or make the feature optional." },
         Advice{ R::eErrorIncompatibleDriver, Severity::Fatal, "",
-                "The driver is older than the Vulkan version asked for (vkl asks for 1.3). Update the driver, or the GPU can't run vkl." },
+                "The driver is older than the Vulkan version asked for (vkl asks for 1.4). Update the driver, or the GPU can't run vkl." },
         Advice{ R::eErrorTooManyObjects, Severity::Recoverable, "", "Fewer live objects of that type: pool or reuse them." },
         Advice{ R::eErrorFormatNotSupported, Severity::Recoverable, "", "Pick another format: check getFormatProperties first." },
         Advice{ R::eErrorFragmentedPool, Severity::Recoverable, "", "Reset the pool or allocate a new one." },

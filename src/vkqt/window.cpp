@@ -119,7 +119,7 @@ namespace vkqt
         , gpu_{}
         , driver_{}
     {
-        const auto best = instance.gpu_instance()->best_gpu(vke::Api::v1_3, true);
+        const auto best = instance.gpu_instance()->best_gpu(vke::Api::v1_4, true);
         if (!best)
         {
             driver_ = detail::report({ .kind = ErrorKind::Vulkan, .message = std::string{ vke::to_string(best.error()) } });

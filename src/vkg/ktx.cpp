@@ -55,7 +55,7 @@ namespace vkg
         }
     } // namespace
 
-    auto Texture::from_ktx2(std::span<const std::byte> file) -> Result<Texture>
+    auto Texture::from_ktx2(std::span<const std::byte> file, bool repeats) -> Result<Texture>
     {
         if (!ready()) return std::unexpected{ Error{ .kind = ErrorKind::Missing, .message = "vkg::init() first, with the GL context current" } };
         ktxTexture2* raw = nullptr;
@@ -107,10 +107,10 @@ namespace vkg
                                     .height = std::max(1U, texture->baseHeight >> i),
                                     .bytes  = whole.subspan(offset, bytes) });
         }
-        return create(Desc{ .width = texture->baseWidth, .height = texture->baseHeight, .format = format, .levels = levels });
+        return create(Desc{ .width = texture->baseWidth, .height = texture->baseHeight, .format = format, .levels = levels, .repeats = repeats });
     }
 #else
-    auto Texture::from_ktx2(std::span<const std::byte>) -> Result<Texture>
+    auto Texture::from_ktx2(std::span<const std::byte>, bool) -> Result<Texture>
     {
         return std::unexpected{ Error{ .kind = ErrorKind::Missing, .message = "vkg was built without VKL_KTX" } };
     }

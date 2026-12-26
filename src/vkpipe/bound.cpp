@@ -217,34 +217,47 @@ namespace vkpipe
             }
         }
 
-        // ── descriptor sets: a fresh pool per recording, sized exactly ──
-        if (!layout.bindings().empty())
+        // ── descriptors: one set goes with the commands; others, if any, from a fresh pool per recording, sized exactly ──
+        const vkshd::SetPlan& plan = layout.plan();   // which sets and how many descriptors: worked out once, with the layout
+        std::array<vk::DescriptorSet, vkshd::SetPlan::max_sets> sets{};   // Layout::create refused more
+        const vk::Device device = layout.context()->device();
+        if (!plan.indices.empty())
         {
-            const vk::Device device = layout.context()->device();
-            const vkshd::SetPlan& plan = layout.plan();   // which sets and how many descriptors: worked out once, with the layout
             auto [pool_result, pool] = device.createDescriptorPool(
                 vk::DescriptorPoolCreateInfo{}.setMaxSets(static_cast<std::uint32_t>(plan.indices.size())).setPoolSizes(plan.sizes));
             if (pool_result != vk::Result::eSuccess)
                 return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = std::format("vkCreateDescriptorPool: {}", vk::to_string(pool_result)) } };
             cmd_.keep(vkl::make_ref<DescriptorPool>(layout.context(), pool));   // retired after the GPU is done
 
-            std::array<vk::DescriptorSet, vkshd::SetPlan::max_sets> sets{};   // Layout::create refused more
             const vk::DescriptorSetAllocateInfo info{ pool, plan.layouts };
             const vk::Result sets_result = device.allocateDescriptorSets(&info, sets.data());
             if (sets_result != vk::Result::eSuccess)
                 return std::unexpected{ Error{ .kind = ErrorKind::Vulkan, .message = std::format("vkAllocateDescriptorSets: {}", vk::to_string(sets_result)) } };
-
-            std::vector<vk::WriteDescriptorSet> writes;
-            writes.reserve(writes_.size());
-            for (const Write& w : writes_)
-            {
-                const auto index = static_cast<std::size_t>(std::ranges::find(plan.indices, w.binding->set) - plan.indices.begin());
-                auto write = vk::WriteDescriptorSet{ sets[index], w.binding->binding, 0, 1, w.binding->type };
+        }
+        if (!layout.bindings().empty())
+        {
+            const auto write_of = [](const Write& w, vk::DescriptorSet set) {
+                auto write = vk::WriteDescriptorSet{ set, w.binding->binding, 0, 1, w.binding->type };
                 if (is_buffer(w.binding->type)) write.setPBufferInfo(&w.buffer);
                 else write.setPImageInfo(&w.image);
-                writes.push_back(write);
+                return write;
+            };
+            std::vector<vk::WriteDescriptorSet> writes;
+            writes.reserve(writes_.size());
+            if (plan.pushed)
+            {
+                for (const Write& w : writes_)
+                    if (w.binding->set == plan.pushed) writes.push_back(write_of(w, {}));
+                cmd_.pushDescriptorSet(program.point, layout.pipeline_layout(), *plan.pushed, writes);
+                writes.clear();
             }
-            device.updateDescriptorSets(writes, {});
+            for (const Write& w : writes_)
+            {
+                if (w.binding->set == plan.pushed) continue;
+                const auto index = static_cast<std::size_t>(std::ranges::find(plan.indices, w.binding->set) - plan.indices.begin());
+                writes.push_back(write_of(w, sets[index]));
+            }
+            if (!writes.empty()) device.updateDescriptorSets(writes, {});
             for (std::size_t i = 0; i < plan.indices.size(); ++i)   // sets may skip numbers: bind each at its own index
                 cmd_.bindDescriptorSets(program.point, layout.pipeline_layout(), plan.indices[i], sets[i], {});
         }

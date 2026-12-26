@@ -92,7 +92,7 @@ namespace pbr
             [[nodiscard]] static auto block(Device& device) -> Result<Block>;
             [[nodiscard]] static auto fill(Device& device, Frame& frame, Block& block, const Scene& scene) -> Result<void>;
             static void               begin(Frame& frame, Target& target, const Vec4& clear);
-            [[nodiscard]] static auto draw(Frame& frame, Target& target, const Pipeline& pipeline, const Block& block,
+            [[nodiscard]] static auto draw(Frame& frame, Target& target, const Pipeline& pipeline, const Block& block, const Item& item,
                                            std::span<const Named<Texture>> textures, const Mesh& mesh, std::uint32_t first, std::uint32_t count)
                 -> Result<void>;
             static void               end(Frame& frame, Target& target);

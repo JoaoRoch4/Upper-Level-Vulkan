@@ -121,13 +121,14 @@ namespace
 
     /**
      * Rejects GPUs below min_api, without graphics, or without swapchain when needed.
-     * Effective version is the lower of loader and device version.
+     * The version is the device's own: a loader older than it only lacks newer
+     * functions of the instance's, and the vkl calls none.
      */
-    auto rate(vk::PhysicalDevice gpu, std::uint32_t index, vke::Api min_api, vke::Api loader_api, bool needs_swapchain)
+    auto rate(vk::PhysicalDevice gpu, std::uint32_t index, vke::Api min_api, bool needs_swapchain)
         -> std::optional<Candidate>
     {
         const auto props = gpu.getProperties();
-        const auto api   = to_api(std::min(props.apiVersion, std::to_underlying(loader_api)));
+        const auto api   = to_api(props.apiVersion);
         const auto queue = find_graphics_queue(gpu);
         if (!api || *api < min_api || !queue) return std::nullopt;   // scoped enums compare directly
         if (needs_swapchain && !has_swapchain(gpu)) return std::nullopt;
@@ -159,7 +160,7 @@ namespace vkl
         std::optional<Candidate> best;
         for (std::uint32_t index = 0; const auto gpu : gpus)
         {
-            const auto c = rate(gpu, index++, min_api, api_, present);
+            const auto c = rate(gpu, index++, min_api, present);
             if (c && (!best || c->score > best->score)) best = c;
         }
         if (!best) return std::unexpected{ vke::GpuError::NoSuitableGpu };
@@ -170,9 +171,10 @@ namespace vkl
         : features11_{}
         , features12_{}
         , features13_{}
+        , features14_{}
         , shader_object_features_{}
         , extensions_{}
-        , has_13_{ api >= vke::Api::v1_3 }
+        , api_{ api }
         , shader_objects_{ false }
     {
         // SV_VertexID in Slang and HLSL reads BaseVertex, and that takes this feature. Core 1.1 but optional, so ask
@@ -185,10 +187,15 @@ namespace vkl
         features13_.dynamicRendering = vk::True;   // render without VkRenderPass objects
         features13_.synchronization2 = vk::True;   // saner barrier API
 
+        // All of these are there wherever 1.4 is
+        features14_.pushDescriptor = vk::True;   // what a draw reads goes with its commands, with no pool (vkpipe)
+        features14_.maintenance5   = vk::True;
+        features14_.maintenance6   = vk::True;
+
         // Shader objects when the GPU has them (lavapipe, NVIDIA, AMD and Intel on Mesa): vkshd::Objects needs them,
         // nothing else does, so a GPU without them still gets a device
         const auto [result, device_exts] = gpu.enumerateDeviceExtensionProperties();
-        shader_objects_ = has_13_ && result == vk::Result::eSuccess && contains(device_exts, Ext::ShaderObject);
+        shader_objects_ = api_ >= vke::Api::v1_3 && result == vk::Result::eSuccess && contains(device_exts, Ext::ShaderObject);
         shader_object_features_.shaderObject = vk::True;
         if (shader_objects_) extensions_.push_back(name(Ext::ShaderObject));
     }
@@ -200,7 +207,9 @@ namespace vkl
         features11_.pNext             = shader_objects_ ? static_cast<void*>(&shader_object_features_) : tail;
         features12_.pNext             = &features11_;
         features13_.pNext             = &features12_;
-        return has_13_ ? static_cast<void*>(&features13_) : static_cast<void*>(&features12_);
+        features14_.pNext             = &features13_;
+        if (api_ >= vke::Api::v1_4) return &features14_;
+        return api_ >= vke::Api::v1_3 ? static_cast<void*>(&features13_) : static_cast<void*>(&features12_);
     }
 
     GpuContext::GpuContext(Key, ref_ptr<GpuInstance> instance, const GpuChoice& gpu, DeviceOwner device,
@@ -238,10 +247,10 @@ namespace vkl
         return device_.get().waitIdle();
     }
 
-    /** Defaults: Vulkan 1.3, validation + sync validation in debug builds, no window output. */
+    /** Defaults: Vulkan 1.4 (the user, 2026-12-26: "E usa vulkan 1.4"), validation + sync validation in debug builds, no window output. */
     GpuFactory::GpuFactory()
         : app_name_{ "app" }
-        , min_api_{ vke::Api::v1_3 }
+        , min_api_{ vke::Api::v1_4 }
         , validation_{ build::debug }        // compile-time constant instead of an #ifdef NDEBUG block
         , sync_validation_{ build::debug }
         , instance_exts_{}
@@ -269,8 +278,9 @@ namespace vkl
     {
         if (!loader::init()) return std::unexpected{ vke::GpuError::NoLoader };   // no-op if SDL already did it
 
-        const auto loader_api = to_api(vk::enumerateInstanceVersion().value);
-        if (!loader_api || *loader_api < min_api_) return std::unexpected{ vke::GpuError::ApiTooOld };
+        // Since 1.1 a loader takes any version, and passes a newer device's functions on: only its own are of its version
+        if (vk::enumerateInstanceVersion().value < vk::ApiVersion11) return std::unexpected{ vke::GpuError::ApiTooOld };
+        constexpr vke::Api newest = vke::Api::v1_4;
 
         // ── debug tooling: decided at compile time, then checked against what is installed ──
         // 'build::debug && ...' is a constant false in Release, so the queries are compiled away
@@ -311,7 +321,7 @@ namespace vkl
         messenger_info.setPNext(sync_struct);
 
         constexpr std::array layers{ name(Layer::Validation) };
-        const vk::ApplicationInfo app{ app_name_.c_str(), 1, "vkl", 1, std::to_underlying(*loader_api) };
+        const vk::ApplicationInfo app{ app_name_.c_str(), 1, "vkl", 1, std::to_underlying(newest) };
         vk::InstanceCreateInfo instance_info{ {}, &app };
         instance_info.setPEnabledExtensionNames(extensions);
         if (layer) instance_info.setPEnabledLayerNames(layers);
@@ -339,7 +349,7 @@ namespace vkl
                                                       : "off",
                 debug_utils);
 
-        return make_ref<GpuInstance>(GpuInstance::Key{}, std::move(instance), std::move(messenger), *loader_api,
+        return make_ref<GpuInstance>(GpuInstance::Key{}, std::move(instance), std::move(messenger), newest,
                                      std::move(extensions), layer);
     }
 

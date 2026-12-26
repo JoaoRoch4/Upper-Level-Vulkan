@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -105,29 +106,54 @@ namespace pbr
     struct Picture
     {
         std::span<const std::byte> bytes;
-        std::uint32_t              width  = 0;
-        std::uint32_t              height = 0;
+        std::uint32_t              width   = 0;
+        std::uint32_t              height  = 0;
+        bool                       repeats = false;   ///< Past its edges, it again; else its last texels
     };
 
-    /** What a surface is, in three pictures. */
+    /** What a surface is, in three pictures, which repeat. One left out is of the same all over, and only an Item's numbers count: white, flat, and all of it rough and of metal. */
     struct MaterialData
     {
-        Picture color;    ///< sRGB
-        Picture normal;   ///< x along the picture, y up it
-        Picture arm;      ///< Ambient occlusion, roughness, and metalness; or, with Scene::relief, the height
+        Picture color{};    ///< sRGB
+        Picture normal{};   ///< x along the picture, y up it
+        Picture arm{};      ///< Ambient occlusion, roughness, and metalness; or, with Scene::relief, the height
     };
+
+    /** Where a thing is: the three rows of its matrix that say something. */
+    using Place = std::array<Vec4, 3>;
+    [[nodiscard]] constexpr auto place_of(const Mat4& world_from_model) noexcept -> Place
+    {
+        const Mat4& m = world_from_model;
+        return { { { m[0], m[4], m[8], m[12] }, { m[1], m[5], m[9], m[13] }, { m[2], m[6], m[10], m[14] } } };
+    }
+
+    /** One thing's own: where it is, and what its material's pictures are times. It goes with its draw: any GPU takes 128 bytes so. */
+    struct Item
+    {
+        Place place{ { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } } };
+        Vec4  tint{ 1, 1, 1, 1 };   ///< Of the color, in light and not in the screen's code; the last, how opaque
+        Vec4  laid{ 1, 1, 0, 0 };   ///< A Vertex's uv times the first two and the others more: past 1, the pictures repeat
+        float reach  = 1.0F;        ///< What a Vertex's 1 is, in the model's units
+        float rough  = 1.0F;
+        float metal  = 1.0F;
+        float glow   = 0.0F;        ///< The light it gives by itself, of its own color
+        float clear  = 0.0F;        ///< 1: the color's alpha says how opaque each texel is
+        float bumps  = 1.0F;        ///< Times how steep the normals' picture is
+        std::array<float, 2> unused{};
+    };
+    static_assert(sizeof(Item) == 112);
 
     /** The camera, the lamp, the place and the skin: what the shaders read, by std140. */
     struct Scene
     {
         Mat4                clip_from_world;    ///< OpenGL's: y up, depth -1 to 1 (Qt's and glm's own)
-        Mat4                world_from_model;
+        Mat4                world_from_model;   ///< Where the mesh is, for a draw() of only one
         Mat4                sun_from_world;     ///< sun_view()
         Vec4                eye;                ///< In the world
         Vec4                to_sun;             ///< Towards the lamp, of length 1; w: how opaque all of it is
         Vec4                sunlight;           ///< What a white wall facing it sends back
         std::array<Vec4, 9> wall;               ///< What one sends back from the rest of the place (pbr.slang's wallFacing)
-        float               reach  = 1.0F;      ///< What a Vertex's 1 is, in the model's units
+        float               reach  = 1.0F;      ///< And what its Vertex's 1 is, in the model's units
         float               paler  = 1.0F;      ///< Times the picture's color
         float               relief = 0.0F;      ///< Over 0: the arm's blue is a height, so deep, in the pictures' own width
         float               rows   = 1.0F;      ///< The Renderer's own: which way a drawn picture's rows go
@@ -190,7 +216,7 @@ namespace pbr
     template <typename B>
     concept Drawable = requires(typename B::Device& device, typename B::Frame& frame, typename B::Mesh& mesh, typename B::Target& target,
                                 typename B::Pipeline& pipeline, typename B::Block& block, const Scene& scene,
-                                std::span<const Named<typename B::Texture>> textures) {
+                                std::span<const Named<typename B::Texture>> textures, const Item& item) {
         { B::mesh(device, MeshData{}) } -> std::same_as<Result<typename B::Mesh>>;
         { B::texture(device, Picture{}) } -> std::same_as<Result<typename B::Texture>>;
         { B::target(device, TargetDesc{}) } -> std::same_as<Result<typename B::Target>>;
@@ -198,7 +224,7 @@ namespace pbr
         { B::block(device) } -> std::same_as<Result<typename B::Block>>;
         { B::fill(device, frame, block, scene) } -> std::same_as<Result<void>>;
         { B::begin(frame, target, Vec4{}) };
-        { B::draw(frame, target, pipeline, block, textures, mesh, 0U, 0U) } -> std::same_as<Result<void>>;
+        { B::draw(frame, target, pipeline, block, item, textures, mesh, 0U, 0U) } -> std::same_as<Result<void>>;
         { B::end(frame, target) };
         { B::picture(target) } -> std::same_as<const typename B::Texture&>;
         { B::most_samples(device) } -> std::same_as<std::uint32_t>;
@@ -250,34 +276,60 @@ namespace pbr
         std::uint32_t    all_;
     };
 
-    /** A surface's three pictures on the GPU. */
+    /** A surface's three pictures on the GPU. Several may share one. */
     template <Api A>
     class Material
     {
         using B = Backend<A>;
 
     public:
+        using Shared = std::shared_ptr<const Texture<A>>;
+
         [[nodiscard]] static auto create(Device<A>& device, const MaterialData& data) -> Result<Material>
         {
-            auto color = B::texture(device, data.color);
+            auto color = picture(device, data.color, { 255, 255, 255 });
             if (!color) return std::unexpected{ Error{ "its color: " + color.error().message } };
-            auto normal = B::texture(device, data.normal);
+            auto normal = picture(device, data.normal, { 128, 128, 255 });
             if (!normal) return std::unexpected{ Error{ "its normals: " + normal.error().message } };
-            auto arm = B::texture(device, data.arm);
+            auto arm = picture(device, data.arm, { 255, 255, 255 });
             if (!arm) return std::unexpected{ Error{ "its roughness: " + arm.error().message } };
-            return Material{ std::move(*color), std::move(*normal), std::move(*arm) };
+            return of(std::move(*color), std::move(*normal), std::move(*arm));
         }
 
-        [[nodiscard]] auto color() const noexcept OWL_LIFETIMEBOUND -> const Texture<A>& { return color_; }
-        [[nodiscard]] auto normal() const noexcept OWL_LIFETIMEBOUND -> const Texture<A>& { return normal_; }
-        [[nodiscard]] auto arm() const noexcept OWL_LIFETIMEBOUND -> const Texture<A>& { return arm_; }
+        /** Of pictures that are there already: none of them null. */
+        [[nodiscard]] static auto of(Shared color, Shared normal, Shared arm) -> Material { return Material{ std::move(color), std::move(normal), std::move(arm) }; }
+
+        /** data on the GPU, to repeat; if it is empty, one texel of plain. */
+        [[nodiscard]] static auto picture(Device<A>& device, Picture data, std::array<std::uint8_t, 3> plain) -> Result<Shared>
+        {
+            const std::array texel{ std::byte{ plain[0] }, std::byte{ plain[1] }, std::byte{ plain[2] }, std::byte{ 255 } };
+            if (data.bytes.empty()) data = { .bytes = texel, .width = 1, .height = 1 };
+            data.repeats = true;
+            return B::texture(device, data).transform([](Texture<A> made) -> Shared { return std::make_shared<const Texture<A>>(std::move(made)); });
+        }
+
+        [[nodiscard]] auto color() const noexcept OWL_LIFETIMEBOUND -> const Texture<A>& { return *color_; }
+        [[nodiscard]] auto normal() const noexcept OWL_LIFETIMEBOUND -> const Texture<A>& { return *normal_; }
+        [[nodiscard]] auto arm() const noexcept OWL_LIFETIMEBOUND -> const Texture<A>& { return *arm_; }
 
     private:
-        Material(Texture<A> color, Texture<A> normal, Texture<A> arm) noexcept
+        Material(Shared color, Shared normal, Shared arm) noexcept
             : color_{ std::move(color) }, normal_{ std::move(normal) }, arm_{ std::move(arm) } {}
-        Texture<A> color_;
-        Texture<A> normal_;
-        Texture<A> arm_;
+        Shared color_;
+        Shared normal_;
+        Shared arm_;
+    };
+
+    /** One of the things of a scene: some of a mesh's triangles, what they wear, and the rest of it. */
+    template <Api A>
+    struct Thing
+    {
+        const Mesh<A>*     mesh     = nullptr;
+        const Material<A>* material = nullptr;
+        Item               item{};
+        std::uint32_t      first       = 0;       ///< Of the mesh's indices
+        std::uint32_t      count       = 0;
+        bool               see_through = false;   ///< Drawn over what is behind it, and with no shadow
     };
 
     /** How far the lamp sees, in a square picture: the depth itself, which the GPU compares with (pbr.slang's sunAt). */
@@ -346,7 +398,9 @@ namespace pbr
 
     /**
      * Draws meshes in one light: what the lamp sees first (cast), then what
-     * the eye does (draw). Its programs are the same for any material.
+     * the eye does (draw). Its programs are the same for any material. Of a
+     * scene, all of its things at once; of one mesh, it is one thing, or two if
+     * some of it is see-through.
      */
     template <Api A>
     class Renderer
@@ -374,55 +428,94 @@ namespace pbr
         {
             scene.rows = B::rows;
             shadows_   = scene.shadows > 0.0F;
+            alone_     = { .place = place_of(scene.world_from_model), .reach = scene.reach };
             return B::fill(device, frame, block_, scene);
         }
 
-        /** What the lamp sees of mesh, and of more; with no Scene::shadows, only an empty map, however small. */
+        /** What the lamp sees of things, and of more; with no Scene::shadows, only an empty map, however small. */
         template <Drawing More = NoMore>
-        [[nodiscard]] auto cast(Frame<A>& frame, const Mesh<A>& mesh, ShadowMap<A>& shadow, More more = {}) -> Result<void>
+        [[nodiscard]] auto cast(Frame<A>& frame, std::span<const Thing<A>> things, ShadowMap<A>& shadow, More more = {}) -> Result<void>
         {
             auto& target = shadow.target();
-            B::begin(frame, target, { 1.0F, 1.0F, 1.0F, 1.0F });   // White: nothing, as far as can be
+            B::begin(frame, target, { 1.0F, 1.0F, 1.0F, 1.0F });   // Nothing, as far as can be
             Result<void> drawn;
-            // What is see-through casts none
-            if (shadows_) drawn = B::draw(frame, target, sun_, block_, {}, mesh.buffers(), 0U, mesh.opaque()).and_then(more);
+            for (const Thing<A>& thing : things)
+                if (shadows_ && !thing.see_through) drawn = std::move(drawn).and_then([&] { return part(frame, target, sun_, {}, thing); });
+            if (shadows_) drawn = std::move(drawn).and_then(more);
             B::end(frame, target);
             return drawn;
         }
+        template <Drawing More = NoMore>
+        [[nodiscard]] auto cast(Frame<A>& frame, const Mesh<A>& mesh, ShadowMap<A>& shadow, More more = {}) -> Result<void>
+        {
+            return cast(frame, both(mesh, nullptr), shadow, std::move(more));
+        }
 
         /**
-         * mesh in canvas, then more of the app's own, then what of mesh is
-         * see-through. place: the place's light, as pbr.slang's spotOf reads
-         * it, a level for each roughness.
+         * things in canvas, then more of the app's own, then the things that
+         * are see-through, in their order: give the farthest first. place: the
+         * place's light, as pbr.slang's spotOf reads it, a level for each
+         * roughness.
          */
         template <Drawing More = NoMore>
-        [[nodiscard]] auto draw(Frame<A>& frame, const Mesh<A>& mesh, const Material<A>& material, const ShadowMap<A>& shadow,
-                                const Texture<A>& place, Canvas<A>& canvas, More more = {}) -> Result<void>
+        [[nodiscard]] auto draw(Frame<A>& frame, std::span<const Thing<A>> things, const ShadowMap<A>& shadow, const Texture<A>& place, Canvas<A>& canvas,
+                                More more = {}) -> Result<void>
         {
-            const std::array<Named<Texture<A>>, 5> pictures{ { { "color_map", &material.color() },
-                                                               { "normal_map", &material.normal() },
-                                                               { "arm_map", &material.arm() },
-                                                               { "place_map", &place },
-                                                               { "sun_map", &shadow.picture() } } };
             auto&      target = canvas.target();
-            const auto part   = [&](const typename B::Pipeline& with, std::uint32_t from, std::uint32_t to) -> Result<void> {
-                if (from == to) return {};
-                return B::draw(frame, target, with, block_, pictures, mesh.buffers(), from, to - from);
+            const auto those  = [&](bool see_through) {
+                Result<void> drawn;
+                for (const Thing<A>& thing : things)
+                {
+                    if (thing.see_through != see_through) continue;
+                    const std::array<Named<Texture<A>>, 5> pictures{ { { "color_map", &thing.material->color() },
+                                                                       { "normal_map", &thing.material->normal() },
+                                                                       { "arm_map", &thing.material->arm() },
+                                                                       { "place_map", &place },
+                                                                       { "sun_map", &shadow.picture() } } };
+                    drawn = std::move(drawn).and_then([&] { return part(frame, target, see_through ? glass_ : skin_, pictures, thing); });
+                }
+                return drawn;
             };
             B::begin(frame, target, {});
-            auto drawn = part(skin_, 0U, mesh.opaque()).and_then(more).and_then([&] { return part(glass_, mesh.opaque(), mesh.all()); });
+            auto drawn = those(false).and_then(more).and_then([&] { return those(true); });
             B::end(frame, target);
             return drawn;
+        }
+        /** mesh where Scene::world_from_model has it, what of it is see-through last. */
+        template <Drawing More = NoMore>
+        [[nodiscard]] auto draw(Frame<A>& frame, const Mesh<A>& mesh, const Material<A>& material, const ShadowMap<A>& shadow, const Texture<A>& place,
+                                Canvas<A>& canvas, More more = {}) -> Result<void>
+        {
+            return draw(frame, both(mesh, &material), shadow, place, canvas, std::move(more));
         }
 
     private:
         Renderer(typename B::Pipeline skin, typename B::Pipeline glass, typename B::Pipeline sun, typename B::Block block) noexcept
             : skin_{ std::move(skin) }, glass_{ std::move(glass) }, sun_{ std::move(sun) }, block_{ std::move(block) } {}
+
+        [[nodiscard]] auto part(Frame<A>& frame, typename B::Target& target, const typename B::Pipeline& with, std::span<const Named<Texture<A>>> pictures,
+                                const Thing<A>& thing) -> Result<void>
+        {
+            if (thing.count == 0) return {};
+            return B::draw(frame, target, with, block_, thing.item, pictures, thing.mesh->buffers(), thing.first, thing.count);
+        }
+        /** The two parts of a mesh of one material. */
+        [[nodiscard]] auto both(const Mesh<A>& mesh, const Material<A>* material) const -> std::array<Thing<A>, 2>
+        {
+            const Thing<A> solid{ .mesh = &mesh, .material = material, .item = alone_, .count = mesh.opaque() };
+            Thing<A>       glass = solid;
+            glass.first          = mesh.opaque();
+            glass.count          = mesh.all() - mesh.opaque();
+            glass.see_through    = true;
+            return { solid, glass };
+        }
+
         typename B::Pipeline skin_;
         typename B::Pipeline glass_;
         typename B::Pipeline sun_;
         typename B::Block    block_;
         bool                 shadows_ = true;   ///< The last light()'s
+        Item                 alone_{};          ///< And its only mesh's
     };
 
     namespace detail

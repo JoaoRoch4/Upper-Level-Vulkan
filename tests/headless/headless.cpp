@@ -485,7 +485,7 @@ namespace
         auto instance = vkl::GpuFactory{}.app_name("vkl adopted").build_instance();
         check.expect(instance.has_value(), "instance without a device");
         if (!instance) return;
-        const auto gpu = (*instance)->best_gpu(vke::Api::v1_3, false);
+        const auto gpu = (*instance)->best_gpu(vke::Api::v1_4, false);
         check.expect(gpu.has_value(), "best GPU of the instance");
         if (!gpu) return;
 

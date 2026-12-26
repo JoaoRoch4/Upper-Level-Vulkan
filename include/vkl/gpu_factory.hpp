@@ -138,9 +138,10 @@ namespace vkl
         vk::PhysicalDeviceVulkan11Features          features11_;
         vk::PhysicalDeviceVulkan12Features          features12_;
         vk::PhysicalDeviceVulkan13Features          features13_;
+        vk::PhysicalDeviceVulkan14Features          features14_;
         vk::PhysicalDeviceShaderObjectFeaturesEXT   shader_object_features_;
         std::vector<const char*>                    extensions_;
-        bool                                        has_13_;
+        vke::Api                                    api_;
         bool                                        shader_objects_;
     };
 
