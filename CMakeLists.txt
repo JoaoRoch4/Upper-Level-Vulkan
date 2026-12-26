@@ -107,7 +107,7 @@ set(VKL_WARNINGS
 # ── libvkl.a: the API, plus the third-party code it needs, in one archive ──
 set(VKL_API_SOURCES
     src/loader.cpp src/debug.cpp src/deletion_queue.cpp src/image_state.cpp src/blit.cpp src/frame.cpp
-    src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp src/command_pool.cpp src/texture_factory.cpp
+    src/gpu_factory.cpp src/alloc.cpp src/gpu_global.cpp src/command_pool.cpp src/texture_factory.cpp src/bc7.cpp
     src/swapchain.cpp src/gpu_queue.cpp src/gpu_thread.cpp src/cmd.cpp src/presenter.cpp src/diagnosis.cpp src/os_thread.cpp
     src/os_console.cpp src/os_process.cpp src/crash.cpp src/file.cpp)
 

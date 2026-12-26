@@ -35,6 +35,7 @@ namespace vkg
         constexpr auto known_formats = std::to_array<KtxFormat>({
             { .vk_format = 37, .format = Format::rgba8 },       // VK_FORMAT_R8G8B8A8_UNORM
             { .vk_format = 43, .format = Format::rgba8 },       // VK_FORMAT_R8G8B8A8_SRGB
+            { .vk_format = 97, .format = Format::rgba16f },     // VK_FORMAT_R16G16B16A16_SFLOAT
             { .vk_format = 157, .format = Format::astc_4x4 },   // VK_FORMAT_ASTC_4x4_UNORM_BLOCK
             { .vk_format = 158, .format = Format::astc_4x4 },   // VK_FORMAT_ASTC_4x4_SRGB_BLOCK
             { .vk_format = 171, .format = Format::astc_8x8 },   // VK_FORMAT_ASTC_8x8_UNORM_BLOCK
@@ -85,7 +86,7 @@ namespace vkg
             }
         }
         else
-            return refused(std::format("KTX2 vkFormat {} isn't RGBA8, ASTC 4x4 or ASTC 8x8", texture->vkFormat));
+            return refused(std::format("KTX2 vkFormat {} isn't RGBA8, RGBA16F, ASTC 4x4 or ASTC 8x8", texture->vkFormat));
         if (texture->numLayers != 1 || texture->numFaces != 1 || texture->baseDepth != 1)
             return refused("KTX2 with layers, faces or depth: only a 2D picture is drawn");
 

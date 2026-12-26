@@ -139,16 +139,18 @@ namespace vkg
         rgba8,      ///< 4 bytes a pixel
         astc_4x4,   ///< GL_COMPRESSED_RGBA_ASTC_4x4: 16 bytes per 4x4 block, 8 bits a pixel (GLES 3.2, KHR_texture_compression_astc_ldr)
         astc_8x8,   ///< GL_COMPRESSED_RGBA_ASTC_8x8: the same 16 bytes for 64 pixels, 2 bits each (the user, 2026-12-26: "Usa 8x8")
+        rgba16f,    ///< Half floats, 8 bytes a pixel: light brighter than white, as an EXR's (the user, 2026-12-26: "é para usar EXR")
     };
     /** How many Formats there are: the last one's place, and one. */
-    inline constexpr std::size_t format_count = static_cast<std::size_t>(Format::astc_8x8) + 1;
+    inline constexpr std::size_t format_count = static_cast<std::size_t>(Format::rgba16f) + 1;
 
     /** The pixels a block of format covers along each side; 1, no blocks. */
     [[nodiscard]] constexpr auto block_side(Format format) noexcept -> std::uint32_t
     {
         switch (format)
         {
-            case Format::rgba8:    return 1;
+            case Format::rgba8:
+            case Format::rgba16f:  return 1;
             case Format::astc_4x4: return 4;
             case Format::astc_8x8: return 8;
         }
@@ -162,6 +164,7 @@ namespace vkg
             case Format::rgba8:    return "RGBA8";
             case Format::astc_4x4: return "ASTC 4x4";
             case Format::astc_8x8: return "ASTC 8x8";
+            case Format::rgba16f:  return "RGBA16F";
         }
         std::unreachable();
     }
@@ -170,10 +173,11 @@ namespace vkg
     [[nodiscard]] constexpr auto level_bytes(Format format, std::uint32_t width, std::uint32_t height) noexcept -> std::size_t
     {
         const std::uint32_t side = block_side(format);
-        if (side == 1) return std::size_t{ width } * height * 4;
+        if (side == 1) return std::size_t{ width } * height * (format == Format::rgba16f ? 8 : 4);
         return std::size_t{ (width + side - 1) / side } * ((height + side - 1) / side) * 16;   // partial blocks are whole blocks
     }
     static_assert(level_bytes(Format::rgba8, 8, 8) == 256);
+    static_assert(level_bytes(Format::rgba16f, 8, 8) == 512);
     static_assert(level_bytes(Format::astc_4x4, 8, 8) == 64);
     static_assert(level_bytes(Format::astc_4x4, 1, 1) == 16);   // a 1x1 level is still a whole block
     static_assert(level_bytes(Format::astc_4x4, 333, 77) == 84 * 20 * 16);
@@ -193,7 +197,7 @@ namespace vkg
     };
 
     /**
-     * Whether this GL samples format (rgba8: always; the ASTC ones: with
+     * Whether this GL samples format (rgba8 and rgba16f: always; the ASTC ones: with
      * GL_KHR_texture_compression_astc_ldr). GL thread, after init(); read once.
      */
     [[nodiscard]] auto supports(Format format) -> bool;

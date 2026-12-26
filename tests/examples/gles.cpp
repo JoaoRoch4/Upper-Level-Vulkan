@@ -576,6 +576,30 @@ void scaled(uint3 id : SV_DispatchThreadID, uniform uint factor)
                 std::free(file);
             }
 
+            // Half floats: 0.25, 0.5, 4 and 1. What is brighter than white is cut by the RGBA8 it is drawn into
+            const std::vector<std::uint16_t> bright = [] {
+                std::vector<std::uint16_t> out(4 * 4 * 4);
+                for (std::size_t i = 0; i < out.size(); ++i) out[i] = std::array<std::uint16_t, 4>{ 0x3400, 0x3800, 0x4400, 0x3C00 }[i % 4];
+                return out;
+            }();
+            info.vkFormat   = 97;   // VK_FORMAT_R16G16B16A16_SFLOAT
+            info.baseWidth  = 4;
+            info.baseHeight = 4;
+            info.numLevels  = 1;
+            made            = nullptr;
+            file            = nullptr;
+            made_ok = ktxTexture2_Create(&info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &made) == KTX_SUCCESS
+                 && ktxTexture_SetImageFromMemory(ktxTexture(made), 0, 0, 0, std::bit_cast<const ktx_uint8_t*>(bright.data()), bright.size() * 2) == KTX_SUCCESS
+                 && ktxTexture2_DeflateZstd(made, 3) == KTX_SUCCESS && ktxTexture_WriteToMemory(ktxTexture(made), &file, &bytes) == KTX_SUCCESS;
+            if (made != nullptr) ktxTexture2_Destroy(made);
+            expect(made_ok, "ktx2: a 4x4 file in half floats, made by the libktx");
+            if (made_ok)
+            {
+                const auto loaded = vkg::Texture::from_ktx2(std::as_bytes(std::span{ file, bytes }));
+                expect(ok(loaded) && loaded->levels() == 1 && every_pixel(*plain, *loaded, 8, { 64, 128, 255, 255 }), "ktx2: half floats sampled as they are");
+                std::free(file);
+            }
+
             const std::array<std::byte, 64> junk{};
             auto refused = vkg::Texture::from_ktx2(junk);
             expect(!refused && refused.error().kind == vkg::ErrorKind::WrongType, "ktx2: bytes that aren't KTX2 are refused");

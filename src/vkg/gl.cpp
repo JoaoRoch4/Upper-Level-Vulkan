@@ -176,7 +176,8 @@ namespace vkg
         bool has = false;
         switch (format)
         {
-            case Format::rgba8:    has = true; break;
+            case Format::rgba8:
+            case Format::rgba16f:  has = true; break;   // smooth filtering of half floats is OpenGL ES 3.0's
             case Format::astc_4x4:   // one extension has every block size
             case Format::astc_8x8: has = has_extension("GL_KHR_texture_compression_astc_ldr"); break;
         }
