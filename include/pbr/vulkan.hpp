@@ -28,14 +28,19 @@ namespace pbr
             [[nodiscard]] auto sampler() const noexcept -> vk::Sampler { return *sampler_; }
             /** A shadow's: it compares, and between the texels says some of it. */
             [[nodiscard]] auto comparer() const noexcept -> vk::Sampler { return *comparer_; }
+            /** A material's: past its edges, it again. */
+            [[nodiscard]] auto repeater() const noexcept -> vk::Sampler { return *repeater_; }
 
         private:
-            Device(vkl::ref_ptr<vkl::Allocator> alloc, vkl::TextureFactory textures, vk::UniqueSampler sampler, vk::UniqueSampler comparer) noexcept
-                : alloc_{ std::move(alloc) }, textures_{ std::move(textures) }, sampler_{ std::move(sampler) }, comparer_{ std::move(comparer) } {}
+            Device(vkl::ref_ptr<vkl::Allocator> alloc, vkl::TextureFactory textures, vk::UniqueSampler sampler, vk::UniqueSampler comparer,
+                   vk::UniqueSampler repeater) noexcept
+                : alloc_{ std::move(alloc) }, textures_{ std::move(textures) }, sampler_{ std::move(sampler) }, comparer_{ std::move(comparer) },
+                  repeater_{ std::move(repeater) } {}
             vkl::ref_ptr<vkl::Allocator> alloc_;
             vkl::TextureFactory          textures_;
             vk::UniqueSampler            sampler_;   ///< Linear, between the levels too; clamped
             vk::UniqueSampler            comparer_;
+            vk::UniqueSampler            repeater_;
         };
 
         /** What this frame records into; outside of any rendering. */
@@ -49,8 +54,9 @@ namespace pbr
         class Texture
         {
         public:
-            /*implicit*/ Texture(vkl::ref_ptr<vkl::GpuTexture> texture) noexcept : read_{ std::move(texture) } {}
-            /** A drawn one, with its view; sampler: its own way to be read, if not the frame's. */
+            /** sampler: its own way to be read, if not the frame's. */
+            /*implicit*/ Texture(vkl::ref_ptr<vkl::GpuTexture> texture, vk::Sampler sampler = {}) noexcept : read_{ std::move(texture) }, sampler_{ sampler } {}
+            /** A drawn one, with its view. */
             Texture(vkl::ref_ptr<vkl::GpuImage> image, vk::ImageView view, vk::Sampler sampler = {}) noexcept;
 
             [[nodiscard]] auto view() const noexcept -> vk::ImageView { return read_ ? read_->view() : drawn_->view; }
@@ -106,7 +112,7 @@ namespace pbr
         [[nodiscard]] static auto block(Device& device) -> Result<Block>;
         [[nodiscard]] static auto fill(Device& device, Frame& frame, Block& block, const Scene& scene) -> Result<void>;
         static void               begin(Frame& frame, Target& target, const Vec4& clear);
-        [[nodiscard]] static auto draw(Frame& frame, Target& target, const Pipeline& pipeline, const Block& block,
+        [[nodiscard]] static auto draw(Frame& frame, Target& target, const Pipeline& pipeline, const Block& block, const Item& item,
                                        std::span<const Named<Texture>> textures, const Mesh& mesh, std::uint32_t first, std::uint32_t count)
             -> Result<void>;
         static void               end(Frame& frame, Target& target);

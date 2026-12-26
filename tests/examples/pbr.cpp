@@ -18,6 +18,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -169,9 +170,40 @@ namespace
 
     // ───────────── the same code for any API ─────────────
 
+    /** What of the scene is drawn: all of it as one mesh, or its parts as things, some more than once. */
+    enum class What { whole, parts, many };
+
+    /** Things out of the one mesh: its parts as they are, or a floor whose tiles repeat, the ball in a mirror, squeezed, of plain numbers, and glowing. */
+    template <Api A>
+    auto things(What what, const Shapes& shape, const pbr::Mesh<A>& mesh, const pbr::Material<A>& material, const pbr::Material<A>& plain) -> std::vector<pbr::Thing<A>>
+    {
+        const auto all    = static_cast<std::uint32_t>(shape.indices.size());
+        const auto thing  = [&](std::uint32_t first, std::uint32_t end) { return pbr::Thing<A>{ .mesh = &mesh, .material = &material, .item = { .reach = reach }, .first = first, .count = end - first }; };
+        auto       floor  = thing(0, 6);
+        const auto ball   = thing(6, shape.opaque);
+        auto       pane   = thing(shape.opaque, all);
+        pane.see_through  = true;
+        if (what == What::parts) return { floor, ball, pane };
+        floor.item.laid = { 3.0F, 3.0F, 0.25F, 0.0F };
+        auto mirrored   = ball;
+        mirrored.item.place = pbr::place_of({ -0.6F, 0, 0, 0, 0, 0.6F, 0, 0, 0, 0, 0.6F, 0, 0.75F, -0.6F, 0.0F, 1 });
+        auto squeezed     = ball;
+        squeezed.material = &plain;
+        squeezed.item.place = pbr::place_of({ 0.5F, 0, 0, 0, 0, 1.2F, 0, 0, 0, 0, 0.5F, 0, -0.7F, -0.2F, 0.3F, 1 });
+        squeezed.item.tint  = { 0.8F, 0.05F, 0.05F, 1.0F };
+        squeezed.item.rough = 0.4F;
+        squeezed.item.metal = 0.0F;
+        auto glowing     = ball;
+        glowing.material = &plain;
+        glowing.item.place = pbr::place_of({ 0.3F, 0, 0, 0, 0, 0.3F, 0, 0, 0, 0, 0.3F, 0, 0.1F, 0.9F, 0.0F, 1 });
+        glowing.item.tint = { 0.1F, 0.9F, 0.1F, 1.0F };
+        glowing.item.glow = 3.0F;
+        return { floor, mirrored, squeezed, glowing, pane };
+    }
+
     /** The scene drawn once; what is the API's own is made by the caller. */
     template <Api A>
-    auto render(pbr::Device<A>& device, pbr::Frame<A>& frame, const pbr::Scene& of, const pbr::MaterialData& skin, std::uint32_t samples)
+    auto render(pbr::Device<A>& device, pbr::Frame<A>& frame, const pbr::Scene& of, const pbr::MaterialData& skin, std::uint32_t samples, What what)
         -> pbr::Result<pbr::Canvas<A>>
     {
         const Shapes   shape = shapes();
@@ -180,6 +212,9 @@ namespace
         if (!mesh) return std::unexpected{ mesh.error() };
         auto material = pbr::Material<A>::create(device, skin);
         if (!material) return std::unexpected{ material.error() };
+        const auto plain = pbr::Material<A>::create(device, {});
+        if (!plain) return std::unexpected{ plain.error() };
+        const auto those = things<A>(what, shape, *mesh, *material, *plain);
         auto place = pbr::Backend<A>::texture(device, { .bytes = pictures.place, .width = 64, .height = 32 });
         if (!place) return std::unexpected{ place.error() };
         auto shadow = pbr::ShadowMap<A>::create(device);
@@ -193,8 +228,11 @@ namespace
         for (int i = 0; i < 2; ++i)
         {
             auto drawn = renderer->light(device, frame, of)
-                             .and_then([&] { return renderer->cast(frame, *mesh, *shadow); })
-                             .and_then([&] { return renderer->draw(frame, *mesh, *material, *shadow, *place, *canvas); });
+                             .and_then([&] { return what == What::whole ? renderer->cast(frame, *mesh, *shadow) : renderer->cast(frame, those, *shadow); })
+                             .and_then([&] {
+                                 return what == What::whole ? renderer->draw(frame, *mesh, *material, *shadow, *place, *canvas)
+                                                            : renderer->draw(frame, those, *shadow, *place, *canvas);
+                             });
             if (!drawn) return std::unexpected{ drawn.error() };
         }
         return std::move(*canvas);
@@ -233,7 +271,7 @@ namespace
 
     template <Api A>
         requires(A != Api::vulkan)
-    auto drawn(const pbr::Scene& of, const pbr::MaterialData& skin, std::uint32_t samples) -> Pixels
+    auto drawn(const pbr::Scene& of, const pbr::MaterialData& skin, std::uint32_t samples, What what = What::whole) -> Pixels
     {
         const Egl egl{ A };
         if (egl.context == EGL_NO_CONTEXT) return {};
@@ -244,7 +282,7 @@ namespace
         }
         pbr::Device<A> device;
         pbr::Frame<A>  frame;
-        auto canvas = render<A>(device, frame, of, skin, samples);
+        auto canvas = render<A>(device, frame, of, skin, samples, what);
         if (!ok(canvas)) return {};
         auto back = vkg::Readback::start(canvas->target().whole, 0, 0, side, side);
         if (!back) return {};
@@ -260,7 +298,7 @@ namespace
 
     template <Api A>
         requires(A == Api::vulkan)
-    auto drawn(const pbr::Scene& of, const pbr::MaterialData& skin, std::uint32_t samples) -> Pixels
+    auto drawn(const pbr::Scene& of, const pbr::MaterialData& skin, std::uint32_t samples, What what = What::whole) -> Pixels
     {
         auto device = pbr::Device<A>::create(vkl::global::alloc);
         if (!ok(device)) return {};
@@ -268,7 +306,7 @@ namespace
         if (!readback) return {};
         vkl::CmdBuffer cmd;
         pbr::Frame<A>  frame{ .cmd = cmd, .sampler = device->sampler() };
-        auto           canvas = render<A>(*device, frame, of, skin, samples);
+        auto           canvas = render<A>(*device, frame, of, skin, samples, what);
         if (!ok(canvas)) return {};
         auto& image = *canvas->target().image;
         cmd.use(image.state(), vke::Use::CopySrc);
@@ -378,17 +416,17 @@ auto main() -> int
 
     /** The scene on the three of them; what OpenGL ES drew is what the others are compared with. */
     const auto on_all = [vulkan](const pbr::Scene& of, const pbr::MaterialData& with, const std::string& name,
-                                 std::uint32_t samples = pbr::usual_samples) -> Pixels {
-        const Pixels es = drawn<Api::opengles>(of, with, samples);
+                                 std::uint32_t samples = pbr::usual_samples, What what = What::whole) -> Pixels {
+        const Pixels es = drawn<Api::opengles>(of, with, samples, what);
         keep(es, name + "-opengles");
         expect(!es.empty(), name + ": OpenGL ES draws it");
-        const Pixels gl = drawn<Api::opengl>(of, with, samples);
+        const Pixels gl = drawn<Api::opengl>(of, with, samples, what);
         keep(gl, name + "-opengl");
         const double off = differing(es, gl);
         expect(off < 0.01, std::format("{}: OpenGL the same ({:.2f}% differs)", name, off * 100));
         if (vulkan)
         {
-            const Pixels vk = drawn<Api::vulkan>(of, with, samples);
+            const Pixels vk = drawn<Api::vulkan>(of, with, samples, what);
             keep(vk, name + "-vulkan");
             const double away = differing(es, vk);
             expect(away < 0.02, std::format("{}: Vulkan the same ({:.2f}% differs)", name, away * 100));
@@ -451,6 +489,18 @@ auto main() -> int
     };
     expect(!hard.empty() && part(hard) == 0 && part(flat) > 100, std::format("4 samples smooth the edges ({} pixels), 1 doesn't ({})", part(flat), part(hard)));
 
+    // A scene of several things: its parts are the whole, and each may be somewhere else, and something else
+    expect(differing(flat, on_all(scene(0.0F), skin, "parts", pbr::usual_samples, What::parts)) == 0.0, "a mesh in three things is the same picture");
+    const Pixels many = on_all(scene(0.0F), skin, "many", pbr::usual_samples, What::many);
+    if (!many.empty())
+    {
+        const auto red = at(many, 77, 130), green = at(many, 128, 79);
+        expect(red[0] > 2 * red[1] && red[0] > 2 * red[2], std::format("one of no pictures is of its own color ({} {} {})", red[0], red[1], red[2]));
+        expect(green[1] > 200 && green[1] > green[0] + 40, std::format("one that glows is bright ({} {} {})", green[0], green[1], green[2]));
+        // In a mirror, the front is still the front: lit from above, and not from below
+        expect(light(at(many, 172, 147)) > light(at(many, 177, 172)) + 40, "one in a mirror is lit from outside");
+    }
+
 #if VKL_KTX
     const Pixels color = ktx2_of(pictures.color), normal = ktx2_of(pictures.normal), arm = ktx2_of(pictures.arm);
     const Pixels packed = on_all(scene(0.0F), { .color = { color }, .normal = { normal }, .arm = { arm } }, "ktx2");
@@ -489,8 +539,8 @@ auto main() -> int
     {
         const Egl egl{ Api::opengles };
         pbr::Device<Api::opengles> device;
-        const auto many = pbr::Canvas<Api::opengles>::create(device, 8, 8, 64);
-        expect(!many && many.error().message.starts_with("64 samples"), "more samples than the GPU has: refused");
+        const auto fine = pbr::Canvas<Api::opengles>::create(device, 8, 8, 64);
+        expect(!fine && fine.error().message.starts_with("64 samples"), "more samples than the GPU has: refused");
         const auto nothing = pbr::Mesh<Api::opengles>::create(device, {});
         expect(!nothing, "a mesh with nothing in it: refused");
         const auto junk = pbr::Material<Api::opengles>::create(device, { .color = { pictures.color }, .normal = {}, .arm = {} });

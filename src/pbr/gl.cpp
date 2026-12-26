@@ -105,7 +105,7 @@ namespace pbr::detail
     {
         if (picture.width == 0)
         {
-            auto file = vkg::Texture::from_ktx2(picture.bytes);
+            auto file = vkg::Texture::from_ktx2(picture.bytes, picture.repeats);
             if (!file) return failed(file.error());
             return std::move(*file);
         }
@@ -113,7 +113,7 @@ namespace pbr::detail
         if (!levels) return std::unexpected{ levels.error() };
         std::vector<vkg::Level> sent;
         for (const Level& level : *levels) sent.push_back({ .width = level.width, .height = level.height, .bytes = level.bytes });
-        auto made = vkg::Texture::create({ .width = picture.width, .height = picture.height, .levels = sent });
+        auto made = vkg::Texture::create({ .width = picture.width, .height = picture.height, .levels = sent, .repeats = picture.repeats });
         if (!made) return failed(made.error());
         return std::move(*made);
     }
@@ -192,11 +192,11 @@ namespace pbr::detail
         gl().Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     }
 
-    auto GlBackend::draw(Frame&, Target& target, const Pipeline& pipeline, const Block& block, std::span<const Named<Texture>> textures, const Mesh& mesh,
+    auto GlBackend::draw(Frame&, Target& target, const Pipeline& pipeline, const Block& block, const Item& item, std::span<const Named<Texture>> textures, const Mesh& mesh,
                          std::uint32_t first, std::uint32_t count) -> Result<void>
     {
         auto bound = vkg::use(pipeline);
-        bound.bind("scene", block).viewport(target.whole.width(), target.whole.height());
+        bound.bind("scene", block).push(item).viewport(target.whole.width(), target.whole.height());
         for (const auto& [name, texture] : textures) bound.bind(name, *texture);
         if (auto drawn = bound.draw_indexed(mesh.array.id(), first, count); !drawn) return failed(drawn.error());
         return {};

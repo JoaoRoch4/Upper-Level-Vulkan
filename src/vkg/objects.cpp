@@ -170,8 +170,9 @@ namespace vkg
         gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, count > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
         gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, count - 1);
         gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        const GLint past = desc.repeats ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, past);
+        gl().TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, past);
         if (desc.format == Format::depth24)
         {
             // Read by a sampler2DShadow: 1 where what is asked is no farther, and between the texels, some of it

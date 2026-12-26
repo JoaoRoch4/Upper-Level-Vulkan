@@ -192,7 +192,11 @@ namespace pbr
         compares.setMipmapMode(vk::SamplerMipmapMode::eNearest).setCompareEnable(true).setCompareOp(vk::CompareOp::eLessOrEqual);
         auto [why, comparer] = alloc->context()->device().createSamplerUnique(compares);
         if (why != vk::Result::eSuccess) return failed("vkCreateSampler", why);
-        return Device{ std::move(alloc), std::move(*textures), std::move(sampler), std::move(comparer) };
+        auto repeats = info;
+        repeats.setAddressModeU(vk::SamplerAddressMode::eRepeat).setAddressModeV(vk::SamplerAddressMode::eRepeat);
+        auto [which, repeater] = alloc->context()->device().createSamplerUnique(repeats);
+        if (which != vk::Result::eSuccess) return failed("vkCreateSampler", which);
+        return Device{ std::move(alloc), std::move(*textures), std::move(sampler), std::move(comparer), std::move(repeater) };
     }
 
     Vulkan::Texture::Texture(vkl::ref_ptr<vkl::GpuImage> image, vk::ImageView view, vk::Sampler sampler) noexcept
@@ -237,7 +241,7 @@ namespace pbr
         // Linear: the shaders undo the screen's code themselves, as OpenGL ES's do
         auto made = device.textures().from_levels(sent, vke::ColorSpace::Linear, "pbr picture", read_in->packing);
         if (!made) return std::unexpected{ Error{ std::string{ vke::to_string(made.error()) } } };
-        return Texture{ std::move(*made) };
+        return Texture{ std::move(*made), picture.repeats ? device.repeater() : vk::Sampler{} };
     }
 
     auto Vulkan::target(Device& device, const TargetDesc& desc) -> Result<Target>
@@ -354,12 +358,12 @@ namespace pbr
         for (const Texture* used : { &target.picture, &target.samples, &target.depth }) used->keep(frame.cmd);
     }
 
-    auto Vulkan::draw(Frame& frame, Target& target, const Pipeline& pipeline, const Block& block, std::span<const Named<Texture>> textures, const Mesh& mesh,
+    auto Vulkan::draw(Frame& frame, Target& target, const Pipeline& pipeline, const Block& block, const Item& item, std::span<const Named<Texture>> textures, const Mesh& mesh,
                       std::uint32_t first, std::uint32_t count) -> Result<void>
     {
         if (!block) return std::unexpected{ Error{ "light() before cast() and draw()" } };
         auto bound = vkpipe::use(frame.cmd, *pipeline);
-        bound.bind("scene", block).viewport(target.extent);
+        bound.bind("scene", block).push(item).viewport(target.extent);
         for (const auto& [name, texture] : textures)
         {
             bound.bind(name, texture->view(), vk::ImageLayout::eShaderReadOnlyOptimal, texture->sampler() ? texture->sampler() : frame.sampler);
