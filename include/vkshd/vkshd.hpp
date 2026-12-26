@@ -191,6 +191,9 @@ namespace vkshd
         std::vector<vk::DescriptorPoolSize>  sizes{};     ///< One pool with exactly these holds one recording's sets
         std::vector<std::uint32_t>           indices{};   ///< The set numbers in use, in order; the shaders may skip some
         std::vector<vk::DescriptorSetLayout> layouts{};   ///< Theirs, one per index
+        /** One more set, which needs none of that: its descriptors go with the commands (Vulkan 1.4). One a layout may have. */
+        std::optional<std::uint32_t>         pushed{};
+        static constexpr std::uint32_t       max_pushed = 32;   ///< Every GPU takes so many (maxPushDescriptors)
     };
 
     /**

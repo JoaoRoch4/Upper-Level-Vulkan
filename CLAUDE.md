@@ -62,6 +62,8 @@ Opções CMake: `VKL_VKG` (libvkg.a, runtime GLES 3.2; ON quando há `GLES3/gl32
 ## Peças da API
 
 - **Texturas com blocos** (o usuário, 2026-12-26: "faz ser compativel com bc pro vk"): o `TextureFactory::from_levels` recebe o `vke::Packing` (RGBA8, BC1, BC3, BC7 ou meia precisão, a tabela `vkl::packings`), e o `supports()` pergunta à placa. O `vkl::bc7::encode()` faz BC7 de pixels RGBA8, só no modo 6, em threads próprias: uns 95 ms por textura de 2048×2048 em 4 núcleos, de 41 a 51 dB. Um KTX2 em ASTC no Vulkan é decodificado e vira BC7 ao carregar (um quarto da memória); um em BC ou em meia precisão (`R16G16B16A16_SFLOAT`, para luz HDR vinda de um EXR) vai como está. Na `vkg`, a meia precisão é o `Format::rgba16f`.
+- **Vulkan 1.4** desde 2026-12-26 (o usuário: "E usa vulkan 1.4"); `.min_api(vke::Api::v1_3)` ainda aceita uma placa mais velha. O loader pode ser mais antigo: só as funções da instância são dele. A camada de validação tem de ser de 1.4 (a do Ubuntu 24.04 é 1.3 e reclama das estruturas novas): `.github/vulkan-sdk.sh <pasta>` baixa a do SDK, com o `slangc`, e imprime o que pôr no ambiente.
+- Num desenho, o que os shaders leem vai junto com os comandos (push descriptors, `SetPlan::pushed`), sem pool; só um segundo set ainda usa um.
 - `GpuContext` (gpu_factory): instância, device, debug messenger, `DeletionQueue`.
 - `Allocator`/`GpuBuffer`/`GpuImage` (VMA), `GpuTexture` (PNG por stb), `Swapchain`, `FrameRing`/`Frame` (`Frame::begin` → `present() &&`).
 - Barreiras: `vke::Use` + `barrier(from, to)` constexpr; `ImageState::use(cmd, next)` rastreia o layout.
@@ -126,7 +128,7 @@ Opções CMake: `VKL_VKG` (libvkg.a, runtime GLES 3.2; ON quando há `GLES3/gl32
 - **Na nuvem** (`.github/workflows/build.yml`, o usuário, 2026-12-24: "E o vkl tambem"): em todo PR e em todo push na `main` que mexe no código, ou à mão (Actions → Build → Run workflow). No Ubuntu 24.04 com o clang 23: o Debug com o `--test` (lavapipe, llvmpipe e a camada de validação) e o `--meta-check`, e o Release, que só compila. Os `.a` de cada um ficam na execução como artifacts. O que abre janela é compilado, mas não roda.
 - Weston headless `--renderer=pixman` + `weston-screenshooter`. **Weston novo por sessão** e conferido antes com `weston-simple-shm` (precisa responder frame callbacks): um Weston que parou de redesenhar trava o present em FIFO para qualquer cliente (provado com `WAYLAND_DEBUG=client`: 0 `done`).
 - Introspecção: `vkl_example_reflect` (reflect-cpp) imprime structs, threads e o heap da VMA em JSON; `Allocator::stats_json()` alimenta `deps/VulkanMemoryAllocator/tools/GpuMemDumpVis`.
-- Adreno 610 expõe só Vulkan 1.1; a vkl pede 1.3, então no celular o headless pode falhar em "no suitable GPU" mesmo compilando.
+- Adreno 610 expõe só Vulkan 1.1; a vkl pede 1.4, então no celular o headless pode falhar em "no suitable GPU" mesmo compilando.
 
 ## Armadilhas já pagas
 
