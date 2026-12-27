@@ -8,7 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -139,9 +141,11 @@ namespace pbr
         float glow   = 0.0F;        ///< The light it gives by itself, of its own color
         float clear  = 0.0F;        ///< 1: the color's alpha says how opaque each texel is
         float bumps  = 1.0F;        ///< Times how steep the normals' picture is
-        std::array<float, 2> unused{};
+        /// The mesh's box, for a skin with its own shader: its middle and half its sides, in its maker's units
+        std::array<float, 3> middle{};
+        std::array<float, 3> half{ 1, 1, 1 };
     };
-    static_assert(sizeof(Item) == 112);
+    static_assert(sizeof(Item) == 128);
 
     /** The camera, the lamp, the place and the skin: what the shaders read, by std140. */
     struct Scene
@@ -182,11 +186,23 @@ namespace pbr
         sun,
     };
 
+    /**
+     * A skin's own fragment shader, "skinFragment", in the place of the
+     * library's: for what no pictures and numbers say. shaders/pbr/surface.slang
+     * has what it builds on. In both languages, or the one its API reads.
+     */
+    struct SkinCode
+    {
+        std::span<const std::byte> spirv;   ///< Vulkan's
+        std::string_view           gles;    ///< OpenGL's and OpenGL ES's, as vkc writes it (3.10)
+    };
+
     struct PipelineDesc
     {
         Program       program;
         bool          see_through = false;   ///< Blended over what is there, which stays in the depth buffer
         std::uint32_t samples     = 1;
+        std::optional<SkinCode> code{};      ///< Of Program::skin
     };
 
     struct TargetDesc
@@ -227,6 +243,7 @@ namespace pbr
         { B::draw(frame, target, pipeline, block, item, textures, mesh, 0U, 0U) } -> std::same_as<Result<void>>;
         { B::end(frame, target) };
         { B::picture(target) } -> std::same_as<const typename B::Texture&>;
+        { B::reads(std::as_const(pipeline), std::string_view{}) } -> std::same_as<bool>;
         { B::most_samples(device) } -> std::same_as<std::uint32_t>;
         { B::rows } -> std::convertible_to<float>;
     };
@@ -299,6 +316,16 @@ namespace pbr
         /** Of pictures that are there already: none of them null. */
         [[nodiscard]] static auto of(Shared color, Shared normal, Shared arm) -> Material { return Material{ std::move(color), std::move(normal), std::move(arm) }; }
 
+        /** The pictures of an OwnSkin's shader, by their numbers: own_map0, own_map1... */
+        static constexpr std::size_t most_own = 8;   ///< With the light's two, any GPU has room
+        [[nodiscard]] auto with(std::vector<Shared> own) && -> Result<Material>
+        {
+            if (own.size() > most_own) return std::unexpected{ Error{ std::format("{} pictures of its own: {} at most", own.size(), most_own) } };
+            own_ = std::move(own);
+            return std::move(*this);
+        }
+        [[nodiscard]] auto own() const noexcept OWL_LIFETIMEBOUND -> std::span<const Shared> { return own_; }
+
         /** data on the GPU, to repeat; if it is empty, one texel of plain. */
         [[nodiscard]] static auto picture(Device<A>& device, Picture data, std::array<std::uint8_t, 3> plain) -> Result<Shared>
         {
@@ -318,6 +345,34 @@ namespace pbr
         Shared color_;
         Shared normal_;
         Shared arm_;
+        std::vector<Shared> own_;
+    };
+
+    /** A skin with its own shader, ready to draw with: as many things may wear it as like. For a Renderer of as many samples. */
+    template <Api A>
+    class OwnSkin
+    {
+        using B = Backend<A>;
+
+    public:
+        [[nodiscard]] static auto create(Device<A>& device, const SkinCode& code, std::uint32_t samples = usual_samples) -> Result<OwnSkin>
+        {
+            const auto made = [&](bool see_through) {
+                return B::pipeline(device, { .program = Program::skin, .see_through = see_through, .samples = samples, .code = code });
+            };
+            auto solid = made(false);
+            if (!solid) return std::unexpected{ std::move(solid.error()) };
+            auto glass = made(true);
+            if (!glass) return std::unexpected{ std::move(glass.error()) };
+            return OwnSkin{ std::move(*solid), std::move(*glass) };
+        }
+
+        [[nodiscard]] auto pipeline(bool see_through) const noexcept OWL_LIFETIMEBOUND -> const typename B::Pipeline& { return see_through ? glass_ : solid_; }
+
+    private:
+        OwnSkin(typename B::Pipeline solid, typename B::Pipeline glass) noexcept : solid_{ std::move(solid) }, glass_{ std::move(glass) } {}
+        typename B::Pipeline solid_;
+        typename B::Pipeline glass_;
     };
 
     /** One of the things of a scene: some of a mesh's triangles, what they wear, and the rest of it. */
@@ -330,6 +385,7 @@ namespace pbr
         std::uint32_t      first       = 0;       ///< Of the mesh's indices
         std::uint32_t      count       = 0;
         bool               see_through = false;   ///< Drawn over what is behind it, and with no shadow
+        const OwnSkin<A>*  skin        = nullptr;  ///< Its material's own shader, if it has one
     };
 
     /** How far the lamp sees, in a square picture: the depth itself, which the GPU compares with (pbr.slang's sunAt). */
@@ -472,7 +528,10 @@ namespace pbr
                                                                        { "arm_map", &thing.material->arm() },
                                                                        { "place_map", &place },
                                                                        { "sun_map", &shadow.picture() } } };
-                    drawn = std::move(drawn).and_then([&] { return part(frame, target, see_through ? glass_ : skin_, pictures, thing); });
+                    drawn = std::move(drawn).and_then([&] {
+                        return thing.skin == nullptr ? part(frame, target, see_through ? glass_ : skin_, pictures, thing)
+                                                     : own_part(frame, target, thing.skin->pipeline(see_through), pictures, thing);
+                    });
                 }
                 return drawn;
             };
@@ -498,6 +557,22 @@ namespace pbr
         {
             if (thing.count == 0) return {};
             return B::draw(frame, target, with, block_, thing.item, pictures, thing.mesh->buffers(), thing.first, thing.count);
+        }
+        /** By its own shader, which reads what it likes of all there is. */
+        [[nodiscard]] auto own_part(Frame<A>& frame, typename B::Target& target, const typename B::Pipeline& with, std::span<const Named<Texture<A>>> usual,
+                                    const Thing<A>& thing) -> Result<void>
+        {
+            static constexpr std::array<std::string_view, Material<A>::most_own> names{ "own_map0", "own_map1", "own_map2", "own_map3",
+                                                                                        "own_map4", "own_map5", "own_map6", "own_map7" };
+            std::array<Named<Texture<A>>, 5 + Material<A>::most_own> pictures{};
+            std::size_t count = 0;
+            const auto  give  = [&](const Named<Texture<A>>& one) {
+                if (B::reads(with, one.name)) pictures.at(count++) = one;
+            };
+            for (const auto& one : usual) give(one);
+            const auto own = thing.material->own();
+            for (std::size_t i = 0; i < own.size(); ++i) give({ names.at(i), own[i].get() });
+            return part(frame, target, with, std::span{ pictures }.first(count), thing);
         }
         /** The two parts of a mesh of one material. */
         [[nodiscard]] auto both(const Mesh<A>& mesh, const Material<A>* material) const -> std::array<Thing<A>, 2>

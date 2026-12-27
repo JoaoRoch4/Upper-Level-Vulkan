@@ -153,17 +153,22 @@ namespace pbr::detail
     auto GlBackend::pipeline(Device&, const PipelineDesc& desc) -> Result<Pipeline>
     {
         const bool             skin  = desc.program == Program::skin;
-        const std::string_view names[]{ skin ? "skinVertex" : "sunVertex", skin ? "skinFragment" : "sunFragment" };
+        const std::string_view names[]{ desc.code ? "ownVertex" : skin ? "skinVertex" : "sunVertex", skin ? "skinFragment" : "sunFragment" };
         auto vertex = vkg::shader<vkg::Stage::vertex>::from_text(std::string{ gles_text(names[0]) }, std::string{ names[0] });
         if (!vertex) return failed(vertex.error());
-        auto fragment = vkg::shader<vkg::Stage::fragment>::from_text(std::string{ gles_text(names[1]) }, std::string{ names[1] });
+        auto fragment = vkg::shader<vkg::Stage::fragment>::from_text(std::string{ desc.code ? desc.code->gles : gles_text(names[1]) }, std::string{ names[1] });
         if (!fragment) return failed(fragment.error());
         auto made = Pipeline::create({ .vertex   = std::move(*vertex),
                                        .fragment = std::move(*fragment),
                                        .state    = { .blend = desc.see_through, .depth_test = true, .depth_write = !desc.see_through },
-                                       .name     = skin ? "pbr skin" : "pbr shadow" });
+                                       .name     = desc.code ? "pbr own skin" : skin ? "pbr skin" : "pbr shadow" });
         if (!made) return failed(made.error());
         return std::move(*made);
+    }
+
+    auto GlBackend::reads(const Pipeline& pipeline, std::string_view name) -> bool
+    {
+        return std::ranges::any_of(pipeline.data().bindings, [name](const vkg::Binding& one) { return one.name == name; });
     }
 
     auto GlBackend::block(Device&) -> Result<Block>

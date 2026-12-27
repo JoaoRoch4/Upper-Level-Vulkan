@@ -4,6 +4,7 @@
 // same floor with a relief, and a material out of KTX2 files.
 #include <pbr/gl.hpp>
 #include <pbr/vulkan.hpp>
+#include <vkc/vkc.hpp>
 #include <vkl/gpu_global.hpp>
 #include <vkl/debug.hpp>
 #include <vkl/log.hpp>
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -171,11 +173,66 @@ namespace
     // ───────────── the same code for any API ─────────────
 
     /** What of the scene is drawn: all of it as one mesh, or its parts as things, some more than once. */
-    enum class What { whole, parts, many };
+    enum class What { whole, parts, many, own };
+
+    /**
+     * A skin with its own shader: checks in space, of no picture, and above
+     * the middle a picture of its own. Compiled as an app's tools would, or empty
+     * without slangc.
+     */
+    struct OwnCode
+    {
+        Pixels      spirv;
+        std::string gles;
+
+        [[nodiscard]] auto there() const -> bool { return !spirv.empty(); }
+        [[nodiscard]] auto code() const -> pbr::SkinCode { return { .spirv = spirv, .gles = gles }; }
+    };
+    auto own_code() -> const OwnCode&
+    {
+        static const OwnCode made = [] {
+            OwnCode    code;
+            const auto folder = std::filesystem::temp_directory_path() / "vkl_example_pbr_own";
+            std::filesystem::create_directories(folder);
+            std::ofstream{ folder / "checks.slang" } << R"(import surface;
+[[vk::binding(7)]] Sampler2D own_map1;
+[shader("fragment")]
+float4 skinFragment(OwnFragment from, bool front : SV_IsFrontFace) : SV_Target
+{
+    Fragment skin = from.skin();
+    Seen    seen = seenOf(skin, front);
+    Surface made = plainSurface(skin, seen);
+    float3  cell = floor((from.own - middleOf()) / halfOf() * 4.0);
+    float   odd  = frac((cell.x + cell.y + cell.z) * 0.5) * 2.0;
+    made.paint   = from.own.y > middleOf().y ? own_map1.Sample(skin.spot.xy).rgb : lerp(float3(0.02, 0.02, 0.6), float3(0.8, 0.7, 0.02), odd);
+    made.metal   = 0.0;
+    made.rough   = 0.5;
+    return finished(skin, seen, made, sunOn(skin, seen));
+}
+)";
+            const auto built = vkc::build_file(folder / "checks.slang", { .output = folder / "spv", .debug_info = false, .includes = { PBR_SHADERS }, .gles = true, .gles_version = 310 });
+            if (!built)
+            {
+                vkl::println("{}", built.error().report());
+                return code;
+            }
+            const auto file = [](const std::filesystem::path& path) {
+                std::ifstream in{ path, std::ios::binary };
+                return std::string{ std::istreambuf_iterator<char>{ in }, {} };
+            };
+            code.gles              = file(vkc::gles_of(built->output));
+            const std::string words = file(built->output);
+            const auto        bytes = std::as_bytes(std::span{ words });
+            code.spirv.assign(bytes.begin(), bytes.end());
+            return code;
+        }();
+        return made;
+    }
 
     /** Things out of the one mesh: its parts as they are, or a floor whose tiles repeat, the ball in a mirror, squeezed, of plain numbers, and glowing. */
     template <Api A>
-    auto things(What what, const Shapes& shape, const pbr::Mesh<A>& mesh, const pbr::Material<A>& material, const pbr::Material<A>& plain) -> std::vector<pbr::Thing<A>>
+    auto things(What what, const Shapes& shape, const pbr::Mesh<A>& mesh, const pbr::Material<A>& material, const pbr::Material<A>& plain, const pbr::OwnSkin<A>* own)
+        -> std::vector<pbr::Thing<A>>
     {
         const auto all    = static_cast<std::uint32_t>(shape.indices.size());
         const auto thing  = [&](std::uint32_t first, std::uint32_t end) { return pbr::Thing<A>{ .mesh = &mesh, .material = &material, .item = { .reach = reach }, .first = first, .count = end - first }; };
@@ -184,6 +241,19 @@ namespace
         auto       pane   = thing(shape.opaque, all);
         pane.see_through  = true;
         if (what == What::parts) return { floor, ball, pane };
+        if (what == What::own)
+        {
+            // The ball's box; and the pane, see-through by the same shader
+            auto checked        = ball;
+            checked.material    = &plain;
+            checked.skin        = own;
+            checked.item.middle = { -0.3F, 0.0F, 0.0F };
+            checked.item.half   = { 0.6F, 0.6F, 0.6F };
+            pane.material       = &plain;
+            pane.skin           = own;
+            pane.item.middle    = { 1.2F, 2.0F, 0.8F };
+            return { floor, checked, pane };
+        }
         floor.item.laid = { 3.0F, 3.0F, 0.25F, 0.0F };
         auto mirrored   = ball;
         mirrored.item.place = pbr::place_of({ -0.6F, 0, 0, 0, 0, 0.6F, 0, 0, 0, 0, 0.6F, 0, 0.75F, -0.6F, 0.0F, 1 });
@@ -212,9 +282,21 @@ namespace
         if (!mesh) return std::unexpected{ mesh.error() };
         auto material = pbr::Material<A>::create(device, skin);
         if (!material) return std::unexpected{ material.error() };
-        const auto plain = pbr::Material<A>::create(device, {});
+        auto plain = pbr::Material<A>::create(device, {});
         if (!plain) return std::unexpected{ plain.error() };
-        const auto those = things<A>(what, shape, *mesh, *material, *plain);
+        std::optional<pbr::OwnSkin<A>> own;
+        if (what == What::own)
+        {
+            auto made = pbr::OwnSkin<A>::create(device, own_code().code(), samples);
+            if (!made) return std::unexpected{ made.error() };
+            own.emplace(std::move(*made));
+            // Two of its own, of which the shader reads the second
+            auto one = pbr::Material<A>::picture(device, skin.normal, {}), other = pbr::Material<A>::picture(device, skin.color, {});
+            if (!one || !other) return std::unexpected{ pbr::Error{ "its own pictures" } };
+            plain = std::move(*plain).with({ *one, *other });
+            if (!plain) return std::unexpected{ plain.error() };
+        }
+        const auto those = things<A>(what, shape, *mesh, *material, *plain, own ? &*own : nullptr);
         auto place = pbr::Backend<A>::texture(device, { .bytes = pictures.place, .width = 64, .height = 32 });
         if (!place) return std::unexpected{ place.error() };
         auto shadow = pbr::ShadowMap<A>::create(device);
@@ -499,6 +581,25 @@ auto main() -> int
         expect(green[1] > 200 && green[1] > green[0] + 40, std::format("one that glows is bright ({} {} {})", green[0], green[1], green[2]));
         // In a mirror, the front is still the front: lit from above, and not from below
         expect(light(at(many, 172, 147)) > light(at(many, 177, 172)) + 40, "one in a mirror is lit from outside");
+    }
+
+    // One whose material has its own shader
+    if (!own_code().there()) vkl::println("[SKIP] a material with its own shader: no slangc here");
+    else if (const Pixels own = on_all(scene(0.0F), skin, "own", pbr::usual_samples, What::own); !own.empty())
+    {
+        // Under its middle, blue and yellow checks; over it, its picture's tiles
+        std::size_t blue = 0, yellow = 0;
+        for (std::uint32_t y = 130; y < 160; ++y)
+            for (std::uint32_t x = 90; x < 130; ++x)
+            {
+                const auto pixel = at(own, x, y);
+                blue   += pixel[2] > 2 * pixel[0] ? 1U : 0U;
+                yellow += pixel[0] > 2 * pixel[2] ? 1U : 0U;
+            }
+        expect(blue > 200 && yellow > 200, std::format("its checks are there, of no picture ({} blue pixels, {} yellow)", blue, yellow));
+        expect(differing(own, flat) > 0.02 && at(own, 203, 72)[3] > 120 && at(own, 203, 72)[3] < 136, "and a pane of it is still half there");
+        auto less = pbr::Material<Api::opengles>::of({}, {}, {}).with(std::vector<pbr::Material<Api::opengles>::Shared>(9));
+        expect(!less, "more pictures of its own than there is room for: refused");
     }
 
 #if VKL_KTX
